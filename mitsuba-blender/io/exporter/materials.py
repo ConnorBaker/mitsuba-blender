@@ -787,6 +787,15 @@ def two_sided_bsdf(bsdf):
 
 def convert_diffuse_materials_cycles(export_ctx, current_node):
     params = {}
+    if current_node.inputs['Normal'].is_linked:
+        # Was dropped in SILENCE. Every other converter that cannot carry a normal
+        # map says so (`translucent` raises, `refraction` logs); these three did
+        # not, so a normal-mapped Diffuse/Glossy/Glass rendered flat with nothing
+        # in the log to say a map had been discarded.
+        export_ctx.log(
+            "Diffuse BSDF: the Normal input is linked, but Mitsuba's `diffuse` has no normal map and the normal will be ignored.",
+            'WARN', key='diffuse_normalmap')
+
     """
     roughness = convert_float_texture_node(export_ctx, current_node.inputs['Roughness'])
     if roughness:
@@ -814,6 +823,15 @@ def convert_diffuse_materials_cycles(export_ctx, current_node):
 
 def convert_glossy_materials_cycles(export_ctx, current_node):
     params = {}
+    if current_node.inputs['Normal'].is_linked:
+        # Was dropped in SILENCE. Every other converter that cannot carry a normal
+        # map says so (`translucent` raises, `refraction` logs); these three did
+        # not, so a normal-mapped Diffuse/Glossy/Glass rendered flat with nothing
+        # in the log to say a map had been discarded.
+        export_ctx.log(
+            "Glossy BSDF: the Normal input is linked, but Mitsuba's `conductor` / `roughconductor` have no normal map and the normal will be ignored.",
+            'WARN', key='glossy_normalmap')
+
 
     roughness = convert_float_texture_node(export_ctx, current_node.inputs['Roughness'])
 
@@ -846,6 +864,15 @@ def convert_glossy_materials_cycles(export_ctx, current_node):
 
 def convert_glass_materials_cycles(export_ctx, current_node):
     params = {}
+    if current_node.inputs['Normal'].is_linked:
+        # Was dropped in SILENCE. Every other converter that cannot carry a normal
+        # map says so (`translucent` raises, `refraction` logs); these three did
+        # not, so a normal-mapped Diffuse/Glossy/Glass rendered flat with nothing
+        # in the log to say a map had been discarded.
+        export_ctx.log(
+            "Glass BSDF: the Normal input is linked, but Mitsuba's `dielectric` / `roughdielectric` have no normal map and the normal will be ignored.",
+            'WARN', key='glass_normalmap')
+
 
     if current_node.inputs['IOR'].is_linked:
         raise NotImplementedError("Only default IOR value is supported in Mitsuba.")
@@ -1507,6 +1534,28 @@ cycles_converters = {
     'BSDF_REFRACTION': convert_refraction_material_cycles
 }
 
+def _apply_bump_map_correction(params, enabled):
+    """Stamp Cycles' material-level "Bump Map Correction" onto every principled BSDF.
+
+    `use_bump_map_correction` is a property of the MATERIAL, not of the node
+    (`intern/cycles/scene/shader.cpp` declares it on `Shader`, and `shader.cpp:686` turns it
+    into the `SD_USE_BUMP_MAP_CORRECTION` shader flag), so it is applied here -- after the
+    node graph has been converted -- rather than inside the principled converter, which
+    never sees the material. A mix/add tree can produce several principled BSDFs from one
+    material and the shader flag reaches all of them, so this walks the whole dict.
+    """
+    if isinstance(params, list):
+        for p in params:
+            _apply_bump_map_correction(p, enabled)
+    elif isinstance(params, dict):
+        if params.get('type') == 'blender_principled':
+            params['bump_map_correction'] = enabled
+        for v in params.values():
+            if isinstance(v, (dict, list)):
+                _apply_bump_map_correction(v, enabled)
+    return params
+
+
 def cycles_material_to_dict(export_ctx, node):
     ''' Converting one material from Blender to Mitsuba dict'''
 
@@ -1567,6 +1616,17 @@ def b_material_to_dict(export_ctx, b_mat):
                 proxy_output = NodeProxy(output_node)
                 surface_node = proxy_output.inputs["Surface"].links[0].from_node
                 mat_params = cycles_material_to_dict(export_ctx, surface_node)
+
+                # Cycles' per-material "Bump Map Correction" (defaults ON). Absent, the
+                # render matches Cycles-with-it-DISABLED, which at grazing incidence is a
+                # different image by up to 5.6x -- so dropping it was a silent fidelity
+                # loss, not a missing nicety. `mat.cycles` only exists when the Cycles addon
+                # is registered; where it is not there is no per-material setting to read
+                # and Cycles' own default is the only defined answer, so that is used.
+                _cy = getattr(b_mat, 'cycles', None)
+                _apply_bump_map_correction(
+                    mat_params,
+                    bool(getattr(_cy, 'use_bump_map_correction', True)))
         except NotImplementedError as e:
             export_ctx.log(f'Export of material \'{b_mat.name}\' failed: {e.args[0]}. Exporting a dummy material instead.', 'WARN', key='dummy_material')
             mat_params = get_dummy_material(export_ctx)
