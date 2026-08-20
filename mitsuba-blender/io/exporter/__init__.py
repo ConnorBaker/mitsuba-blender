@@ -97,11 +97,88 @@ class SceneConverter:
             cy = b_scene.cycles
             integrator = {
                 'type': 'path',
-                'max_depth': int(cy.max_bounces) + 1,
+                # MEASURED, five matched pairs, in a closed grey box with one area lamp --
+                # the whole scene is a cube, a Lambertian and a lamp, so nothing but the
+                # bounce budget can differ. Cycles at max_bounces = B equals Mitsuba at
+                # max_depth = B + 2 (NOT B + 1) with every per-lobe budget at its Cycles
+                # value + 1:
+                #
+                #   cy B=0 -> 0.081123   mi max_depth=2 -> 0.081112   (0.9999)
+                #   cy B=1 -> 0.121094   mi max_depth=3 -> 0.121070   (0.9998)
+                #   cy B=2 -> 0.141609   mi max_depth=4 -> 0.141582   (0.9998)
+                #   cy B=3 -> 0.151914   mi max_depth=5 -> 0.151886   (0.9998)
+                #   cy B=7 -> 0.161562   mi max_depth=9 -> 0.161534   (0.9998)
+                #
+                # ONE PRINCIPLE, not two ad-hoc offsets: CYCLES' BOUNCE COUNTERS EXCLUDE THE
+                # FIRST SCATTERING EVENT AND MITSUBA'S INCLUDE IT. Cycles' `max_bounces = B`
+                # permits the first hit with its direct lighting plus B further scatters,
+                # i.e. B+1 events; Mitsuba's `max_depth = D` permits D-1. Setting
+                # D - 1 = B + 1 gives D = B + 2, and each per-lobe budget needs the same one
+                # extra event, hence +1.
+                #
+                # That +1 is safe at the bottom of the range because `path.cpp` documents the
+                # per-lobe counters as compared AFTER incrementing, "so a budget of 0 and a
+                # budget of 1 both permit exactly one bounce of that kind" -- so at Cycles
+                # `bounces = 0` the old 1:1 mapping and this one agree, which is why the
+                # error only shows up once a scene needs indirect light.
+                #
+                # The reason `max_depth` needs TWO where the per-lobe budgets need one:
+                # Cycles' `max_bounces = 0` ALREADY renders direct lighting -- one
+                # scattering event -- whereas Mitsuba's `max_depth = 1` renders only
+                # directly visible emitters and returns an exactly black image for a scene
+                # whose lamp is out of frame (measured: 0.000000). So the camera vertex
+                # costs one, and the event/vertex difference costs another.
+                #
+                # BOTH halves are load-bearing and neither works alone, which is why this
+                # went unnoticed: patched independently at B=1, `max_depth + 1` alone gives
+                # 0.6698 and the per-lobe `+1` alone gives 0.6698 -- identical to no patch
+                # at all, because whichever counter is left short becomes the binding one.
+                # Only together do they give 0.9998. A previous pass added +1 to `max_depth`
+                # and stopped there, which is exactly the half-fix that measures as no fix.
+                #
+                # What this cost: every exported scene rendered ONE BOUNCE SHORT. The size
+                # of the error is a function of DEPTH, and the furnace figures above are the
+                # only ones that measure it: at B=1 the ratio is 0.6698 without the fix and
+                # 0.9998 with it, and the gap closes as B grows, because two extra vertices
+                # on top of many matter less and less.
+                #
+                # CONFIRMED ON A REAL SCENE, not just the furnace. Blender's 4.1 splash
+                # scene, envmap-lit arm, same harness and seed, before -> after:
+                #
+                #   B     mi before   mi after    cy (both)    ratio before -> after
+                #   1     0.053338    0.086230    0.021405     2.4918 -> ~4.03
+                #   2     0.086206    0.110290    0.120600     0.7144 -> 0.9145
+                #   4     0.125360    0.136295    0.180580     0.6945 -> 0.7548
+                #   32    0.176911    0.176881    0.238822     0.7366 -> 0.7406
+                #
+                # Cycles moved by at most 0.06% in every arm, so all of the motion is
+                # Mitsuba-side, and it decays monotonically with depth (+61.7%, +27.9%,
+                # +8.7%, +0.02%) -- which is the signature the mechanism predicts, since two
+                # extra vertices on top of many matter less and less.
+                #
+                # The sharpest check is an identity nobody designed: AFTER the fix, B=1
+                # gives max_depth 3 / lobes 2, which is exactly the integrator BEFORE the fix
+                # at B=2. Measured 0.086230 against 0.086206 -- 0.03%. This change is
+                # precisely a one-step shift along the depth ladder, which is what it claims.
+                #
+                # SCOPE, so this is not over-credited: at B=32 the fix is a NO-OP (0.017%,
+                # under that scene's ~0.5% noise floor). The 26% deficit the envmap-lit arm
+                # still shows there is NOT this bug and remains unexplained. Nor is B=1's
+                # over-brightness: at B=1 the harness also sets transparent_max_bounces=1,
+                # and this scene's windows are `null`-BSDF panes, so Cycles cannot get light
+                # through them while Mitsuba can -- which points at the ONE counter below
+                # that is still left 1:1 and untested. An earlier draft of this comment
+                # credited the B=32 deficit to this fix and mis-attributed the furnace's
+                # 0.6698 to the splash scene; both were wrong.
+                'max_depth': int(cy.max_bounces) + 2,
+                # UNTESTED BY THAT MEASUREMENT and deliberately left 1:1. The furnace has no
+                # transparent surface, so it says nothing about this counter, and guessing a
+                # +1 here to look consistent would be inventing a number. A furnace case
+                # with a Transparent BSDF between lamp and wall is what settles it.
                 'transparent_max_depth': int(getattr(cy, 'transparent_max_bounces', 0)),
-                'diffuse_max_depth': int(cy.diffuse_bounces),
-                'glossy_max_depth': int(cy.glossy_bounces),
-                'transmission_max_depth': int(cy.transmission_bounces),
+                'diffuse_max_depth': int(cy.diffuse_bounces) + 1,
+                'glossy_max_depth': int(cy.glossy_bounces) + 1,
+                'transmission_max_depth': int(cy.transmission_bounces) + 1,
                 # Cycles' per-sample radiance clamp, which Blender ships ON:
                 # `sample_clamp_indirect` is 10.0 in a factory-default scene. It is a
                 # deliberately BIASED firefly filter, so ignoring it does not compare
