@@ -99,6 +99,14 @@ class SceneConverter:
                 'diffuse_max_depth': int(cy.diffuse_bounces),
                 'glossy_max_depth': int(cy.glossy_bounces),
                 'transmission_max_depth': int(cy.transmission_bounces),
+                # Cycles' per-sample radiance clamp, which Blender ships ON:
+                # `sample_clamp_indirect` is 10.0 in a factory-default scene. It is a
+                # deliberately BIASED firefly filter, so ignoring it does not compare
+                # against a noisier version of the same estimator -- it compares against a
+                # different one. These are Blender's UI values; the `path` integrator
+                # applies Cycles' own factor of three to the L1 sum, and treats 0 as off.
+                'clamp_direct': float(cy.sample_clamp_direct),
+                'clamp_indirect': float(cy.sample_clamp_indirect),
             }
         self.export_ctx.data_add(integrator)
 
