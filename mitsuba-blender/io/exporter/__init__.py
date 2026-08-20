@@ -12,6 +12,8 @@ if "bpy" in locals():
         importlib.reload(lights)
     if "camera" in locals():
         importlib.reload(camera)
+    if "validate" in locals():
+        importlib.reload(validate)
 
 import bpy
 
@@ -20,6 +22,7 @@ from . import materials
 from . import geometry
 from . import lights
 from . import camera
+from . import validate
 
 class SceneConverter:
     '''
@@ -223,6 +226,16 @@ class SceneConverter:
                                     % (evaluated_obj.name_full, object_type), 'INFO')
             else:
                 self.export_ctx.log("Object: %s of type '%s' is not supported!" % (evaluated_obj.name_full, object_type), 'WARN', key='object_dropped')
+
+        # Every converter above is careful about the plugin IT builds; until now nothing
+        # looked at the RESULT. That gap is not hypothetical: two mirrored area lamps in
+        # Blender's own 4.1 splash scene exported with NEGATIVE radiance, passed every
+        # per-converter check, loaded, rendered, and SUBTRACTED light from the image -- and
+        # were found only because a debugging dump happened to print the emitter table with a
+        # minus sign in it. This is the pass that would have caught it without the accident.
+        # It runs LAST, on the finished dict, and refuses anything physically meaningless.
+        # What it checks, what it deliberately does not, and why: `validate.py`.
+        validate.validate_scene_dict(self.export_ctx.scene_data, self.export_ctx.log)
 
     def dict_to_xml(self, filename):
         import mitsuba as mi
