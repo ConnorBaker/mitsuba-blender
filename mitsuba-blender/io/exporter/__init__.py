@@ -167,8 +167,16 @@ class SceneConverter:
             # solid boxes that exactly fill every window and door opening. Cycles skips them
             # and renders a lit room; this exporter shipped them and sealed the building.
             # Measured on the world-lit split with materials flattened to one grey Lambertian
-            # so nothing else could differ: Mitsuba/Cycles went from 0.0002 to 0.9055, with
+            # so nothing else could differ: Mitsuba/Cycles went from 0.0002 to 0.9897, with
             # Cycles bit-identical at 0.099593 either way -- it never rendered them at all.
+            #
+            # That factor is CONFIGURATION-SPECIFIC and this is the arm where it is largest.
+            # Light this same scene by its own 23 interior lamps instead of by the sky and the
+            # slabs are worth about 0.7%, because then the windows are not the aperture the
+            # light arrives through -- they are just more grey surface, and they add nearly the
+            # same amount to both renderers. Same defect, four orders of magnitude apart. Which
+            # is why it is fixed unconditionally here rather than put behind an opt-in: how much
+            # it costs is a property of the lighting, not of the bug.
             # At `max_depth = 1` Mitsuba had been returning EXACTLY 0.0: of ~8.3M camera rays,
             # not one escaped to the sky.
             if not object_instance.is_instance and \
