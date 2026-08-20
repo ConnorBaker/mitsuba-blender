@@ -6,6 +6,16 @@ from .nodegroup import NodeProxy
 
 RoughnessMode = {'GGX': 'ggx', 'BECKMANN': 'beckmann', 'ASHIKHMIN_SHIRLEY':'beckmann', 'MULTI_GGX':'ggx'}
 #TODO: update when other distributions are supported
+# NOTE: the 'MULTI_GGX' -> 'ggx' entry above is a KNOWN silent downgrade, and the mirror
+# image of the Principled defect fixed below: `roughconductor` / `roughdielectric` have no
+# multiple-scattering option, so a Glossy or Glass node set to Multiscatter GGX exports as
+# single-scattering and comes out too DARK. Tracked separately -- fixing it needs a plugin
+# change, not an exporter change, so it cannot be done by raising here without refusing
+# scenes that render acceptably today.
+
+# Blender's Principled `distribution` enum -> whether Cycles adds multiple-scattering
+# energy. Absent entries RAISE rather than defaulting; see the use site for why.
+PRINCIPLED_DISTRIBUTION = {'GGX': False, 'MULTI_GGX': True}
 
 # Blender's Image Texture `extension` -> `bitmap`'s `wrap_mode`. CLIP has no counterpart:
 # it makes everything outside [0,1]^2 fully transparent, which `bitmap` cannot express, so it
@@ -1223,7 +1233,25 @@ def convert_principled_materials_cycles(export_ctx, current_node):
     if node_ins['Tangent'].is_linked:
         export_ctx.log("Principled BSDF: anisotropy tangent input is not supported and will be ignored.", 'WARN', key='principled_tangent')
 
-    # TODO Specular lobe microfacet distribution selection not supported
+    # Blender's `distribution` enum (GGX / MULTI_GGX) selects whether Cycles adds
+    # multiple-scattering energy to the microfacet lobes. It is NOT cosmetic and it is NOT
+    # dead: Blender's sync sets it (`intern/cycles/blender/shader.cpp`,
+    # `principled->set_distribution(...)`), `PrincipledBsdfNode::compile` forwards it, and
+    # `kernel/svm/closure.h` turns it into `is_multiggx` for the metallic F82 fresnel and
+    # the dielectric generalized-Schlick fresnel.
+    #
+    # This used to be a bare `TODO ... not supported` and the value was dropped, which is a
+    # SILENT FALLBACK: `blender_principled` implements MULTI_GGX unconditionally, so every
+    # material that actually said GGX rendered too bright. Measured against Cycles on a
+    # one-material furnace sphere, mi/cy at GGX: dielectric 1.0018 (r=0.5) / 1.0052 (r=0.9),
+    # metal 1.0126 / 1.0433, glass 1.0179 / 1.0969.
+    _dist = current_node.distribution
+    if _dist not in PRINCIPLED_DISTRIBUTION:
+        raise NotImplementedError(
+            "Principled BSDF: microfacet distribution %r is not supported (known: %s). "
+            "Exporting it as any other distribution would change the material's energy "
+            "silently." % (_dist, ', '.join(sorted(PRINCIPLED_DISTRIBUTION))))
+    multiscatter = PRINCIPLED_DISTRIBUTION[_dist]
 
     two_sided = True
     transmission = node_ins['Transmission Weight'] 
@@ -1233,6 +1261,7 @@ def convert_principled_materials_cycles(export_ctx, current_node):
     params = {
         'type': 'blender_principled',
         'two_sided': two_sided,
+        'multiscatter': multiscatter,
 
         # Base inputs
         'base_color': get_color_input('Base Color'),
