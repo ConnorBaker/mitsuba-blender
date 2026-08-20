@@ -25,6 +25,16 @@ WHAT IT CHECKS, and why only these:
 
   * NEGATIVE roughness (`alpha`, `alpha_u`, `alpha_v`, `roughness`).
 
+  * ONE MESH FILE CLAIMED IN TWO SPACES. A `.ply` this exporter writes is either WORLD-BAKED
+    -- the shape renders the file's raw coordinates -- or LOCAL, with a `to_world` supplied by
+    the shape itself or by the `instance` that places its shapegroup. Both readings of the same
+    path in one scene is a contradiction on its face: the file was written twice and only the
+    last writer's space survives on disk, so every shape that wanted the other one is wrong.
+    This is a STRUCTURAL check, not a physical one, and it is here because the defect it catches
+    produced no warning, no missing asset and no visibly broken image -- see `geometry.py`, where
+    26 of 170 exported shapes were left pointing at geometry in the wrong space, one of them a
+    710 m occluder standing outside the camera frustum and across the interior's shadow rays.
+
 WHAT IT DELIBERATELY DOES NOT CHECK, because a wrong check is worse than none. Emitter
 quantities are only inspected where they can be evaluated STATICALLY -- a literal, an `rgb`
 or `spectrum` value, an arithmetic node's constant input, or a wrapper that nests another
@@ -51,6 +61,9 @@ _NON_RADIOMETRIC = frozenset((
 _EMITTER_QUANTITIES = ('radiance', 'intensity', 'irradiance')
 _IOR_KEYS = ('int_ior', 'ext_ior')
 _ROUGHNESS_KEYS = ('alpha', 'alpha_u', 'alpha_v', 'roughness')
+
+#: Shape plugins that render a mesh loaded from `filename`.
+_MESH_SHAPE_TYPES = frozenset(('ply', 'obj', 'serialized'))
 
 
 def _numbers(value):
@@ -151,6 +164,12 @@ def validate_scene_dict(scene_data, log):
                         bad_rough.append((p, x))
 
     n = 0
+    n += _report_paths(log, _mesh_space_conflicts(scene_data), 'mesh_space_conflict',
+                       "%d exported mesh file(s) are referenced BOTH world-baked (a shape "
+                       "rendering their raw coordinates) AND in local space (a shape or "
+                       "instance supplying a `to_world`). One file cannot be both, so it was "
+                       "written twice and every shape expecting the other space now renders "
+                       "geometry at the wrong scale and position")
     n += _report(log, nonfinite, 'nonfinite_value',
                  "%d exported value(s) are NaN or infinite. These propagate through the "
                  "render into pixels that look like an unrelated defect")
@@ -163,6 +182,31 @@ def validate_scene_dict(scene_data, log):
     n += _report(log, bad_rough, 'negative_roughness',
                  "%d exported roughness value(s) are negative")
     return n
+
+
+def _mesh_space_conflicts(scene_data):
+    """Mesh files this scene reads in more than one space; see the module docstring.
+
+    A shapegroup child is always LOCAL -- the `instance` that references the group carries the
+    transform. A top-level shape is LOCAL when it carries its own `to_world` (the arrangement
+    an instanced EMITTER gets, since `shapegroup` refuses to hold one) and WORLD-BAKED
+    otherwise. Deliberately keyed on the filename rather than on the mesh name: the name is
+    what the exporter *calls* the part, the path is what it *wrote*, and it is the path that
+    two writers collide on.
+    """
+    spaces = {}
+    for key, plugin in scene_data.items():
+        if not isinstance(plugin, dict):
+            continue
+        if plugin.get('type') == 'shapegroup':
+            for child in plugin.values():
+                if isinstance(child, dict) and 'filename' in child:
+                    spaces.setdefault(child['filename'], set()).add('local')
+        elif plugin.get('type') in _MESH_SHAPE_TYPES and 'filename' in plugin:
+            spaces.setdefault(plugin['filename'], set()).add(
+                'local' if 'to_world' in plugin else 'world-baked')
+    return [(f, '+'.join(sorted(kinds)))
+            for f, kinds in sorted(spaces.items()) if len(kinds) > 1]
 
 
 def _iter_nodes(node, path):
@@ -182,6 +226,18 @@ def _numbers_at(node, key, path):
     if key not in node:
         return []
     return [('%s.%s' % (path, key), x) for x in _numbers(node[key])]
+
+
+def _report_paths(log, hits, key, headline):
+    """`_report` for violations whose payload is a string rather than a number."""
+    if not hits:
+        return 0
+    shown = hits[:8]
+    detail = ''.join('\n    %s  [%s]' % (p, x) for p, x in shown)
+    if len(hits) > len(shown):
+        detail += '\n    ... and %d more' % (len(hits) - len(shown))
+    log((headline % len(hits)) + ':' + detail, 'WARN', key=key)
+    return len(hits)
 
 
 def _report(log, hits, key, headline):

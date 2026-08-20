@@ -248,8 +248,58 @@ def export_object(deg_instance, export_ctx, is_particle):
     # placements do not re-convert the mesh.
     emissive_instances = export_ctx.__dict__.setdefault('emissive_instances', {})
 
-    # Only write to file objects that have never been exported before
-    if export_ctx.data_get(object_id) is None and object_id not in emissive_instances:
+    # Use a ShapeGroup for instances and split meshes
+    # TODO: Check if shapegroups for split meshes is worth it
+    use_shapegroup = is_instance or is_instance_emitter or is_particle
+
+    # HSR: the "already exported" test used to be `data_get(object_id) is None`, and that key
+    # is written ONLY by the shapegroup branch below -- the plain branch registers `mesh-<part>`
+    # or, when `export_ids` is False, an anonymous `elm__N`. The guard was therefore blind in
+    # exactly one direction, and Blender's own 4.1 splash scene walks it: 20 objects arrive from
+    # `depsgraph.object_instances` PLAIN FIRST and INSTANCED AFTER (`mesh-legs` is P I I I I).
+    # The plain pass baked `matrix_world` into meshes/<part>.ply and added a top-level shape
+    # with no `to_world`; the instanced pass then FAILED the guard, re-converted the same mesh
+    # with `transform = None`, and REWROTE THAT SAME .ply WITH LOCAL-SPACE VERTICES. The
+    # top-level shape was left pointing at it. 26 of 170 exported shapes were in that state.
+    #
+    # Not cosmetic. `legs` holds local coordinates spanning 710.841 m under a ~0.001
+    # `matrix_world` that shrinks them to 0.711 m, so its orphaned top-level copy became a 710 m
+    # object at the origin: outside the camera frustum, hence invisible in the image, but
+    # squarely across the shadow rays from the building interior to the sun. A sun of ~2.3e-6 sr
+    # is reachable essentially only by next-event estimation, so blocking those rays deletes it.
+    # MEASURED as a controlled A/B over this one change: six lighting arms of Blender's 4.1 splash
+    # scene, each rendered with the fix in and again with it out. Cycles never reads the export,
+    # and its own means agree to ~1e-5 across the pair, which is what makes the deltas
+    # attributable to this and nothing else. Mitsuba/Cycles, before -> after:
+    #
+    #     world, sun only     0.5772 -> 1.0215        all             0.8612 -> 0.9782
+    #     world, full map     0.7380 -> 0.9694        emissive only   1.3339 -> 1.2772
+    #     world, sky only     0.9415 -> 0.9991        lamps only      1.0173 -> 1.0144
+    #
+    # The sun arm is the diagnostic one. Clamping the world IMAGE DATABLOCK symmetrically in both
+    # engines splits the map into sky and sun, and it was the SUN that was missing -- the sky,
+    # which arrives from every direction and survives a single blocker, was already near parity.
+    # The same envmap over an UNOCCLUDED grey sphere renders at 0.9999 (full map) and 1.0014 (sun
+    # only), which is what exonerates the emitter, its warp, its orientation and NEE itself, and
+    # points at occlusion instead. That control is unchanged by this fix, as it must be: it
+    # deletes the scene and builds one sphere, so there is nothing left to be duplicated.
+    #
+    # Two defects are fixed here, and the second is why a suffix was not enough:
+    #
+    #  * The build cache is keyed by (object, SPACE) instead of by a key only one branch writes.
+    #    That makes the guard two-sided AND order-independent -- I-then-P used to drop the plain
+    #    placement outright, since it passed the guard and then matched neither emission branch.
+    #  * Local-space parts are written under their own subdirectory, so one mesh's two spaces can
+    #    never share a path again. The filename is now a function of everything that decides the
+    #    bytes in it, which is the invariant that was actually violated. A name SUFFIX would not
+    #    do: `<object>-<material>` is already the stem, so any suffix is reachable by a material
+    #    named after it. A directory is not.
+    geometry_cache = export_ctx.__dict__.setdefault('geometry_cache', {})
+    cache_key = (object_id, use_shapegroup)
+
+    # Only write to file objects that have never been exported before, IN THIS SPACE
+    if cache_key not in geometry_cache and object_id not in emissive_instances:
+        geometry_cache[cache_key] = True
         if b_object.type == 'MESH':
             b_mesh = b_object.data
         else: # Metaballs, text, surfaces
@@ -316,9 +366,6 @@ def export_object(deg_instance, export_ctx, is_particle):
         if b_object.type != 'MESH':
             b_object.to_mesh_clear()
 
-        # Use a ShapeGroup for instances and split meshes
-        use_shapegroup = is_instance or is_instance_emitter or is_particle
-        # TODO: Check if shapegroups for split meshes is worth it
         group = {'type': 'shapegroup'}
         built_parts = []
 
@@ -326,8 +373,13 @@ def export_object(deg_instance, export_ctx, is_particle):
             name = name_clean if len(converted_parts) == 1 else name
             mesh_id = f"mesh-{name}"
 
-            # Save as binary ply
-            mesh_folder = os.path.join(export_ctx.directory, export_ctx.subfolders['shape'])
+            # Save as binary ply. `transform` decides the SPACE of the vertices in the
+            # file -- world-baked for a plain placement, local when an `instance` will supply
+            # the transform -- so it has to decide the path too; see the note above.
+            rel_folder = export_ctx.subfolders['shape']
+            if transform is None:
+                rel_folder = f"{rel_folder}/local"
+            mesh_folder = os.path.join(export_ctx.directory, *rel_folder.split('/'))
             if not os.path.isdir(mesh_folder):
                 os.makedirs(mesh_folder)
             filepath = os.path.join(mesh_folder,  f"{name}.ply")
@@ -336,7 +388,7 @@ def export_object(deg_instance, export_ctx, is_particle):
             # Build dictionary entry
             params = {
                 'type': 'ply',
-                'filename': f"{export_ctx.subfolders['shape']}/{name}.ply"
+                'filename': f"{rel_folder}/{name}.ply"
             }
 
             # Add flat shading flag if needed
