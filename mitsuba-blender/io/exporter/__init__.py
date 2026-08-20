@@ -113,6 +113,28 @@ class SceneConverter:
                 for obj in particle_sys.instance_collection.objects:
                     particles.append(obj.name)
 
+        # HSR: which objects would Blender actually RENDER, by collection visibility. An
+        # object is render-visible when at least one path from the scene collection down to
+        # it has `hide_render` clear the whole way -- an object linked into two collections
+        # is rendered if either route is open.
+        #
+        # INSTANCES are deliberately not subject to this. Hiding the source collection and
+        # showing only its instances is the normal way to use a collection instance, so
+        # applying the source's visibility to the instances would drop exactly the geometry
+        # the user meant to see. Their visibility comes from the instancer, which is checked
+        # above via `parent.original.hide_render`.
+        render_visible_objects = set()
+
+        def _collect_render_visible(collection, hidden):
+            hidden = hidden or collection.hide_render
+            if not hidden:
+                for ob in collection.objects:
+                    render_visible_objects.add(ob)
+            for child in collection.children:
+                _collect_render_visible(child, hidden)
+
+        _collect_render_visible(b_scene.collection, False)
+
         progress_counter = 0
         # Main export loop
         for object_instance in depsgraph.object_instances:
@@ -134,6 +156,27 @@ class SceneConverter:
                 and evaluated_obj.parent and evaluated_obj.parent.original.hide_render):
                 self.export_ctx.log("Object: {} is hidden for render. Ignoring it.".format(evaluated_obj.name), 'INFO')
                 continue#ignore it since we don't want it rendered (TODO: hide_viewport)
+            # HSR: `hide_render` on the OBJECT is only half of Blender's render visibility.
+            # A COLLECTION carries its own `hide_render`, it applies to everything beneath it,
+            # and the depsgraph walked here is the VIEWPORT one -- which still contains those
+            # objects, because collection `hide_render` is a render-only switch. So every
+            # render-hidden collection was being exported as ordinary geometry.
+            #
+            # This is not a corner case. Blender's own 4.1 splash scene keeps its Boolean
+            # MODIFIER OPERANDS in a `Wall Booleans` collection with `hide_render = True`:
+            # solid boxes that exactly fill every window and door opening. Cycles skips them
+            # and renders a lit room; this exporter shipped them and sealed the building.
+            # Measured on the world-lit split with materials flattened to one grey Lambertian
+            # so nothing else could differ: Mitsuba/Cycles went from 0.0002 to 0.9055, with
+            # Cycles bit-identical at 0.099593 either way -- it never rendered them at all.
+            # At `max_depth = 1` Mitsuba had been returning EXACTLY 0.0: of ~8.3M camera rays,
+            # not one escaped to the sky.
+            if not object_instance.is_instance and \
+                    evaluated_obj.original not in render_visible_objects:
+                self.export_ctx.log(
+                    "Object: {} is in a collection hidden for render. Ignoring it.".format(
+                        evaluated_obj.name), 'INFO')
+                continue
             if object_type in {'MESH', 'FONT', 'SURFACE', 'META'}:
                 geometry.export_object(object_instance, self.export_ctx, evaluated_obj.name in particles)
             elif object_type == 'CAMERA':
