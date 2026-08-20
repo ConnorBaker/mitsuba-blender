@@ -63,19 +63,42 @@ class SceneConverter:
             # exported scene was one bounce short of the Blender scene at every setting.
             #
             # The two also disagree about TRANSPARENT interactions. Cycles budgets those
-            # separately (`transparent_max_bounces`), while `path.cpp` increments `depth`
-            # on every valid surface interaction including a `null` BSDF -- and this
-            # exporter puts a `null` BSDF on every area light's shape. Blender's own
-            # transparent budget is therefore added on top, so a scene whose paths pass
-            # through N transparent surfaces still gets its `max_bounces` of real
-            # scattering. This over-counts only in the sense of allowing longer paths
-            # than Cycles would; it cannot make the image darker, and the alternative
-            # (silently spending the light budget on light-panel geometry) can.
-            max_bounces = b_scene.cycles.max_bounces
-            transparent = getattr(b_scene.cycles, 'transparent_max_bounces', 0)
+            # separately (`transparent_max_bounces`); `path.cpp` used to charge them to
+            # `max_depth` like any other vertex -- and this exporter puts a `null` BSDF on
+            # every area light's shape, so that budget got spent on light-panel geometry.
+            #
+            # Adding the two budgets together was the previous workaround here, defended on
+            # the grounds that it "cannot make the image darker". True, and beside the point:
+            # it makes it BRIGHTER. Measured on Blender's 4.1 splash scene with every material
+            # replaced by one Lambertian grey -- so that nothing but the bounce budget could
+            # differ -- Mitsuba came out 20% ABOVE Cycles, because on a high-albedo interior
+            # the paths that meet no transparent surface simply spend the extra allowance on
+            # real bounces. A budget that is wrong in a known direction is still wrong.
+            #
+            # `path` now carries Cycles' own two-counter model, so the mapping is direct:
+            # `max_depth` is the scattering budget (+1 for Mitsuba counting VERTICES where
+            # Cycles counts EVENTS), and `transparent_max_depth` is the null-crossing budget.
+            # And Cycles does not have ONE bounce limit, it has five. Exporting only
+            # `max_bounces` dropped four of them without a word, which at Blender's own
+            # defaults is not a corner case: `max_bounces` is 12 while `diffuse_bounces` and
+            # `glossy_bounces` are 4, so on a typical interior the limit that actually binds
+            # is one of the ones that used to be dropped. `path` now carries all of them.
+            #
+            # `volume_bounces` is the one with no counterpart, and it needs none: `path` has
+            # no volumetric scattering, so a volume budget has no event to count. That is not
+            # a silent drop, because the thing it would budget cannot reach here -- a linked
+            # Volume socket on a material or on the world is refused where it is WRITTEN, in
+            # `materials.py`. Refusing on the SETTING instead would reject Blender's own 4.1
+            # splash scene, which carries `volume_bounces = 12` and not one volume shader:
+            # inert in Cycles, and exactly reproducible here.
+            cy = b_scene.cycles
             integrator = {
-                'type':'path',
-                'max_depth': int(max_bounces) + int(transparent) + 1
+                'type': 'path',
+                'max_depth': int(cy.max_bounces) + 1,
+                'transparent_max_depth': int(getattr(cy, 'transparent_max_bounces', 0)),
+                'diffuse_max_depth': int(cy.diffuse_bounces),
+                'glossy_max_depth': int(cy.glossy_bounces),
+                'transmission_max_depth': int(cy.transmission_bounces),
             }
         self.export_ctx.data_add(integrator)
 
