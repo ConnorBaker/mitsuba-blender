@@ -24,6 +24,144 @@ from . import lights
 from . import camera
 from . import validate
 
+# HSR: Cycles features this exporter reads NOTHING of, reported where they are IN USE.
+#
+# Each of these changes the rendered image in Blender and has no counterpart in the exported
+# scene, so leaving them unread is a silent divergence -- the class of defect the loss guard
+# exists for. Every check below is CONDITIONAL on the feature actually being switched on: a
+# check that fires on every scene trains the reader to whitelist its key, which then swallows
+# the case that mattered.
+
+# ParticleSettings.render_type values this exporter can express. 'NONE' draws nothing in
+# Cycles either, so it is not a loss; everything else (hair strands, halos, ...) is geometry
+# or splats that simply do not reach the exported scene.
+SUPPORTED_PARTICLE_RENDER_TYPES = {'OBJECT', 'COLLECTION', 'NONE'}
+
+
+def _report_particle_losses(export_ctx, b_scene):
+    """Particle systems whose render type is neither OBJECT nor COLLECTION.
+
+    `scene_to_dict` handles those two by instancing the referenced object(s); PATH (hair),
+    HALO and LINE fall off the end of that if/elif with no else, so a groomed character or a
+    carpet exports as bare skin with nothing in the log. Blender's own 4.1 splash scene has
+    two 10,000-strand PATH systems.
+
+    Gated on the modifier's own render switch and on the object being renderable, so a
+    disabled system -- which Cycles would not draw either -- is not reported.
+    """
+    for b_object in b_scene.objects:
+        if b_object.hide_render:
+            continue
+        for modifier in b_object.modifiers:
+            if modifier.type != 'PARTICLE_SYSTEM' or not modifier.show_render:
+                continue
+            settings = modifier.particle_system.settings
+            render_type = settings.render_type
+            if render_type in SUPPORTED_PARTICLE_RENDER_TYPES:
+                continue
+            export_ctx.log(
+                "Object '%s': particle system '%s' renders as '%s' (%d particles), which "
+                "this exporter cannot express -- only OBJECT and COLLECTION instancing is "
+                "translated. Nothing of it will appear in the exported scene."
+                % (b_object.name_full, modifier.particle_system.name, render_type,
+                   settings.count),
+                'WARN', key='particles_dropped')
+
+
+def _report_scene_losses(export_ctx, b_scene, depsgraph):
+    """Scene- and view-layer-wide switches that reach no part of the exported dict."""
+    _report_particle_losses(export_ctx, b_scene)
+
+    render = b_scene.render
+
+    # MOTION BLUR. Nothing in this exporter reads `use_motion_blur`, and Mitsuba's `path`
+    # integrator renders one instant of one frame -- there is no shutter to open. A scene
+    # rendered with motion blur in Cycles and without it here differs everywhere something
+    # moves, and differs in EXPOSURE too, since a blurred highlight spreads its energy.
+    if render.use_motion_blur:
+        export_ctx.log(
+            "Scene '%s': motion blur is enabled (shutter %g), and the exported scene has no "
+            "shutter interval -- every moving object will be rendered frozen at the current "
+            "frame." % (b_scene.name, getattr(render, 'motion_blur_shutter', 0.0)),
+            'WARN', key='motion_blur_dropped')
+
+    # RENDER BORDER. Cycles renders only the border region (and, with crop, writes only that
+    # region). `hdrfilm` has `crop_offset_*` / `crop_size_*`, but the two disagree about what
+    # the UNRENDERED area contains and about what the file's dimensions are, so this is
+    # reported rather than approximated.
+    if render.use_border:
+        export_ctx.log(
+            "Scene '%s': a render border is set (x %g..%g, y %g..%g, crop=%s) and is not "
+            "exported -- Mitsuba will render the full frame."
+            % (b_scene.name, render.border_min_x, render.border_max_x,
+               render.border_min_y, render.border_max_y, render.use_crop_to_border),
+            'WARN', key='render_border')
+
+    # TRANSPARENT FILM. Cycles leaves the world unshaded where a camera ray escapes and
+    # writes alpha 0 there; Mitsuba's `hdrfilm` records the world's radiance instead, so the
+    # background is drawn rather than cut out.
+    if render.film_transparent:
+        export_ctx.log(
+            "Scene '%s': Film > Transparent is enabled. The exported scene renders the world "
+            "background into the image instead of leaving it transparent." % b_scene.name,
+            'WARN', key='film_transparent')
+
+    # MATERIAL OVERRIDE. A view layer can replace every material in the scene with one, and
+    # `materials.py` never sees the view layer -- so the override was ignored outright and
+    # the scene exported with its real materials.
+    view_layer = getattr(depsgraph, 'view_layer', None)
+    override = getattr(view_layer, 'material_override', None) if view_layer else None
+    if override is not None:
+        export_ctx.log(
+            "View layer '%s' overrides every material with '%s'. This exporter reads each "
+            "object's own materials, so the exported scene is shaded with the materials the "
+            "override replaces." % (view_layer.name, override.name),
+            'WARN', key='material_override_dropped')
+
+    # LAYER COLLECTION holdout / indirect-only. Blender puts these on the LAYER COLLECTION
+    # (there is no `Object.indirect_only`), and they change what the objects underneath
+    # contribute: a holdout punches a hole in the image, indirect-only removes them from
+    # camera and direct light while keeping their bounce.
+    if view_layer is not None:
+        def _walk(layer_collection):
+            flags = [n for n in ('holdout', 'indirect_only')
+                     if getattr(layer_collection, n, False)]
+            if flags:
+                export_ctx.log(
+                    "Collection '%s' is set %s on view layer '%s'. Neither has any "
+                    "counterpart in the exported scene, so the objects under it will be "
+                    "rendered as ordinary geometry."
+                    % (layer_collection.name, ' and '.join(flags), view_layer.name),
+                    'WARN', key='layer_collection_visibility_dropped')
+            for child in layer_collection.children:
+                _walk(child)
+        _walk(view_layer.layer_collection)
+
+
+def _report_object_visibility_losses(export_ctx, b_object):
+    """`is_holdout` / `is_shadow_catcher`, for objects where Cycles acts on them.
+
+    Called only from the geometry branch of the export loop. That gate is the point: these
+    are properties of EVERY object in Blender's RNA, but Cycles applies them to geometry, and
+    Blender's own 4.1 splash scene carries `is_shadow_catcher` on 23 LIGHT objects where it
+    does nothing at all. Warning on those would be a false alarm on a scene that exports
+    exactly, which is how a check gets whitelisted and stops working.
+    """
+    seen = export_ctx.__dict__.setdefault('_visibility_reported', set())
+    flags = [n for n in ('is_holdout', 'is_shadow_catcher')
+             if getattr(b_object, n, False)]
+    if not flags:
+        return
+    key = b_object.name_full
+    if key in seen:
+        return
+    seen.add(key)
+    export_ctx.log(
+        "Object '%s' is set %s. Mitsuba has no holdout or shadow-catcher shape, so it will "
+        "be rendered as ordinary geometry." % (key, ' and '.join(flags)),
+        'WARN', key='object_visibility_dropped')
+
+
 class SceneConverter:
     '''
     Converts a blender scene to a Mitsuba-compatible dict.
@@ -199,6 +337,8 @@ class SceneConverter:
 
         materials.export_world(self.export_ctx, b_scene.world, ignore_background)
 
+        _report_scene_losses(self.export_ctx, b_scene, depsgraph)
+
         # Establish list of particle objects
         particles = []
         for particle_sys in bpy.data.particles:
@@ -281,6 +421,7 @@ class SceneConverter:
                         evaluated_obj.name), 'INFO')
                 continue
             if object_type in {'MESH', 'FONT', 'SURFACE', 'META'}:
+                _report_object_visibility_losses(self.export_ctx, evaluated_obj)
                 geometry.export_object(object_instance, self.export_ctx, evaluated_obj.name in particles)
             elif object_type == 'CAMERA':
                 # When rendering inside blender, export only the active camera

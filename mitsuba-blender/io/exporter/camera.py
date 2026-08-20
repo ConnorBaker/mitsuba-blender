@@ -1,6 +1,43 @@
-from mathutils import Matrix
+from mathutils import Matrix, Vector
 import numpy as np
 from math import degrees
+
+
+def dof_focus_distance(export_ctx, b_camera, b_dof):
+    """The world-space distance from the aperture to the plane in focus.
+
+    Blender offers this either as a number or as an OBJECT to focus on, and the two are not
+    interchangeable: with a focus object the number in the UI is ignored entirely, so reading
+    `focus_distance` when `focus_object` is set focuses at whatever value happened to be left
+    in the field. Mitsuba's `thinlens` places its focal plane at z = `focus_distance` in
+    CAMERA space (`focus_p = near_p * (focus_distance / near_p.z())`, src/sensors/thinlens.cpp),
+    i.e. the distance is measured along the view axis rather than to a point -- so the focus
+    object's origin is projected onto that axis, which is also what Cycles does.
+
+    A focus SUBTARGET (a bone of an armature focus object) needs the evaluated pose to
+    resolve and is not read here; that is reported rather than quietly focusing on the
+    armature's origin instead.
+    """
+    focus_object = getattr(b_dof, 'focus_object', None)
+    if focus_object is None:
+        return float(b_dof.focus_distance)
+    if getattr(b_dof, 'focus_subtarget', ''):
+        export_ctx.log(
+            "Camera '%s': depth of field focuses on bone '%s' of '%s'. Only the focus "
+            "OBJECT's origin is read here, so the focal plane will sit at the armature "
+            "origin instead of at the bone."
+            % (b_camera.name_full, b_dof.focus_subtarget, focus_object.name),
+            'WARN', key='camera_dof_focus_subtarget')
+    cam_mat = b_camera.matrix_world
+    view_dir = (cam_mat.to_3x3() @ Vector((0.0, 0.0, -1.0)))
+    if view_dir.length == 0.0:
+        raise NotImplementedError(
+            "Camera '%s' has a degenerate transform; its view axis cannot be normalized, so "
+            "the focus object's distance is undefined." % b_camera.name_full)
+    view_dir.normalize()
+    delta = focus_object.matrix_world.translation - cam_mat.translation
+    return abs(view_dir.dot(delta))
+
 
 def export_camera(camera_instance, b_scene, export_ctx):
     #camera
@@ -9,6 +46,19 @@ def export_camera(camera_instance, b_scene, export_ctx):
 
     res_x = b_scene.render.resolution_x
     res_y = b_scene.render.resolution_y
+    # HSR: Blender's PIXEL aspect ratio. `hdrfilm` has no counterpart -- its pixels are
+    # square -- so a non-square aspect changes the image's shape in Blender and not here.
+    # It is also an input to the sensor-fit decision below, which is why it is read even
+    # though nothing downstream can carry it.
+    aspect_x = float(b_scene.render.pixel_aspect_x)
+    aspect_y = float(b_scene.render.pixel_aspect_y)
+    if aspect_x != aspect_y:
+        export_ctx.log(
+            "Camera '%s': the render has a non-square pixel aspect ratio (%g : %g). "
+            "Mitsuba's `hdrfilm` has square pixels, so the exported image has a different "
+            "shape -- and the field of view is fitted to a different axis ratio -- than the "
+            "Blender render." % (b_camera.name_full, aspect_x, aspect_y),
+            'WARN', key='pixel_aspect')
 
     # HSR: `type` used to be hard-coded 'perspective' and `camera.type` was never read, so an
     # ORTHO camera was exported as a PERSPECTIVE one carrying `angle_x` -- a completely
@@ -16,7 +66,12 @@ def export_camera(camera_instance, b_scene, export_ctx):
     cam_type = b_camera.data.type
     sensor_fit = b_camera.data.sensor_fit
     if sensor_fit == 'AUTO':
-        fit_axis = 'x' if res_x >= res_y else 'y'
+        # HSR: Blender compares the two axes AFTER the pixel aspect ratio is applied
+        # (`camera_sensor_fit(params->sensor_fit, xasp * winx, yasp * winy)`), so a
+        # 1920x1080 render with a 2:1 pixel aspect fits VERTICALLY in Blender. Comparing the
+        # bare resolutions picked the other axis and exported a different field of view,
+        # with nothing to say so.
+        fit_axis = 'x' if res_x * aspect_x >= res_y * aspect_y else 'y'
     elif sensor_fit == 'HORIZONTAL':
         fit_axis = 'x'
     elif sensor_fit == 'VERTICAL':
@@ -51,11 +106,63 @@ def export_camera(camera_instance, b_scene, export_ctx):
             "Camera type '%s' has no Mitsuba counterpart; only 'PERSP' and 'ORTHO' are "
             "supported." % cam_type)
 
-    #TODO: test other parameters relevance (camera.lens, orthographic_scale, dof...)
     params['near_clip'] = b_camera.data.clip_start
     params['far_clip'] = b_camera.data.clip_end
-    #TODO: check that distance units are consistent everywhere (e.g. mm everywhere)
-    #TODO enable focus thin lens / cam.dof
+
+    # HSR: DEPTH OF FIELD. This used to be two TODOs and no code, so every camera exported
+    # as a pinhole -- an infinite depth of field standing in for a finite one, which on a
+    # shallow-DOF shot is most of the image. Mitsuba has `thinlens`, which is `perspective`
+    # plus a circular aperture, so the perspective case is EXPRESSIBLE and is now exported
+    # rather than reported as a loss.
+    #
+    # Cycles derives the aperture from the f-number the same way (`blender/camera.cpp`:
+    # `aperturesize = (lens * 1e-3f) / (2.0f * fstop)`, i.e. the aperture RADIUS in metres
+    # from a focal length in millimetres), and `thinlens.aperture_radius` is likewise a
+    # radius in scene units.
+    b_dof = getattr(b_camera.data, 'dof', None)
+    if b_dof is not None and getattr(b_dof, 'use_dof', False):
+        if params['type'] != 'perspective':
+            # Cycles gives an orthographic camera a defocus blur too (with the aperture
+            # taken as `1 / (2 * fstop)`); Mitsuba's `orthographic` has no aperture at all,
+            # so there is nothing to export it onto.
+            export_ctx.log(
+                "Camera '%s': depth of field is enabled on a %s camera. Mitsuba's "
+                "`orthographic` sensor has no aperture, so the exported image will be "
+                "rendered with everything in focus."
+                % (b_camera.name_full, cam_type),
+                'WARN', key='camera_dof_ortho')
+        else:
+            if b_camera.data.shift_x != 0.0 or b_camera.data.shift_y != 0.0:
+                # `thinlens` has no `principal_point_offset_*` (only `perspective` does), so
+                # the two cannot both be carried. The aperture is the larger effect, so the
+                # shift is what is dropped -- loudly.
+                export_ctx.log(
+                    "Camera '%s': the lens shift (%g, %g) cannot be exported together with "
+                    "depth of field -- Mitsuba's `thinlens` sensor has no principal point "
+                    "offset. The shift will be ignored."
+                    % (b_camera.name_full, b_camera.data.shift_x, b_camera.data.shift_y),
+                    'WARN', key='camera_dof_shift')
+            params.pop('principal_point_offset_x', None)
+            params.pop('principal_point_offset_y', None)
+
+            # Cycles floors the f-number the same way rather than dividing by zero.
+            fstop = max(float(b_dof.aperture_fstop), 1e-5)
+            params['type'] = 'thinlens'
+            params['aperture_radius'] = (float(b_camera.data.lens) * 1e-3) / (2.0 * fstop)
+            params['focus_distance'] = dof_focus_distance(export_ctx, b_camera, b_dof)
+
+            # Aperture SHAPE. `thinlens` samples a disc; Blender can sample a polygon
+            # (`aperture_blades`) and stretch it (`aperture_ratio`, anamorphic bokeh). The
+            # amount of blur is the same either way, so this changes the shape of every
+            # out-of-focus highlight rather than the exposure -- and it is not expressible.
+            blades = int(getattr(b_dof, 'aperture_blades', 0))
+            ratio = float(getattr(b_dof, 'aperture_ratio', 1.0))
+            if blades != 0 or ratio != 1.0:
+                export_ctx.log(
+                    "Camera '%s': the aperture is not a circle (blades=%d, ratio=%g), and "
+                    "Mitsuba's `thinlens` samples a disc. Out-of-focus highlights will have "
+                    "the wrong shape." % (b_camera.name_full, blades, ratio),
+                    'WARN', key='camera_dof_bokeh')
 
     init_rot = Matrix.Rotation(np.pi, 4, 'Y')
     world = b_camera.matrix_world @ init_rot

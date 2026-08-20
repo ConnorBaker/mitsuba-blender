@@ -46,6 +46,28 @@ def referenced_uv_layers(b_mesh):
     return {n for n in names if n in layer_names or n == ''}
 
 
+def slot_material(b_object, b_mesh, mat_nr):
+    """The material Blender would actually shade slot `mat_nr` of `b_object` with.
+
+    A material slot takes its material from the MESH or from the OBJECT
+    (`b_object.material_slots[i].link`), and the object link is the standard way to give two
+    users of one mesh different materials -- Cycles honours it via `BKE_object_material_get`.
+    This exporter read `b_mesh.materials[mat_nr]` everywhere, which is the DATA side only, so
+    an object-linked slot exported the mesh's material (usually `None`, i.e. no material at
+    all) on every such object.
+
+    `material_slots[i].material` is the resolved answer for either link, so it is what is read
+    here. The mesh is still the fallback for the objects that have no slots to ask -- a
+    temporary mesh from `to_mesh()` on a type whose slot list does not line up.
+    """
+    slots = getattr(b_object, 'material_slots', None)
+    if slots is not None and 0 <= mat_nr < len(slots):
+        return slots[mat_nr].material
+    if 0 <= mat_nr < len(b_mesh.materials):
+        return b_mesh.materials[mat_nr]
+    return None
+
+
 def generated_attribute(b_mesh):
     """Blender's Generated texture coordinate, one float3 per vertex.
 
@@ -307,13 +329,16 @@ def export_object(deg_instance, export_ctx, is_particle):
 
         # Convert the mesh into one mitsuba mesh per different material
         mat_count = len(b_mesh.materials)
+        # Resolved ONCE, and every use below reads this rather than `b_mesh.materials`, so
+        # the DATA-vs-OBJECT slot link is decided in exactly one place.
+        slot_materials = [slot_material(b_object, b_mesh, i) for i in range(mat_count)]
 
         # Whether this mesh carries the Generated coordinate is decided BEFORE anything is
         # converted, because the mesh is built before its materials are, and a material
         # reading an attribute the mesh does not have fails inside the renderer rather than
         # here. Computed once for the object, shared by every material slot.
         generated = None
-        if any(material_needs_generated(m) for m in b_mesh.materials if m):
+        if any(material_needs_generated(m) for m in slot_materials if m):
             generated = generated_attribute(b_mesh)
         converted_parts = []
         if is_instance or is_instance_emitter:
@@ -331,21 +356,39 @@ def export_object(deg_instance, export_ctx, is_particle):
         if mat_count == 0: # No assigned material
             mts_mesh = convert_mesh(export_ctx, b_mesh, transform, name_clean, 0, generated)
             if mts_mesh is not None and mts_mesh.face_count() > 0:
-                converted_parts.append((name_clean, -1, mts_mesh))
+                converted_parts.append((name_clean, -1, mts_mesh, None))
         else:
             refs_per_mat = {}
             for mat_nr in range(mat_count):
-                mat = b_mesh.materials[mat_nr]
-                if not mat:
-                    continue
+                mat = slot_materials[mat_nr]
 
-                # Ensures that the exported mesh parts have unique names,
-                # even if multiple material slots refer to the same material.
-                n_mat_refs = refs_per_mat.get(mat.name, 0)
-                name = f'{name_clean}-{mat.name}'
-
-                if n_mat_refs >= 1:
-                    name += f'-{n_mat_refs:03d}'
+                # HSR: AN EMPTY MATERIAL SLOT USED TO `continue`, WHICH DELETED ITS FACES.
+                # Cycles does not: a null material resolves to the scene's `default_shader`
+                # (`intern/cycles/blender/geometry.cpp`) and those faces are rendered. So the
+                # slot is exported with the exporter's own `default-bsdf`, the same stand-in
+                # the no-materials-at-all branch above already uses, instead of the geometry
+                # being dropped in silence.
+                #
+                # It is a stand-in rather than a match -- `default-bsdf` is a two-sided
+                # Mitsuba `diffuse` at ITS default reflectance, which is not Cycles' default
+                # surface albedo -- so the substitution is reported below once it is known
+                # that the slot actually carries faces. An empty slot with no faces on it is
+                # not a loss and must not be reported as one.
+                if mat is not None:
+                    # Ensures that the exported mesh parts have unique names,
+                    # even if multiple material slots refer to the same material.
+                    n_mat_refs = refs_per_mat.get(mat.name, 0)
+                    name = f'{name_clean}-{mat.name}'
+                    if n_mat_refs >= 1:
+                        name += f'-{n_mat_refs:03d}'
+                else:
+                    n_mat_refs = 0
+                    # Named by SLOT INDEX, because there is no material name to use. The stem
+                    # is only as unique as the object's own material names -- a material
+                    # literally called `slot000-default` on the same object would collide --
+                    # which is the same bound the `-{n_mat_refs:03d}` suffix above already
+                    # lives under, and `data_add` would overwrite rather than merge.
+                    name = f'{name_clean}-slot{mat_nr:03d}-default'
 
                 mts_mesh = convert_mesh(export_ctx,
                                         b_mesh,
@@ -354,12 +397,20 @@ def export_object(deg_instance, export_ctx, is_particle):
                                         mat_nr,
                                         generated)
                 if mts_mesh is not None and mts_mesh.face_count() > 0:
-                    converted_parts.append((name, mat_nr, mts_mesh))
-                    refs_per_mat[mat.name] = n_mat_refs + 1
+                    converted_parts.append((name, mat_nr, mts_mesh, mat))
+                    if mat is not None:
+                        refs_per_mat[mat.name] = n_mat_refs + 1
 
-                    if n_mat_refs == 0:
-                        # Only export this material once
-                        export_material(export_ctx, mat, b_object)
+                        if n_mat_refs == 0:
+                            # Only export this material once
+                            export_material(export_ctx, mat, b_object)
+                    else:
+                        export_ctx.log(
+                            f"Object '{b_object.name_full}': material slot {mat_nr} is empty "
+                            f"and carries {mts_mesh.face_count()} face(s). Cycles shades "
+                            f"those with its default surface; they are exported with this "
+                            f"exporter's `default-bsdf`, whose albedo is not the same.",
+                            'WARN', key='empty_material_slot')
 
         export_ctx.clear_object_space()
 
@@ -369,7 +420,7 @@ def export_object(deg_instance, export_ctx, is_particle):
         group = {'type': 'shapegroup'}
         built_parts = []
 
-        for (name, mat_nr, mts_mesh) in converted_parts:
+        for (name, mat_nr, mts_mesh, part_mat) in converted_parts:
             name = name_clean if len(converted_parts) == 1 else name
             mesh_id = f"mesh-{name}"
 
@@ -396,7 +447,7 @@ def export_object(deg_instance, export_ctx, is_particle):
                 params["face_normals"] = True
 
             # Add material info
-            if mat_nr == -1:
+            if part_mat is None:
                 if not export_ctx.data_get('default-bsdf'): # We only need to add it once
                     default_bsdf = {
                         'type': 'twosided',
@@ -406,7 +457,7 @@ def export_object(deg_instance, export_ctx, is_particle):
                     export_ctx.data_add(default_bsdf)
                 params['bsdf'] = export_ctx.create_ref('default-bsdf')
             else:
-                mat_id = material_id(b_object.data.materials[mat_nr], b_object)
+                mat_id = material_id(part_mat, b_object)
                 if export_ctx.exported_mats.has_mat(mat_id): # Add one emitter *and* one bsdf
                     mixed_mat = export_ctx.exported_mats.mats[mat_id]
                     params['bsdf'] = export_ctx.create_ref(mixed_mat['bsdf'])
@@ -426,8 +477,8 @@ def export_object(deg_instance, export_ctx, is_particle):
             # its aluminium frame.
             visibility = {} if (use_shapegroup or is_instance or is_particle) \
                             else ray_visibility(b_object)
-            if mat_nr != -1:
-                mat_id = material_id(b_object.data.materials[mat_nr], b_object)
+            if part_mat is not None:
+                mat_id = material_id(part_mat, b_object)
                 visibility.update(export_ctx.material_ray_visibility.get(mat_id, {}))
             params.update(visibility)
 

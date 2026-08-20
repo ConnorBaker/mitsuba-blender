@@ -4,14 +4,42 @@ from mathutils import Matrix
 from .export_context import Files
 from .nodegroup import NodeProxy
 
-RoughnessMode = {'GGX': 'ggx', 'BECKMANN': 'beckmann', 'ASHIKHMIN_SHIRLEY':'beckmann', 'MULTI_GGX':'ggx'}
+RoughnessMode = {'GGX': 'ggx', 'BECKMANN': 'beckmann', 'MULTI_GGX':'ggx'}
 #TODO: update when other distributions are supported
-# NOTE: the 'MULTI_GGX' -> 'ggx' entry above is a KNOWN silent downgrade, and the mirror
-# image of the Principled defect fixed below: `roughconductor` / `roughdielectric` have no
-# multiple-scattering option, so a Glossy or Glass node set to Multiscatter GGX exports as
-# single-scattering and comes out too DARK. Tracked separately -- fixing it needs a plugin
-# change, not an exporter change, so it cannot be done by raising here without refusing
-# scenes that render acceptably today.
+# NOTE: THIS TABLE IS NOT A LIST OF SUPPORTED MODES -- read `microfacet_distribution` below,
+# which is the only thing allowed to index it. Exactly ONE entry here is a deliberate
+# downgrade, and the comment used to sit under a table with two:
+#
+#  * 'MULTI_GGX' -> 'ggx' is a KNOWN silent downgrade, and the mirror image of the Principled
+#    defect fixed below: `roughconductor` / `roughdielectric` have no multiple-scattering
+#    option, so a Glossy or Glass node set to Multiscatter GGX exports as single-scattering
+#    and comes out too DARK. Tracked separately -- fixing it needs a plugin change, not an
+#    exporter change, so it cannot be done by raising here without refusing scenes that
+#    render acceptably today.
+#
+#  * 'ASHIKHMIN_SHIRLEY' -> 'beckmann' WAS IN THIS TABLE and is not tracked anywhere: it is a
+#    different normal distribution function substituted with no note in the code and no
+#    warning at run time, so an Ashikhmin-Shirley Glossy exported as a Beckmann one and
+#    nothing said so. It is removed rather than remapped -- `microfacet_distribution` raises
+#    on it, the way the Principled converter already raises on a distribution it does not
+#    know.
+
+
+def microfacet_distribution(node):
+    """Blender's `distribution` enum as a Mitsuba `distribution` string.
+
+    Every read of `RoughnessMode` goes through here so that an unknown mode -- a value this
+    table has never heard of, or one deliberately withheld from it -- fails loudly at export
+    instead of raising a bare KeyError or, worse, resolving to some other NDF.
+    """
+    dist = getattr(node, 'distribution', None)
+    if dist not in RoughnessMode:
+        raise NotImplementedError(
+            "%s '%s': microfacet distribution %r has no Mitsuba counterpart (known: %s). "
+            "Exporting it as a different normal distribution would change the material's "
+            "highlights silently."
+            % (node.bl_idname, node.name, dist, ', '.join(sorted(RoughnessMode))))
+    return RoughnessMode[dist]
 
 # Blender's Principled `distribution` enum -> whether Cycles adds multiple-scattering
 # energy. Absent entries RAISE rather than defaulting; see the use site for why.
@@ -281,6 +309,81 @@ def convert_socket(export_ctx, socket):
     return value
 
 
+def convert_vertex_color_node(export_ctx, node, from_socket=None):
+    """A Color Attribute node, read at the socket the link actually came from.
+
+    Two defects, both of the shape commit 41c0f71 fixed for Image Texture:
+
+     * `from_socket` was ignored, so reading the node's ALPHA output returned its COLOUR.
+       Here that cannot be fixed by asking for the alpha channel, because there is none to
+       ask for: `src/shapes/blender.cpp` transports a Blender colour layer as THREE floats
+       per vertex (`tmp_cols[p].reserve(3 * vertex_count)`), so the alpha never leaves
+       Blender at all. An Alpha read is refused rather than answered with the colour.
+
+     * `layer_name` DEFAULTS TO THE EMPTY STRING, which means "the mesh's active colour
+       attribute" in Blender and produced the attribute name `vertex_` here -- a name no
+       mesh carries, so the material either failed inside the renderer or, in a graph where
+       it was mixed away, quietly evaluated to nothing. It is resolved against the mesh
+       being exported, and refused when it cannot be.
+    """
+    output = 'Color' if from_socket is None else from_socket.name
+    if output == 'Alpha':
+        raise NotImplementedError(
+            "Color Attribute node '%s': the Alpha output is read, but the `blender` shape "
+            "plugin carries a colour layer as three floats per vertex -- the alpha channel "
+            "is not exported, so this read cannot be answered with anything but the colour."
+            % node.name)
+    if output != 'Color':
+        raise NotImplementedError(
+            "Color Attribute node '%s': output '%s' is not a socket this node has; expected "
+            "Color or Alpha." % (node.name, output))
+
+    layer_name = node.layer_name
+    b_mesh = export_ctx.current_mesh()
+    if not layer_name:
+        if b_mesh is None:
+            raise NotImplementedError(
+                "Color Attribute node '%s' names no layer, which means the mesh's ACTIVE "
+                "colour attribute -- and there is no mesh here to ask (a world or light "
+                "material has no vertices)." % node.name)
+        layer_name = _active_color_layer_name(b_mesh, node)
+    elif b_mesh is not None and layer_name not in {l.name for l in b_mesh.vertex_colors}:
+        raise NotImplementedError(
+            "Color Attribute node '%s' reads layer '%s', which mesh '%s' does not have; "
+            "`geometry.py` exports only the layers in `mesh.vertex_colors`, so this lookup "
+            "would fail inside the renderer." % (node.name, layer_name, b_mesh.name))
+    return {'type': 'mesh_attribute', 'name': 'vertex_%s' % layer_name}
+
+
+def _active_color_layer_name(b_mesh, node):
+    """The layer an unnamed Color Attribute node resolves to, as EXPORTED.
+
+    Preference order is Blender's own: the attribute marked for RENDER, then the active one.
+    Whichever it lands on has to be a layer `convert_mesh` actually writes out (a
+    `mesh.vertex_colors` entry) -- a float-colour or point-domain attribute is in
+    `color_attributes` but not in `vertex_colors`, and naming it here would emit a
+    `mesh_attribute` the shape does not carry.
+    """
+    exported = {l.name for l in b_mesh.vertex_colors}
+    resolved = ''
+    color_attributes = getattr(b_mesh, 'color_attributes', None)
+    if color_attributes is not None:
+        index = getattr(color_attributes, 'render_color_index', -1)
+        if 0 <= index < len(color_attributes):
+            resolved = color_attributes[index].name
+        if resolved not in exported:
+            resolved = getattr(color_attributes, 'active_color_name', '') or ''
+    if resolved not in exported:
+        active = getattr(getattr(b_mesh, 'vertex_colors', None), 'active', None)
+        resolved = active.name if active is not None else ''
+    if resolved not in exported:
+        raise NotImplementedError(
+            "Color Attribute node '%s' names no layer, so it reads the active colour "
+            "attribute of mesh '%s' -- which has none that this exporter carries (exported "
+            "layers: %s)." % (node.name, b_mesh.name, sorted(exported) or 'none'))
+    return resolved
+
+
 def _mapping_is_identity(node):
     for name, ident in (('Location', (0.0, 0.0, 0.0)),
                         ('Rotation', (0.0, 0.0, 0.0)),
@@ -310,7 +413,7 @@ def convert_shader_node(export_ctx, node, from_socket=None):
         return node.outputs[0].default_value
 
     if node_type == 'VERTEX_COLOR':
-        return {'type': 'mesh_attribute', 'name': 'vertex_%s' % node.layer_name}
+        return convert_vertex_color_node(export_ctx, node, from_socket)
 
     if node_type == 'BRIGHTCONTRAST':
         return convert_brightcontrast_material_cycles(export_ctx, node)
@@ -869,7 +972,7 @@ def convert_glossy_materials_cycles(export_ctx, current_node):
         params.update({
             'type': 'roughconductor',
             'alpha': roughness,
-            'distribution': RoughnessMode[current_node.distribution],
+            'distribution': microfacet_distribution(current_node),
         })
     else:
         params.update({
@@ -912,7 +1015,7 @@ def convert_glass_materials_cycles(export_ctx, current_node):
         params.update({
             'type': 'roughdielectric',
             'alpha': roughness,
-            'distribution': RoughnessMode[current_node.distribution],
+            'distribution': microfacet_distribution(current_node),
         })
 
     else:
@@ -1593,6 +1696,25 @@ def convert_refraction_material_cycles(export_ctx, current_node):
     if current_node.inputs['Normal'].is_linked:
         export_ctx.log("Refraction BSDF: Normal mapping is not supported for refraction.", 'WARN', key='refraction_normalmap')
 
+    # HSR: `distribution` was NEVER READ here, where Glossy and Glass both read it -- so a
+    # Refraction node set to GGX exported as though it said Beckmann, with nothing in the
+    # log. `microfacet_distribution` is what refuses a mode the exporter has never heard of.
+    #
+    # And unlike Glossy/Glass this cannot be forwarded: the `refraction` plugin
+    # (`src/python/python/ad/bsdfs/refraction.py`) hard-codes
+    # `mi.MicrofacetDistribution(mi.MicrofacetType.Beckmann, a)` in `sample`, `eval` and
+    # `pdf` alike, and declares no `distribution` property at all -- passing one would be an
+    # unqueried property rather than a setting. So the only honest thing to do with GGX is
+    # to say that it is being rendered as Beckmann.
+    distribution = microfacet_distribution(current_node)
+    if distribution != 'beckmann':
+        export_ctx.log(
+            "Refraction BSDF '%s': the node's microfacet distribution is %r, and Mitsuba's "
+            "`refraction` plugin implements Beckmann only. The lobe will have the wrong "
+            "shape -- a GGX lobe has markedly heavier tails than a Beckmann one at the same "
+            "roughness." % (current_node.name, current_node.distribution),
+            'WARN', key='refraction_distribution')
+
     return {
         'type': 'refraction',
         'color': color,
@@ -1696,6 +1818,39 @@ def b_material_to_dict(export_ctx, b_mat):
                         "scene exports to has no volumetric scattering. Only the Surface "
                         "socket can be rendered"
                         % output_node.inputs['Volume'].links[0].from_node.bl_idname)
+
+                # HSR: the DISPLACEMENT socket, which nothing in this exporter read -- the
+                # word does not occur anywhere else under `io/`. Only `Surface` was ever
+                # followed, so a material that shapes its shading through Displacement
+                # exported flat.
+                #
+                # It is not a niche socket: on Blender's own 4.1 splash scene seven of the
+                # node materials link it, including the one on most of the interior walls.
+                # All three of Blender's methods change the render and none of them survives
+                # here, so all three share one key:
+                #
+                #   BUMP          Cycles differences the displacement field and perturbs the
+                #                 SHADING NORMAL with it. Expressible in principle -- the
+                #                 `bump` plugin exists -- but the mapping is not the Bump
+                #                 node's: Cycles builds it from the displacement VECTOR in
+                #                 object space, and this exporter has no verified translation
+                #                 of that. Guessing one produces a wrong bump, which is worse
+                #                 than a reported absence.
+                #   DISPLACEMENT  true geometric displacement of the surface. There is no
+                #                 exported geometry to displace -- the PLY is written from
+                #                 the evaluated mesh, which Cycles displaces AFTER export.
+                #   BOTH          both of the above.
+                _disp = output_node.inputs.get('Displacement')
+                if _disp is not None and _disp.is_linked:
+                    _cy_mat = getattr(b_mat, 'cycles', None)
+                    _method = getattr(b_mat, 'displacement_method',
+                                      getattr(_cy_mat, 'displacement_method', 'BUMP'))
+                    export_ctx.log(
+                        "Material '%s': the Material Output's Displacement socket is linked "
+                        "(%s, method %s) and is not exported. Cycles shades this material "
+                        "with a perturbed surface; Mitsuba will render it flat."
+                        % (b_mat.name, _disp.links[0].from_node.bl_idname, _method),
+                        'WARN', key='displacement_dropped')
                 proxy_output = NodeProxy(output_node)
                 surface_node = proxy_output.inputs["Surface"].links[0].from_node
                 mat_params = cycles_material_to_dict(export_ctx, surface_node)
@@ -1714,8 +1869,14 @@ def b_material_to_dict(export_ctx, b_mat):
             export_ctx.log(f'Export of material \'{b_mat.name}\' failed: {e.args[0]}. Exporting a dummy material instead.', 'WARN', key='dummy_material')
             mat_params = get_dummy_material(export_ctx)
     else:
-        mat_params = {'type':'diffuse'}
-        mat_params['reflectance'] = export_ctx.spectrum(b_mat.diffuse_color)
+        # HSR: wrapped in `twosided` like every other diffuse this file emits. A bare
+        # Mitsuba `diffuse` is ONE-SIDED -- it returns black for a ray hitting the back of
+        # the surface -- so a non-node material on any open mesh (a plane, a single-sided
+        # wall) went black from behind, where Cycles shades both sides.
+        mat_params = two_sided_bsdf({
+            'type': 'diffuse',
+            'reflectance': export_ctx.spectrum(b_mat.diffuse_color),
+        })
 
     return mat_params
 
@@ -1787,11 +1948,20 @@ def convert_world(export_ctx, world, ignore_background):
         return
 
     if world.use_nodes and world.node_tree is not None:
-        output_node_id = 'World Output'
-        if output_node_id not in world.node_tree.nodes:
+        # HSR: found by TYPE and by `is_active_output`, the way `b_material_to_dict` already
+        # finds a MATERIAL output. The English UI name 'World Output' is wrong twice over: a
+        # tree authored in another UI language carries the translated name (so the world was
+        # dropped outright with a 'cannot find' warning on a world that is perfectly fine),
+        # and a DUPLICATE output is named 'World Output.001' -- so with two outputs where
+        # the active one is the duplicate, the name lookup found the INACTIVE node and
+        # exported the graph Blender does not render, silently and with no warning at all.
+        outputs = [n for n in world.node_tree.nodes
+                   if n.bl_idname == 'ShaderNodeOutputWorld']
+        output_node = next((n for n in outputs if n.is_active_output),
+                           outputs[0] if outputs else None)
+        if output_node is None:
             export_ctx.log('Failed to export world: Cannot find world output node.', 'WARN', key='world_dropped')
             return
-        output_node = world.node_tree.nodes[output_node_id]
         # Same silent drop as on a material, and worse here: a world Volume socket is how
         # Blender scenes get atmospheric haze, and dropping it changes every pixel.
         if 'Volume' in output_node.inputs and output_node.inputs['Volume'].is_linked:
@@ -1816,6 +1986,40 @@ def convert_world(export_ctx, world, ignore_background):
             if socket.is_linked:
                 color_node = socket.links[0].from_node
                 if color_node.type == 'TEX_ENVIRONMENT':
+                    # HSR: `projection` was dropped. Mitsuba's `envmap` is equirectangular
+                    # and nothing else, so a MIRROR_BALL world -- an image of a chrome
+                    # sphere, a completely different mapping from direction to pixel -- was
+                    # reinterpreted as a latitude-longitude map and rendered as an
+                    # unrecognisable smear of the same file, with no warning.
+                    #
+                    # (`ShaderNodeTexEnvironment` has no `extension` property, unlike
+                    # `ShaderNodeTexImage`; there is nothing to read there.)
+                    projection = getattr(color_node, 'projection', 'EQUIRECTANGULAR')
+                    if projection != 'EQUIRECTANGULAR':
+                        export_ctx.log(
+                            "Environment Texture '%s' uses the '%s' projection. Mitsuba's "
+                            "`envmap` interprets its image as equirectangular only, so the "
+                            "world will be lit by a different image than the Blender scene."
+                            % (color_node.name, projection),
+                            'WARN', key='envmap_projection')
+
+                    # `interpolation` was dropped too. `envmap` bilinearly interpolates its
+                    # image; Cycles honours the node's setting, and 'Closest' in particular
+                    # is chosen deliberately -- for a pixel-art or a stepped sky it is the
+                    # whole point of the texture.
+                    interpolation = getattr(color_node, 'interpolation', 'Linear')
+                    if interpolation not in IMAGE_INTERPOLATIONS:
+                        raise NotImplementedError(
+                            "Environment Texture interpolation '%s' is not a Blender "
+                            "interpolation mode; expected %s."
+                            % (interpolation, ', '.join(IMAGE_INTERPOLATIONS)))
+                    if interpolation != 'Linear':
+                        export_ctx.log(
+                            "Environment Texture '%s' is set to '%s' interpolation, and "
+                            "Mitsuba's `envmap` always interpolates bilinearly."
+                            % (color_node.name, interpolation),
+                            'WARN', key='envmap_interpolation')
+
                     params.update({
                         'type': 'envmap',
                         'filename': export_ctx.export_texture(color_node.image),
@@ -1876,7 +2080,18 @@ def convert_world(export_ctx, world, ignore_background):
                     #change default position, apply transform and change coordinates
                     params['to_world'] = export_ctx.transform_matrix(to_world @ coordinate_mat)
                 elif color_node.type == 'RGB':
-                    color = color_node.color
+                    # HSR: `Node.color` IS THE EDITOR HEADER COLOUR -- the tint you give a
+                    # node in the shader editor, which defaults to a uniform grey and has
+                    # nothing to do with what the node outputs. The value Blender renders
+                    # with is the output socket's default, which is how this same file reads
+                    # an RGB node in `convert_shader_node`.
+                    #
+                    # It also silently defeated the check two branches down: the default
+                    # background is recognised by comparing the radiance against
+                    # 0.05087608844041824, and `node.color` cannot produce that number
+                    # whatever the user sets, so `ignore_background` never fired on a world
+                    # driven by an RGB node.
+                    color = color_node.outputs['Color'].default_value
                 else:
                     raise NotImplementedError("Node type %s is not supported. Consider using an environment texture or RGB node instead." % color_node.bl_idname)
             else:
@@ -1907,12 +2122,45 @@ def convert_world(export_ctx, world, ignore_background):
     else:
         export_ctx.data_add(params)
 
+# Blender's World > Settings > Ray Visibility. Cycles clears the matching `PATH_RAY_*` bit,
+# so the world simply is not there for rays of that type -- clearing `camera` is the standard
+# way to light a scene with an HDRI without seeing it in the background.
+WORLD_VISIBILITY_FLAGS = ('camera', 'diffuse', 'glossy', 'transmission', 'scatter', 'shadow')
+
+
+def report_world_visibility(export_ctx, world):
+    """The world ray-visibility switches that are turned OFF.
+
+    Nothing in this exporter read them -- Mitsuba's `envmap` and `constant` emitters have no
+    per-ray-type visibility, unlike a Shape, which does carry Blender's six. So a scene that
+    hid its HDRI from the camera exported with the HDRI drawn across the background, which
+    changes every pixel that is not covered by geometry.
+
+    Only the switches actually turned off are reported, so a scene that leaves them alone --
+    which is nearly every scene, including Blender's own 4.1 splash -- says nothing.
+    """
+    visibility = getattr(world, 'cycles_visibility', None)
+    if visibility is None:
+        return
+    hidden = [f for f in WORLD_VISIBILITY_FLAGS if getattr(visibility, f, True) is False]
+    if not hidden:
+        return
+    export_ctx.log(
+        "World '%s' is hidden from %s rays. Mitsuba's environment emitters have no per-ray "
+        "visibility, so the world will contribute to every ray type."
+        % (world.name, ', '.join(hidden)),
+        'WARN', key='world_visibility_dropped')
+
+
 def export_world(export_ctx, world, ignore_background):
     '''
     export_ctx: export context
     world: blender 'world' object
     ignore_background: whether we ignore blender's default grey background or not.
     '''
+
+    if world is not None:
+        report_world_visibility(export_ctx, world)
 
     try:
         convert_world(export_ctx, world, ignore_background)

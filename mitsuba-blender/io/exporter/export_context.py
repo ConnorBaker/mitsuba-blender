@@ -329,6 +329,18 @@ class ExportContext:
                 "mean something different for each instance." % (b_object.name, channel))
         return {'to_object': self.transform_matrix(b_object.matrix_world).inverse()}
 
+    def current_mesh(self):
+        """The mesh currently being exported, or None outside an object export.
+
+        Unlike `object_space_params`, this is safe under instancing: a mesh ATTRIBUTE is a
+        property of the mesh, so every placement of a shared mesh answers the same thing.
+        It exists so a converter can resolve a node that names a mesh datablock's layer --
+        a Vertex Color node left on its default, empty, layer name -- instead of emitting an
+        attribute name the mesh does not carry.
+        """
+        ctx = getattr(self, '_object_space', None)
+        return None if ctx is None else ctx['mesh']
+
     def require_generated(self):
         """Assert that the mesh being exported carries the `vertex_generated` attribute.
 
