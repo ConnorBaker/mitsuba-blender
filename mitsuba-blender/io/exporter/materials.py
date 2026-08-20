@@ -895,6 +895,20 @@ def convert_emitter_materials_cycles(export_ctx, current_node):
             'two_sided': True,
             'radiance': scale_texture(export_ctx, color, strength)}
 
+# HSR: `convert_emitter_materials_cycles` does NOT always return an emitter. When the
+# emission is identically zero it reports the `zero_emission` loss and -- if the user has
+# ACCEPTED that loss -- returns a black `diffuse` BSDF instead, because Mitsuba refuses an
+# `area` light with zero radiance. Every Mix-shader branch below then reached straight into
+# `emitter['radiance']` and died with a KeyError, so accepting a loss CRASHED the export
+# that refusing it merely stopped. An accepted loss has to produce a valid scene; that is
+# the whole point of the accept.
+def _emitter_radiance_or_none(emitter):
+    """The emitter's radiance, or None if it degenerated to a zero-emission BSDF."""
+    if emitter.get('type') != 'area':
+        return None
+    return emitter['radiance']
+
+
 def convert_add_materials_cycles(export_ctx, current_node):
     if not current_node.inputs[0].is_linked or not current_node.inputs[1].is_linked:
         raise NotImplementedError("Add shader is not linked to two materials.")
@@ -915,8 +929,14 @@ def convert_add_materials_cycles(export_ctx, current_node):
     elif mat_I.type == 'EMISSION' and mat_II.type == 'EMISSION':
         #weight radiances
         #only RGB values for emitter colors are supported for now, so we can do this. It may be broken if we allow textures or spectra in blender
-        radiance_I = [float(f) for f in convert_emitter_materials_cycles(export_ctx, mat_I)['radiance']['value'].split(" ")]
-        radiance_II = [float(f) for f in convert_emitter_materials_cycles(export_ctx, mat_II)['radiance']['value'].split(" ")]
+        rad_I = _emitter_radiance_or_none(convert_emitter_materials_cycles(export_ctx, mat_I))
+        rad_II = _emitter_radiance_or_none(convert_emitter_materials_cycles(export_ctx, mat_II))
+        if rad_I is None and rad_II is None:
+            return BLACK_BSDF  # both sides emit nothing, loss accepted
+        radiance_I = ([0.0, 0.0, 0.0] if rad_I is None
+                      else [float(f) for f in rad_I['value'].split(" ")])
+        radiance_II = ([0.0, 0.0, 0.0] if rad_II is None
+                       else [float(f) for f in rad_II['value'].split(" ")])
 
         sum_radiance = [radiance_I[i] + radiance_II[i] for i in range(3)]
         params = {
@@ -1075,9 +1095,12 @@ def convert_mix_materials_cycles(export_ctx, current_node):#TODO: test and fix t
                                export_ctx, current_node.inputs['Fac']))))
         if present.type == 'EMISSION':
             emitter = convert_emitter_materials_cycles(export_ctx, present)
+            radiance = _emitter_radiance_or_none(emitter)
+            if radiance is None:
+                return emitter  # zero emission, loss accepted: a black BSDF, not a light
             return {'type': 'area',
                     'two_sided': True,
-                    'radiance': scale_texture(export_ctx, emitter['radiance'], weight)}
+                    'radiance': scale_texture(export_ctx, radiance, weight)}
         return {'type': 'blendbsdf',
                 'weight': weight,
                 'bsdf1': BLACK_BSDF,
@@ -1145,8 +1168,17 @@ def convert_mix_materials_cycles(export_ctx, current_node):#TODO: test and fix t
         else:
             bsdf['bsdf1'] = BLACK_BSDF
             bsdf['bsdf2'] = cycles_material_to_dict(export_ctx, bsdf_node)
+        radiance = _emitter_radiance_or_none(emitter)
+        if radiance is None:
+            return bsdf  # zero emission, loss accepted: the mix is just the BSDF side
+        # HSR: `two_sided` for the same reason as every other emitter site -- Cycles'
+        # emission closure is two-sided. This branch was the ONE emitter site that did not
+        # carry it, which made a Mix(Emission, BSDF) lamp one-sided while an otherwise
+        # identical bare Emission lamp was two-sided. Nothing in the render says which
+        # branch a material took, so the inconsistency was invisible.
         return [bsdf, {'type': 'area',
-                       'radiance': scale_texture(export_ctx, emitter['radiance'],
+                       'two_sided': True,
+                       'radiance': scale_texture(export_ctx, radiance,
                                                  emitter_weight)}]
 
 def convert_principled_materials_cycles(export_ctx, current_node):
