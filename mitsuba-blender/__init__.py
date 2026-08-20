@@ -1,8 +1,8 @@
 bl_info = {
     'name': 'Mitsuba-Blender',
     'author': 'Baptiste Nicolet, Dorian Ros, Rami Tabbara',
-    'version': (0, 1),
-    'blender': (2, 93, 0),
+    'version': (0, 5, 0),
+    'blender': (4, 5, 0),
     'category': 'Render',
     'location': 'File menu, render engine menu',
     'description': 'Mitsuba integration for Blender',
@@ -22,7 +22,13 @@ import subprocess
 
 from . import io, engine
 
-DEPS_MITSUBA_VERSION = '3.5.0'
+# This add-on now REQUIRES a Mitsuba carrying mitsuba3#1732 + #1822 + the four extra
+# Blender shader-node plugins (see the HSR mitsuba3 `hsr/blender-parity` branch): the
+# exporter emits `blender_principled`, `color_ramp`, `mix_color`, `math`, `refraction`
+# and friends, none of which exist in a released Mitsuba. `mi.__version__` still reads
+# 3.9.0 on that branch, so that is what is checked -- the check is a floor, not proof.
+DEPS_MITSUBA_VERSION = "3.9.0"
+
 
 def get_addon_preferences(context):
     return context.preferences.addons[__name__].preferences
@@ -38,9 +44,12 @@ def init_mitsuba(context):
             import importlib
             importlib.reload(mitsuba)
         mitsuba.set_variant('scalar_rgb')
-        # Set the global threading environment
-        from mitsuba import ThreadEnvironment
-        bpy.types.Scene.thread_env = ThreadEnvironment()
+        # mitsuba-blender#153 imported a VENDORED `.plugins` package here. Dropped: the
+        # plugins live in Mitsuba itself on this branch, and Mitsuba's `alias.cpp`
+        # re-imports and re-registers them on every `set_variant` -- whereas the vendored
+        # copy would have registered NOTHING from this call site, because its `__init__`
+        # guard is `not mi.variant().startswith('scalar')` and the variant set here is
+        # exactly `scalar_rgb`.
         return True
     except ModuleNotFoundError:
         return False
@@ -61,7 +70,7 @@ def try_register_mitsuba(context):
             else:
                 prefs.mitsuba_dependencies_status_message = f'Found custom Mitsuba v{prefs.mitsuba_custom_version}. Supported version is v{DEPS_MITSUBA_VERSION}.'
         else:
-            prefs.mitsuba_dependencies_status_message = 'Failed to load custom Mitsuba. Please verify the path to the build directory.'
+            prefs.mitsuba_dependencies_status_message = f'Failed to load custom Mitsuba. Please verify the path to the build directory. Used: {prefs.mitsuba_custom_path}'
     elif prefs.has_pip_dependencies:
         if prefs.has_valid_dependencies_version:
             could_init_mitsuba = init_mitsuba(context)
@@ -125,10 +134,11 @@ def clean_additional_custom_paths(self, context):
     # Remove old values from system PATH and sys.path
     if self.additional_python_path in sys.path:
         sys.path.remove(self.additional_python_path)
-    if self.additional_path and self.additional_path in os.environ['PATH']:
+    if self.additional_path:
         items = os.environ['PATH'].split(os.pathsep)
-        items.remove(self.additional_path)
-        os.environ['PATH'] = os.pathsep.join(items)
+        if self.additional_path in items:
+            items.remove(self.additional_path)
+            os.environ['PATH'] = os.pathsep.join(items)
 
 def update_additional_custom_paths(self, context):
     build_path = bpy.path.abspath(self.mitsuba_custom_path)

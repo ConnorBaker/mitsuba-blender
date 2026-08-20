@@ -100,8 +100,24 @@ class ExportContext:
             'emitter': 'textures',
             'shape': 'meshes',
             'spectrum': 'spectra'
-                            }
+        }
 
+    def sanitize(self, name):
+        '''
+        Sanitize a name to be used in the scene dict.
+        The parser class of Mitsuba does not accept dots in the names.
+        '''
+        return name.replace('.', '_')
+
+    def create_ref(self, name):
+        '''
+        Create a reference dict pointing to the given name,
+        after sanitizing it.
+        '''
+        return {
+            'type': 'ref',
+            'id': self.sanitize(name)
+        }
 
     def data_add(self, mts_dict, name=''):
         '''
@@ -122,13 +138,14 @@ class ExportContext:
             except KeyError:
                 name = 'elm__%i' % self.counter
 
-        self.scene_data.update([(name, mts_dict)])
+        # Sanitize name
+        self.scene_data.update([(self.sanitize(name), mts_dict)])
         self.counter += 1
 
         return True
 
     def data_get(self, name):
-        return self.scene_data.get(name)
+        return self.scene_data.get(self.sanitize(name))
 
     def log(self, message, level='INFO', key=None):
         '''
@@ -254,3 +271,19 @@ class ExportContext:
         else: #3x3
             mat = matrix.to_4x4()
         return ScalarTransform4f(list([list(x) for x in mat]))
+    
+    def blender_list_to_str(self, blender_list, convert_elem=None):
+        '''
+        Convert blender list to string using function convert_elem to convert blender 
+        object to string with correct format
+        '''
+        s = []
+        for e in blender_list:
+            s.append(convert_elem(e))
+        return '-'.join(s)
+    
+    def blender_color_to_str(self, bl_color, sep=' ', alpha=False):
+        temp = []
+        for i in range(3 if not alpha else 4):
+            temp.append(str(bl_color[i]))
+        return sep.join(temp)

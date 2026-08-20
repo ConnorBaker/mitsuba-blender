@@ -26,7 +26,7 @@ More in-depth information about the features of the add-on are available on the 
 
 :warning: For versions of blender prior to 3.5, you may encounter the error message `Failed to load Mitsuba package` after installing the dependencies via pip. In order to fix that, you need to run blender with the `--python-use-system-env` flag in order for it to correctly pick up the dependencies. In order to do so, find the path to the blender executable, and in a command prompt run:
 ```
-<path_to_blender> --python-use-sytem-env
+<path_to_blender> --python-use-system-env
 ```
 
 You can refer to the [Installation & Update Guide](https://github.com/mitsuba-renderer/mitsuba-blender/wiki/Installation-&-Update-Guide) on the wiki for more detailed instructions.
@@ -34,5 +34,38 @@ You can refer to the [Installation & Update Guide](https://github.com/mitsuba-re
 ### Supported versions
 
 Blender version should be at least `2.93`. The addon has been extensively tested
-on LTS versions of blender (`3.6`, `4.2`). We recommend using those whenever
+on LTS versions of blender (`4.2`, `4.5`). We recommend using those whenever
 possible.
+
+## Running the unit tests
+
+The unit tests require a local Blender installation.
+
+The repository includes a script to locally download Blender for the unit tests:
+```bash
+python3 scripts/blender_downloader.py 4.4 -o blender
+```
+Alternatively, the following steps can also be carries out using an already installed version of Blender. Next, we define environment variables for both the main executable and the Blender's Python interpreter. If Blender was downloaded locally, simply use:
+```bash
+BLENDER_PYTHON=blender/4.4/python/bin/python3.11
+BLENDER=blender/blender
+```
+
+Locally install the required Python modules into Blender's Python environment:
+```bash
+$BLENDER_PYTHON -m ensurepip
+$BLENDER_PYTHON -m pip install -U pip
+$BLENDER_PYTHON -m pip install --upgrade pytest pytest-cov
+$BLENDER_PYTHON -m pip install mitsuba
+```
+
+To run the tests using Blender's Python, use:
+
+```bash
+$BLENDER -b -noaudio --factory-startup --python scripts/run_tests.py -- -v --cov=mitsuba-blender
+```
+
+If you prefer using a custom Mitsuba version, specify a path to the Mitsuba build directory:
+```bash
+$BLENDER -b -noaudio --factory-startup --python scripts/run_tests.py --mitsuba /some/path/mitsuba3/build -- -v --cov=mitsuba-blender
+``` 
