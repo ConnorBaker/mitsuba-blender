@@ -382,6 +382,15 @@ def convert_shader_node(export_ctx, node, from_socket=None):
                   'height': convert_socket(export_ctx, node.inputs['Height']),
                   'strength': convert_socket(export_ctx, node.inputs['Strength']),
                   'distance': convert_socket(export_ctx, node.inputs['Distance'])}
+        # `Filter Width` scales the footprint the height field is differenced over
+        # (`SOCKET_IN_FLOAT(filter_width, "Filter Width", 0.1f)`). It was dropped, which
+        # left the plugin on its own default -- harmless while that default matched, and a
+        # silent divergence for any material that changed it. Guarded because the socket
+        # postdates some .blend versions this exporter still opens; when it is absent the
+        # plugin's Blender-matching default stands, which is what Blender itself does.
+        _fw = node.inputs.get('Filter Width')
+        if _fw is not None:
+            params['filter_width'] = convert_socket(export_ctx, _fw)
         normal = node.inputs.get('Normal')
         if normal is not None and normal.is_linked:
             params['normal'] = convert_socket(export_ctx, normal)
