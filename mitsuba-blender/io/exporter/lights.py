@@ -1,4 +1,4 @@
-from mathutils import Matrix
+from mathutils import Matrix, Vector
 import numpy as np
 from .export_context import Files
 import bpy
@@ -38,6 +38,38 @@ def _normalize(b_light_data):
     return bool(getattr(b_light_data, 'normalize', True))
 
 
+def _cycles_extents(b_light, size_u, size_v):
+    """The emitting extents, as `AreaLight::area` computes them.
+
+    `intern/cycles/scene/light.cpp`:
+
+        const float3 axisu = transform_get_column(&tfm, 0);
+        const float3 axisv = transform_get_column(&tfm, 1);
+        const float area = len(axisu * sizeu) * len(axisv * sizev);
+
+    Two things follow, and reading `b_light.scale` directly got both wrong.
+
+    `len()` is a MAGNITUDE. A MIRRORED lamp -- negative object scale, which Blender allows
+    and its own 4.1 splash scene ships two of (`Filler Stairs`, `Filler Stairs.001`, both
+    `scale.x < 0`) -- has a positive area in Cycles and had a NEGATIVE one here. That made
+    `conv_fac = (1/area)/pi` negative and exported an `area` emitter with NEGATIVE RADIANCE:
+    a lamp that SUBTRACTS light. Measured on that scene, the two exported at -2.058756 and
+    -1.989718 against Cycles' +2.058756 / +1.989718 -- not a small error but a sign error,
+    and one nothing in the export reported.
+
+    And a transform COLUMN LENGTH is not the scale component whenever the transform carries
+    shear (a non-uniformly scaled parent with a rotation between, say), so taking it from
+    the matrix is the faithful transcription rather than merely the safe one.
+
+    Note this reads `matrix_world` -- the same transform the shape is exported with -- so
+    the area and the geometry cannot disagree about how big the lamp is.
+    """
+    m = b_light.matrix_world
+    axis_u = Vector((m[0][0], m[1][0], m[2][0]))
+    axis_v = Vector((m[0][1], m[1][1], m[2][1]))
+    return (axis_u * size_u).length, (axis_v * size_v).length
+
+
 def _lamp_to_world(b_light, export_ctx):
     """Blender points a lamp down its own -Z; Mitsuba's `spot` points down +Z."""
     return export_ctx.transform_matrix(b_light.matrix_world @ Matrix.Rotation(np.pi, 4, 'X'))
@@ -56,8 +88,7 @@ def convert_area_light(b_light, export_ctx):
     if d.shape == 'SQUARE':
         params['type'] = 'rectangle'
         scale_mat = Matrix.Scale(d.size, 4) @ scale_mat
-        x = d.size * b_light.scale.x
-        y = d.size * b_light.scale.y
+        x, y = _cycles_extents(b_light, d.size, d.size)
         area = x*y
 
     elif d.shape == 'RECTANGLE':
@@ -66,16 +97,15 @@ def convert_area_light(b_light, export_ctx):
         scale[0][0] = d.size
         scale[1][1] = d.size_y
         scale_mat = scale @ scale_mat
-        x = d.size * b_light.scale.x
-        y = d.size_y * b_light.scale.y
+        x, y = _cycles_extents(b_light, d.size, d.size_y)
         area = x*y
 
     elif d.shape == 'DISK':
         params['type'] = 'disk'
         scale_mat = Matrix.Scale(d.size, 4) @ scale_mat
-        # size is the diameter
-        diam_x = d.size * b_light.scale.x
-        diam_y = d.size * b_light.scale.y
+        # size is the diameter. `AreaLight::area` returns `area * M_PI_4_F` when `ellipse`
+        # is set, and Blender's DISK maps to `ellipse` -- so the pi/4 is Cycles', not ours.
+        diam_x, diam_y = _cycles_extents(b_light, d.size, d.size)
         area = (np.pi * 0.25 * diam_x * diam_y)
     elif d.shape == 'ELLIPSE':
         # `AreaLight::area` multiplies by pi/4 for an ellipse exactly as for a disk, so the
@@ -87,6 +117,20 @@ def convert_area_light(b_light, export_ctx):
             "so an ellipse with size != size_y has no shape to export to.")
     else:
         raise NotImplementedError("Light shape: %s is not supported." % d.shape)
+
+    # `Light::is_usable` (intern/cycles/scene/light.cpp) drops an area light whose size or
+    # whose extent axes are zero -- "Area light with a size of zero does not contribute to
+    # the scene" -- so Cycles renders it as absent. Exporting it anyway would divide by zero
+    # here and, with `normalize` off, would put a delta-thin emitter in a scene the
+    # reference has none in. Dropped to MATCH Cycles, and reported rather than dropped
+    # quietly, because "the reference has no light here" and "we lost your light" look
+    # identical in the image.
+    if area == 0.0:
+        export_ctx.log(
+            "Light: %s is an AREA light with zero emitting area, which Cycles drops as "
+            "non-contributing (`Light::is_usable`). Skipped, to match the reference."
+            % b_light.name_full, 'INFO')
+        return None
 
     #object transform
     params['to_world'] = export_ctx.transform_matrix(b_light.matrix_world @ scale_mat)
@@ -286,6 +330,10 @@ def export_light(light_instance, export_ctx):
         return
     try:
         params = light_converters[b_light.data.type](b_light, export_ctx)
+        if params is None:
+            # The converter decided this light contributes nothing in Cycles and has
+            # already said so. Adding `None` to the scene dict would fail the export.
+            return
         if export_ctx.export_ids:
             export_ctx.data_add(params, name="emit-%s" % b_light.name_full)
         else:
