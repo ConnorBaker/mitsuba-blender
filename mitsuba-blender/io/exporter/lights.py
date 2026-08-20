@@ -254,9 +254,36 @@ light_converters = {
     'SPOT': convert_spot_light
 }
 
+def _is_portal(b_light_data):
+    """Is this light a PORTAL rather than a light?
+
+    Cycles' portals are not emitters at all. A portal is a hint to the sampler that says
+    "the world's light arrives through this rectangle", used to importance-sample the
+    background through a small opening; it contributes no radiance of its own and it
+    occludes nothing. Blender's own 4.1 splash scene marks 8 of its 16 area lights this
+    way -- they stand in the window openings -- so exporting them as `area` emitters
+    invents eight rectangular light sources the reference render does not have.
+
+    Mitsuba has no portal concept. Dropping them is EXACT in expectation, which is the
+    thing that has to be right; what is genuinely lost is the variance reduction, so a
+    scene that leaned on portals to sample a bright sun through a small window will be
+    noisier here than in Cycles at equal sample counts. That is a convergence cost, not a
+    bias, and it is logged rather than left for someone to discover in a residual.
+    """
+    cy = getattr(b_light_data, 'cycles', None)
+    return bool(getattr(cy, 'is_portal', False)) if cy is not None else False
+
+
 def export_light(light_instance, export_ctx):
 
     b_light = light_instance.object
+    if _is_portal(b_light.data):
+        export_ctx.log(
+            "Light: %s is a Cycles PORTAL, which emits nothing -- exporting it as an "
+            "emitter would add light the reference render does not have. Skipped; "
+            "expect more noise where it was guiding world sampling."
+            % b_light.name_full, 'INFO')
+        return
     try:
         params = light_converters[b_light.data.type](b_light, export_ctx)
         if export_ctx.export_ids:

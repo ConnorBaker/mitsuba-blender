@@ -83,13 +83,50 @@ def export_camera(camera_instance, b_scene, export_ctx):
     if b_scene.render.engine == 'MITSUBA':
         film['rfilter'] = getattr(b_camera.data.mitsuba.rfilters, b_camera.data.mitsuba.active_rfilter).to_dict()
     elif b_scene.render.engine == 'CYCLES':
-        if b_scene.cycles.pixel_filter_type == 'GAUSSIAN':
+        # HSR: Cycles' `filter_width` is a WIDTH in pixels and every filter scales it
+        # differently before use, so it cannot be handed to Mitsuba unconverted. From
+        # `intern/cycles/scene/film.cpp`, where the table builder rescales `width` per
+        # filter type and then samples the filter over [0, width/2]:
+        #
+        #   GAUSSIAN         width *= 3;  f(v) = exp(-2 (6v/width)^2)
+        #                    => with W = 3*fw this is exp(-8 v^2 / fw^2), and matching
+        #                       Mitsuba's exp(-v^2 / 2 sigma^2) gives sigma = fw/4.
+        #   BLACKMAN_HARRIS  width *= 2;  support is [-width/2, width/2] = [-fw, fw],
+        #                    => radius = fw, passed straight through.
+        #   BOX              width unchanged.
+        #
+        # The Gaussian branch used to pass `filter_width` as `stddev` directly, which is
+        # 4x too wide: at Blender's default 1.5 that is a filter of radius 6 px standing
+        # in for one of radius 1.5, i.e. a visibly blurrier image from the same samples.
+        # The two supports still differ slightly -- Cycles integrates its Gaussian out to
+        # 1.5*fw where Mitsuba truncates at 4*sigma = fw -- but Cycles' own filter is
+        # exp(-8) = 3.4e-4 of its peak there, so the discarded tail is negligible.
+        filter_type = b_scene.cycles.pixel_filter_type
+        if filter_type == 'GAUSSIAN':
             film['rfilter'] = {
                 'type': 'gaussian',
-                'stddev' : b_scene.cycles.filter_width
+                'stddev': b_scene.cycles.filter_width / 4.0
             }
-        elif b_scene.cycles.pixel_filter_type == 'BOX':
-            film['rfilter'] = {'type' : 'box'}
+        elif filter_type == 'BLACKMAN_HARRIS':
+            # Cycles' DEFAULT, and Mitsuba had no such filter until one was added for
+            # exactly this. Before that this branch did not exist, no `rfilter` key was
+            # written at all, and every default Blender scene silently reconstructed
+            # through Mitsuba's own default Gaussian instead.
+            film['rfilter'] = {
+                'type': 'blackman_harris',
+                'radius': b_scene.cycles.filter_width
+            }
+        elif filter_type == 'BOX':
+            film['rfilter'] = {'type': 'box'}
+        else:
+            raise NotImplementedError(
+                "Cycles pixel filter '%s' has no Mitsuba equivalent. Reconstructing with "
+                "a different filter changes every pixel, so this is refused rather than "
+                "substituted." % filter_type)
+    else:
+        raise NotImplementedError(
+            "Render engine '%s' is neither CYCLES nor MITSUBA, so there is nothing to "
+            "read the sampler and pixel filter from." % b_scene.render.engine)
 
     params['film'] = film
 
