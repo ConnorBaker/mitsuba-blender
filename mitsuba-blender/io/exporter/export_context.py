@@ -7,6 +7,27 @@ from mathutils import Matrix
 
 import bpy
 
+class ExportLoss(RuntimeError):
+    """Raised when export would silently change the scene.
+
+    Every one of mitsuba-blender's degradation paths -- get_dummy_material(), the dropped
+    world, the dropped light, the ignored shadow_soft_size, the discarded UV layers --
+    previously logged a WARN and continued. Each renders a DIFFERENT SCENE and exits 0,
+    which is indistinguishable from success in any automated comparison.
+    """
+
+
+def ALLOWED_LOSSES():
+    """Losses the caller has explicitly accepted, from MITSUBA_BLENDER_ALLOW_LOSS.
+
+    A whitelist of concrete keys, never a category: a category-level opt-in is how an
+    unnoticed loss gets in, because the caller allows the one they know about and silently
+    inherits the ones they do not.
+    """
+    raw = os.environ.get('MITSUBA_BLENDER_ALLOW_LOSS', '')
+    return {t.strip() for t in raw.split(',') if t.strip()}
+
+
 texture_exts = {
     'BMP': '.bmp',
     'HDR': '.hdr',
@@ -64,6 +85,7 @@ class ExportContext:
     '''
 
     def __init__(self):
+        self.accepted_losses = {}
         self.scene_data = OrderedDict([('type','scene')])
         self.counter = 0 # Counter to create unique IDs.
         self.exported_mats = ExportedMaterialsCache()
@@ -108,15 +130,23 @@ class ExportContext:
     def data_get(self, name):
         return self.scene_data.get(name)
 
-    def log(self, message, level='INFO'):
+    def log(self, message, level='INFO', key=None):
         '''
-        Log something using mitsuba's logging API
+        Log something using mitsuba's logging API.
+
+        A 'WARN' here always means the exported scene DIFFERS from the Blender scene -- a
+        dropped light, a dummy material, an ignored soft-shadow radius. Emitting it as a log
+        line and continuing produces a render of a different scene that exits 0, so by
+        default it raises ExportLoss instead. `key` names the loss; set
+        MITSUBA_BLENDER_ALLOW_LOSS to a comma-separated list of keys (or 'all') to accept
+        specific ones. There is deliberately no per-call override.
 
         Params
         ------
 
         message: What to write
         level: Level of logging
+        key: loss identifier, required for 'WARN'
         '''
         from mitsuba import Log, LogLevel
         log_level = {
@@ -128,6 +158,16 @@ class ExportContext:
             }
         if level not in log_level:
             raise ValueError("Invalid logging level '%s'!" % level)
+        if level == 'WARN':
+            k = key or 'unkeyed'
+            allowed = ALLOWED_LOSSES()
+            if 'all' not in allowed and k not in allowed:
+                raise ExportLoss(
+                    "%s\n  loss key: '%s'\n"
+                    "  The exported scene would differ from the Blender scene. Fix the scene, "
+                    "or accept this specific loss with "
+                    "MITSUBA_BLENDER_ALLOW_LOSS=%s" % (message, k, k))
+            self.accepted_losses[k] = self.accepted_losses.get(k, 0) + 1
         Log(log_level[level], message)
 
     def export_texture(self, image):
@@ -141,7 +181,7 @@ class ExportContext:
         textures_folder = os.path.join(self.directory, self.subfolders['texture'])
         if image.file_format in convert_format:
             msg = "Image format of '%s' is not supported. Converting it to %s." % (image.name, convert_format[image.file_format])
-            self.log(msg, 'WARN')
+            self.log(msg, 'WARN', key='image_format_converted')
             image.file_format = convert_format[image.file_format]
         original_name = os.path.basename(image.filepath)
         if original_name != '' and image.name.startswith(original_name): # Try to remove extensions from names of packed files to avoid stuff like 'Image.png.001.png'

@@ -35,12 +35,12 @@ def convert_mesh(export_ctx, b_mesh, matrix_world, name, mat_nr):
     props['name'] = name
     loop_tri_count = len(b_mesh.loop_triangles)
     if loop_tri_count == 0:
-        export_ctx.log(f"Mesh: {name} has no faces. Skipping.", 'WARN')
+        export_ctx.log(f"Mesh: {name} has no faces. Skipping.", 'WARN', key='faceless_mesh')
         return
     props['loop_tri_count'] = loop_tri_count
 
     if len(b_mesh.uv_layers) > 1:
-        export_ctx.log(f"Mesh: '{name}' has multiple UV layers. Mitsuba only supports one. Exporting the one set active for render.", 'WARN')
+        export_ctx.log(f"Mesh: '{name}' has multiple UV layers. Mitsuba only supports one. Exporting the one set active for render.", 'WARN', key='extra_uv_layers')
     for uv_layer in b_mesh.uv_layers:
         if uv_layer.active_render: # If there is only 1 UV layer, it is always active
             if uv_layer.name in b_mesh.attributes:

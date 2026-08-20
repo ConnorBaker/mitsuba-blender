@@ -65,7 +65,7 @@ def convert_point_light(b_light, export_ctx):
     position = list(transform.translation())
 
     if b_light.data.shadow_soft_size:
-        export_ctx.log("Light '%s' has a non-zero soft shadow radius. It will be ignored." % b_light.name_full, 'WARN')
+        export_ctx.log("Light '%s' has a non-zero soft shadow radius. It will be ignored." % b_light.name_full, 'WARN', key='shadow_soft_size')
 
     return {
         'type'      : 'point',
@@ -89,7 +89,7 @@ def convert_spot_light(b_light, export_ctx):
         'type': 'spot'
     }
     if b_light.data.shadow_soft_size:
-        export_ctx.log("Light '%s' has a non-zero soft shadow radius. It will be ignored." % b_light.name_full, 'WARN')
+        export_ctx.log("Light '%s' has a non-zero soft shadow radius. It will be ignored." % b_light.name_full, 'WARN', key='shadow_soft_size')
     intensity = b_light.data.energy * b_light.data.color / (4.0 * np.pi)
     params['intensity'] = export_ctx.spectrum(intensity)
     alpha = b_light.data.spot_size / 2.0
@@ -120,6 +120,6 @@ def export_light(light_instance, export_ctx):
         else:
             export_ctx.data_add(params)
     except KeyError:
-        export_ctx.log("Could not export '%s', light type %s is not supported" % (b_light.name_full, b_light.data.type), 'WARN')
+        export_ctx.log("Could not export '%s', light type %s is not supported" % (b_light.name_full, b_light.data.type), 'WARN', key='light_dropped')
     except NotImplementedError as err:
-        export_ctx.log("Error while exporting light: '%s': %s" % (b_light.name_full, err.args[0]), 'WARN')
+        export_ctx.log("Error while exporting light: '%s': %s" % (b_light.name_full, err.args[0]), 'WARN', key='light_dropped')

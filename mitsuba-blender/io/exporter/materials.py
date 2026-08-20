@@ -17,7 +17,7 @@ def export_texture_node(export_ctx, tex_node):
         #non color data, tell mitsuba not to apply gamma conversion to it
         params['raw'] = True
     elif tex_node.image.colorspace_settings.name != 'sRGB':
-        export_ctx.log("Mitsuba only supports sRGB textures for color data.", 'WARN')
+        export_ctx.log("Mitsuba only supports sRGB textures for color data.", 'WARN', key='texture_colorspace')
 
     return params
 
@@ -85,7 +85,7 @@ def convert_diffuse_materials_cycles(export_ctx, current_node):
         })
     """
     if current_node.inputs['Roughness'].is_linked or current_node.inputs['Roughness'].default_value != 0.0:
-        export_ctx.log("Warning: rough diffuse BSDF is currently not supported in Mitsuba. Ignoring alpha parameter.", 'WARN')
+        export_ctx.log("Warning: rough diffuse BSDF is currently not supported in Mitsuba. Ignoring alpha parameter.", 'WARN', key='rough_diffuse_alpha')
     #Rough diffuse BSDF is currently not supported in Mitsuba
     params.update({
         'type': 'diffuse'
@@ -174,7 +174,7 @@ def convert_emitter_materials_cycles(export_ctx, current_node):
     else:
         radiance = [x * radiance for x in current_node.inputs["Color"].default_value[:]]
         if np.sum(radiance) == 0:
-            export_ctx.log("Emitter has zero emission, this will case mitsuba to fail! Ignoring it.", 'WARN')
+            export_ctx.log("Emitter has zero emission, this will case mitsuba to fail! Ignoring it.", 'WARN', key='zero_emission')
             return {'type':'diffuse', 'reflectance': export_ctx.spectrum(0)}
 
     params = {
@@ -361,16 +361,22 @@ def b_material_to_dict(export_ctx, b_mat):
 
     if b_mat.use_nodes:
         try:
-            output_node_id = 'Material Output'
-            if output_node_id in b_mat.node_tree.nodes:
-                output_node = b_mat.node_tree.nodes[output_node_id]
+            # Find the output by TYPE, not by the English UI name 'Material Output'.
+            # Blender names this node in the UI language of the session that authored the
+            # tree ('Sortie materiau' in a French one) and suffixes duplicates ('.001'), so
+            # a name lookup silently produces get_dummy_material() for trees that are fine.
+            outputs = [n for n in b_mat.node_tree.nodes
+                       if n.bl_idname == 'ShaderNodeOutputMaterial']
+            output_node = next((n for n in outputs if n.is_active_output),
+                               outputs[0] if outputs else None)
+            if output_node is not None and output_node.inputs["Surface"].links:
                 surface_node = output_node.inputs["Surface"].links[0].from_node
                 mat_params = cycles_material_to_dict(export_ctx, surface_node)
             else:
-                export_ctx.log(f'Export of material {b_mat.name} failed: Cannot find material output node. Exporting a dummy material instead.', 'WARN')
+                export_ctx.log(f'Export of material {b_mat.name} failed: Cannot find material output node. Exporting a dummy material instead.', 'WARN', key='dummy_material')
                 mat_params = get_dummy_material(export_ctx)
         except NotImplementedError as e:
-            export_ctx.log(f'Export of material \'{b_mat.name}\' failed: {e.args[0]}. Exporting a dummy material instead.', 'WARN')
+            export_ctx.log(f'Export of material \'{b_mat.name}\' failed: {e.args[0]}. Exporting a dummy material instead.', 'WARN', key='dummy_material')
             mat_params = get_dummy_material(export_ctx)
     else:
         mat_params = {'type':'diffuse'}
@@ -442,7 +448,7 @@ def convert_world(export_ctx, world, ignore_background):
     if world.use_nodes and world.node_tree is not None:
         output_node_id = 'World Output'
         if output_node_id not in world.node_tree.nodes:
-            export_ctx.log('Failed to export world: Cannot find world output node.', 'WARN')
+            export_ctx.log('Failed to export world: Cannot find world output node.', 'WARN', key='world_dropped')
             return
         output_node = world.node_tree.nodes[output_node_id]
         if not output_node.inputs["Surface"].is_linked:
@@ -540,4 +546,4 @@ def export_world(export_ctx, world, ignore_background):
     try:
         convert_world(export_ctx, world, ignore_background)
     except NotImplementedError as err:
-        export_ctx.log("Error while exporting world: %s. Not exporting it." % err.args[0], 'WARN')
+        export_ctx.log("Error while exporting world: %s. Not exporting it." % err.args[0], 'WARN', key='world_dropped')

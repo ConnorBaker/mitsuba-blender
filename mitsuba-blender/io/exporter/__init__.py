@@ -33,11 +33,14 @@ class SceneConverter:
         self.render = render
 
     def set_path(self, name, split_files=False):
-        from mitsuba.python.xml import WriteXML
         # Ideally, this should only be created if we want to write a scene.
         # For now we need it to save meshes and packed textures.
         # TODO: get rid of all writing to disk when creating the dict
         if not self.render:
+            # HSR: import moved inside the guard. `mitsuba.python.xml` was removed in
+            # Mitsuba 3.9.0, and the render path never constructs WriteXML -- so an
+            # unconditional import broke a code path that does not use the symbol.
+            from mitsuba.python.xml import WriteXML
             self.xml_writer = WriteXML(name, self.export_ctx.subfolders,
                                        split_files=split_files)
         # Give the path to the export context, for saving meshes and files
@@ -102,7 +105,7 @@ class SceneConverter:
             elif object_type == 'LIGHT':
                 lights.export_light(object_instance, self.export_ctx)
             else:
-                self.export_ctx.log("Object: %s of type '%s' is not supported!" % (evaluated_obj.name_full, object_type), 'WARN')
+                self.export_ctx.log("Object: %s of type '%s' is not supported!" % (evaluated_obj.name_full, object_type), 'WARN', key='object_dropped')
 
     def dict_to_xml(self):
         self.xml_writer.process(self.export_ctx.scene_data)
