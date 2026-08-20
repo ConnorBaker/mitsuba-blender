@@ -107,6 +107,13 @@ class SceneConverter:
                 # applies Cycles' own factor of three to the L1 sum, and treats 0 as off.
                 'clamp_direct': float(cy.sample_clamp_direct),
                 'clamp_indirect': float(cy.sample_clamp_indirect),
+                # Filter Glossy (`cycles.blur_glossy`), 1.0 in a factory-default scene.
+                # Cycles widens a microfacet lobe when the path that reached it was
+                # improbable, which visibly softens indirect glossy reflections and
+                # caustics; a scene exported without it is a different estimator, not a
+                # noisier one. `path` takes the UI value and inverts it internally, the
+                # same way `scene/integrator.cpp` does.
+                'blur_glossy': float(cy.blur_glossy),
             }
         self.export_ctx.data_add(integrator)
 
