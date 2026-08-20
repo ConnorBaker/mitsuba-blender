@@ -1469,6 +1469,17 @@ def b_material_to_dict(export_ctx, b_mat):
                 # `get_dummy_material`. The proxy resolves group and reroute boundaries in
                 # place, so the converters see the graph as if it had been ungrouped, without
                 # anything being mutated. See `nodegroup.py`.
+                # A linked Volume socket used to be read past in silence -- only `Surface`
+                # was ever followed -- so a material whose whole point is its interior
+                # medium exported as its surface alone and rendered as if the medium were
+                # not there. `path` has no volumetric scattering to put it into, so this is
+                # a real limit and belongs in the reader's face rather than in the image.
+                if output_node.inputs['Volume'].is_linked:
+                    raise NotImplementedError(
+                        "the Volume socket is linked (%s), and the `path` integrator this "
+                        "scene exports to has no volumetric scattering. Only the Surface "
+                        "socket can be rendered"
+                        % output_node.inputs['Volume'].links[0].from_node.bl_idname)
                 proxy_output = NodeProxy(output_node)
                 surface_node = proxy_output.inputs["Surface"].links[0].from_node
                 mat_params = cycles_material_to_dict(export_ctx, surface_node)
@@ -1554,6 +1565,14 @@ def convert_world(export_ctx, world, ignore_background):
             export_ctx.log('Failed to export world: Cannot find world output node.', 'WARN', key='world_dropped')
             return
         output_node = world.node_tree.nodes[output_node_id]
+        # Same silent drop as on a material, and worse here: a world Volume socket is how
+        # Blender scenes get atmospheric haze, and dropping it changes every pixel.
+        if 'Volume' in output_node.inputs and output_node.inputs['Volume'].is_linked:
+            raise NotImplementedError(
+                "The world's Volume socket is linked (%s), and the `path` integrator this "
+                "scene exports to has no volumetric scattering, so the world medium would "
+                "simply not be rendered."
+                % output_node.inputs['Volume'].links[0].from_node.bl_idname)
         if not output_node.inputs["Surface"].is_linked:
             return
         surface_node = output_node.inputs["Surface"].links[0].from_node
