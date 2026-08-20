@@ -185,6 +185,48 @@ def convert_mesh(export_ctx, b_mesh, matrix_world, name, mat_nr, generated=None)
     return load_dict(props)
 
 
+# HSR: Blender's per-object RAY VISIBILITY (Object > Visibility > Ray Visibility). Cycles
+# implements these six switches as per-object `PATH_RAY_*` bits tested during BVH traversal --
+# an object with a bit cleared is simply not there for rays of that type -- and they are
+# load-bearing in real scenes: the 4.1 splash scene alone clears `visible_shadow` on its
+# window panes and `visible_camera` on 23 lamp meshes.
+#
+# They were DROPPED here, silently, which is the failure mode this exporter is not allowed to
+# have: the render came out wrong and nothing said so. Mitsuba's `Shape` now carries the same
+# six properties under Blender's own names, so five of them pass straight through; the sixth
+# is refused below rather than dropped.
+RAY_VISIBILITY_FLAGS = ('visible_camera', 'visible_diffuse', 'visible_glossy',
+                        'visible_transmission', 'visible_volume_scatter', 'visible_shadow')
+
+
+def ray_visibility(b_object):
+    """The ray-visibility switches `b_object` has turned OFF, as Mitsuba shape properties.
+
+    Only the non-default ones are emitted, so a scene that leaves them alone produces exactly
+    the dict it produced before this existed.
+    """
+    params = {}
+    for flag in RAY_VISIBILITY_FLAGS:
+        if getattr(b_object, flag, True) is not False:
+            continue
+        if flag == 'visible_volume_scatter':
+            # Dropped, and dropping it is exact rather than a fallback. The switch hides the
+            # object from VOLUME SCATTER rays; those exist only where a volume does, and a
+            # linked Volume socket is refused where it is written (`materials.py`). So in
+            # every scene that reaches here Cycles casts no such ray either, and the flag
+            # changes nothing in EITHER renderer.
+            #
+            # This used to raise, on the reasoning that exporting a property nothing tests
+            # reads like support. The distinction that matters is not "does something read
+            # it" but "can ignoring it change the image against Cycles" -- and here it
+            # provably cannot. Refusing on it rejects scenes that export exactly, which is
+            # the same over-strictness that rejected Blender's 4.1 splash scene over an
+            # inert `volume_bounces = 12`.
+            continue
+        params[flag] = False
+    return params
+
+
 def export_object(deg_instance, export_ctx, is_particle):
     """
     Convert a blender object to mitsuba and save it as Binary PLY
@@ -320,6 +362,23 @@ def export_object(deg_instance, export_ctx, is_particle):
                 else:
                     params['bsdf'] = export_ctx.create_ref(mat_id)
 
+            # Ray visibility, from the two places it can come from.
+            #
+            # The OBJECT's own switches (Blender's Object > Visibility panel) ride on the
+            # shape when the object is not instanced, and on the `instance` otherwise (see
+            # below) -- that node is what stands for the individual Blender object.
+            #
+            # The MATERIAL's implied switches ride on this shape part regardless, because a
+            # shape is split per material slot and the implication is per slot: the glass
+            # slot of a window object is the one that should stop occluding shadow rays, not
+            # its aluminium frame.
+            visibility = {} if (use_shapegroup or is_instance or is_particle) \
+                            else ray_visibility(b_object)
+            if mat_nr != -1:
+                mat_id = material_id(b_object.data.materials[mat_nr], b_object)
+                visibility.update(export_ctx.material_ray_visibility.get(mat_id, {}))
+            params.update(visibility)
+
             built_parts.append((name, mesh_id, params))
 
         emissive = any('emitter' in p for _, _, p in built_parts)
@@ -348,6 +407,7 @@ def export_object(deg_instance, export_ctx, is_particle):
         for name, params in emissive_instances[object_id]:
             placed = dict(params)
             placed['to_world'] = export_ctx.transform_matrix(deg_instance.matrix_world)
+            placed.update(ray_visibility(b_object))
             export_ctx.data_add(placed)
     elif is_instance or is_particle:
         params = {
@@ -358,4 +418,5 @@ def export_object(deg_instance, export_ctx, is_particle):
             },
             'to_world': export_ctx.transform_matrix(deg_instance.matrix_world)
         }
+        params.update(ray_visibility(b_object))
         export_ctx.data_add(params)

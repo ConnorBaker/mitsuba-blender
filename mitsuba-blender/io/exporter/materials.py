@@ -453,21 +453,28 @@ def convert_shader_node(export_ctx, node, from_socket=None):
         return params
 
     if node_type == 'LIGHT_PATH':
-        # Not a gap that a plugin closes -- a limit of the shading model. Every Light Path
-        # output is a property of the PATH that arrived at the surface (is this a shadow
-        # ray, a diffuse bounce, how deep are we), and Mitsuba hands a BSDF neither the ray
-        # type nor the path depth. The usual use, and the one in Blender's own 4.1 splash
-        # scene, is worse than merely unavailable: a surface that is Glass to camera rays
-        # and Transparent to shadow rays needs the SHADOW ray to reach the BSDF at all, and
-        # Mitsuba's emitter sampling settles occlusion with `ray_test`, which consults no
-        # BSDF. There is no arrangement of Mitsuba plugins that reproduces it.
+        # Reaching HERE means the graph is a Light Path branch that is NOT the ray-visibility
+        # idiom -- `light_path_visibility_mix` is tried first, in `convert_mix_materials_cycles`,
+        # and a graph it recognises never gets this far.
+        #
+        # What is left is genuinely outside the shading model. A Light Path output is a
+        # property of the PATH that arrived at the surface, and a Mitsuba BSDF is handed
+        # neither the ray type nor the path depth. The one shape that DOES translate is
+        # `Mix(<ray-type predicate>, shader, white Transparent)`: a white Transparent BSDF
+        # passes a ray through unattenuated and undeviated, which is exactly what a shape that
+        # ray cannot see does -- so the branch is not approximated by per-shape ray visibility,
+        # it is the same thing written twice. Anything that keeps a Light Path value as a
+        # NUMBER (a Ray Depth ramp, a Ray Length falloff, a ray-type-weighted colour) has no
+        # such rewriting and is refused.
         raise NotImplementedError(
-            "Light Path is not expressible in Mitsuba: its outputs are properties of the "
-            "path (%s), and a Mitsuba BSDF is given neither the ray type nor the path "
-            "depth. A shadow ray does not reach a BSDF at all -- occlusion is settled by "
-            "ray_test -- so the common 'glass to camera, transparent to shadows' graph has "
-            "no counterpart. Replace the Light Path branch with the shading you want "
-            "rendered."
+            "Light Path is not expressible in Mitsuba here: its outputs are properties of the "
+            "path (%s), and a Mitsuba BSDF is given neither the ray type nor the path depth. "
+            "The one exception is already handled -- a Mix Shader choosing between a shader "
+            "and a plain white Transparent BSDF on a ray-type predicate is exported as "
+            "per-shape ray visibility (visible_camera / visible_diffuse / visible_glossy / "
+            "visible_transmission / visible_shadow). This graph is not that shape, so there is "
+            "nothing to rewrite it into. Replace the Light Path branch with the shading you "
+            "want rendered."
             % ', '.join(o.name for o in node.outputs if o.is_linked))
 
     if node_type == 'AMBIENT_OCCLUSION':
@@ -922,11 +929,127 @@ def _one_minus(export_ctx, weight):
     return {'type': 'math', 'mode': 'SUBTRACT', 'input_0': 1.0, 'input_1': weight}
 
 
+# HSR: the "X for these ray types, ABSENT for the rest" idiom, as per-shape ray visibility.
+#
+# Blender's own 4.1 splash scene lights its interior with it. `Window Glass` is
+#
+#     Factor = Is Shadow Ray + Is Diffuse Ray
+#     Mix Shader(Factor, Glass BSDF, Transparent BSDF[white])
+#
+# i.e. a pane that refracts CAMERA rays and is not there for shadow and diffuse ones, so every
+# diffuse surface in the room can see the sky directly. It is the single most consequential
+# node graph in that scene: with the mix replaced by the bare Glass BSDF -- which is what this
+# exporter's Light Path refusal forces a user to do -- the envmap lights the interior at
+# roughly a TWELFTH of its Cycles value, and no amount of extra depth or sample count closes
+# it, because the light is not arriving at all rather than arriving noisily.
+#
+# A white Transparent BSDF passes a ray through unattenuated and undeviated, which is exactly
+# what a shape a ray cannot see does. So the graph is not approximated here, it is TRANSLATED:
+# the inner shader becomes the BSDF and the named ray types become cleared visibility bits.
+_LIGHT_PATH_RAY_TYPES = {
+    'Is Camera Ray':       'visible_camera',
+    'Is Shadow Ray':       'visible_shadow',
+    'Is Diffuse Ray':      'visible_diffuse',
+    'Is Glossy Ray':       'visible_glossy',
+    'Is Transmission Ray': 'visible_transmission',
+}
+
+
+def _ray_type_predicate(socket):
+    """Which ray types make the expression feeding `socket` evaluate to 1.
+
+    Returns a set of `visible_*` names, or None when the expression is not a boolean
+    combination of Light Path RAY-TYPE outputs. None is the ordinary answer for an ordinary
+    Factor (a texture, a value, a Fresnel node) -- it means "not this pattern", not "broken".
+    """
+    if not socket.is_linked:
+        value = getattr(socket, 'default_value', None)
+        if value is None:
+            return None
+        # A constant 0 picks the first shader everywhere, and contributes nothing to a union.
+        return set() if float(value) == 0.0 else None
+
+    link = socket.links[0]
+    node = link.from_node
+
+    if node.bl_idname == 'ShaderNodeLightPath':
+        flag = _LIGHT_PATH_RAY_TYPES.get(link.from_socket.name)
+        # Every other Light Path output -- Ray Depth, Ray Length, Is Singular Ray, Is Volume
+        # Scatter Ray, the per-lobe depths -- is a property of the path rather than a ray
+        # TYPE, and none of them is a visibility bit. Not this pattern.
+        return None if flag is None else {flag}
+
+    if node.bl_idname == 'ShaderNodeMath' and node.operation in ('ADD', 'MAXIMUM'):
+        # Cycles' ray types are mutually exclusive, so over indicator values in {0, 1} both
+        # ADD and MAXIMUM are a logical OR. `use_clamp` cannot change that.
+        parts = []
+        for i in (0, 1):
+            part = _ray_type_predicate(node.inputs[i])
+            if part is None:
+                return None
+            parts.append(part)
+        return parts[0] | parts[1]
+
+    return None
+
+
+def _clear_transparent(node):
+    """A Transparent BSDF with an unlinked WHITE colour: a true pass-through."""
+    if node.bl_idname != 'ShaderNodeBsdfTransparent':
+        return False
+    color = node.inputs['Color']
+    if color.is_linked:
+        return False
+    return all(abs(float(c) - 1.0) < 1e-6 for c in color.default_value[:3])
+
+
+def light_path_visibility_mix(mix_node):
+    """Recognise the idiom above.
+
+    Returns `(inner_shader_node, {'visible_*': False, ...})`, or None if this Mix Shader is
+    something else. Nothing is logged on a miss -- the caller falls through to the normal
+    mix conversion, and an unrecognised Light Path graph still hits the refusal below it.
+    """
+    a, b = mix_node.inputs[1], mix_node.inputs[2]
+    if not (a.is_linked and b.is_linked):
+        return None
+    node_a, node_b = a.links[0].from_node, b.links[0].from_node
+
+    named = _ray_type_predicate(mix_node.inputs['Fac'])
+    if named is None:
+        return None
+
+    if _clear_transparent(node_b) and not _clear_transparent(node_a):
+        # Factor == 1 selects the SECOND shader, so the named types are the invisible ones.
+        inner, cleared = node_a, set(named)
+    elif _clear_transparent(node_a) and not _clear_transparent(node_b):
+        # Written the other way round: the named types get the real shader and everything
+        # else passes through. The complement is taken over the five ray types a surface
+        # integrator traces -- Mitsuba's `path` has no volume-scatter rays, so that set is
+        # complete for it.
+        inner, cleared = node_b, set(_LIGHT_PATH_RAY_TYPES.values()) - set(named)
+    else:
+        return None
+
+    if not cleared:
+        return None
+    return inner, {flag: False for flag in sorted(cleared)}
+
+
 def convert_mix_materials_cycles(export_ctx, current_node):#TODO: test and fix this
     # HSR: an unlinked shader socket used to stop the export. In Cycles it contributes no
     # closure at all, so the mix degenerates to the other side scaled by its own weight --
     # which `blendbsdf` against a black BSDF expresses exactly. A scene with a half-wired
     # Mix Shader is a scene defect, but it is one Cycles renders, so it is one we render.
+    # Before anything else: is this the ray-visibility idiom rather than a real mix? It has to
+    # be tested here, because the general path would walk into the Transparent BSDF and the
+    # Light Path node and refuse a graph that is exactly expressible.
+    recognised = light_path_visibility_mix(current_node)
+    if recognised is not None:
+        inner, visibility = recognised
+        export_ctx.add_ray_visibility(visibility)
+        return cycles_material_to_dict(export_ctx, inner)
+
     linked = [current_node.inputs[i].is_linked for i in (1, 2)]
     if not any(linked):
         raise NotImplementedError("Mix shader is not linked to any material.")
@@ -1366,7 +1489,13 @@ def export_material(export_ctx, material, b_object=None):
 
     mat_id = material_id(material, b_object)
 
+    export_ctx.begin_ray_visibility()
     mat_params = b_material_to_dict(export_ctx, material)
+    visibility = export_ctx.end_ray_visibility()
+    if visibility:
+        # Recorded even when the material was already exported below: the same material on a
+        # second object implies the same bits there, and the lookup is by material id.
+        export_ctx.material_ray_visibility[mat_id] = visibility
 
     #TODO: hide emitters
     if export_ctx.data_get(mat_id) is not None:

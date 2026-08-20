@@ -89,6 +89,20 @@ class ExportContext:
         self.scene_data = OrderedDict([('type','scene')])
         self.counter = 0 # Counter to create unique IDs.
         self.exported_mats = ExportedMaterialsCache()
+        # HSR: ray-visibility bits a MATERIAL implies for the shapes that carry it.
+        #
+        # Blender's Light Path idiom ("this shader for these ray types, invisible for the
+        # rest") is written in the material but is a property of the SHAPE in Mitsuba, so the
+        # two have to be carried across the boundary between converting a material and
+        # building the shape that references it. `_pending_ray_visibility` is filled by the
+        # material converter and drained by `export_material` into `material_ray_visibility`,
+        # keyed by material id, which `geometry.export_object` then merges into the shape.
+        #
+        # A shape is split PER MATERIAL SLOT, so this is finer-grained than Blender's own
+        # per-object switches and needs no conflict resolution: the glass slot of a window
+        # object becomes invisible to shadow rays while its aluminium frame slot does not.
+        self._pending_ray_visibility = {}
+        self.material_ray_visibility = {}
         self.export_ids = False # Export Object IDs in the XML file
         self.exported_ids = set()
         # All the args defined below are set in the Converter
@@ -118,6 +132,32 @@ class ExportContext:
             'type': 'ref',
             'id': self.sanitize(name)
         }
+
+    def begin_ray_visibility(self):
+        """Start collecting the ray-visibility bits implied by one material's node graph."""
+        self._pending_ray_visibility = {}
+
+    def add_ray_visibility(self, flags):
+        """Record that this material makes its shape invisible to some ray types.
+
+        Conflicting demands within ONE material graph are a contradiction rather than a
+        precedence question -- two Light Path mixes nested so that a ray type is both
+        transparent and shaded has no single answer -- so they are refused rather than
+        resolved by whichever converter ran last.
+        """
+        for flag, value in flags.items():
+            previous = self._pending_ray_visibility.get(flag)
+            if previous is not None and previous != value:
+                raise NotImplementedError(
+                    "This material asks for '%s' to be both %s and %s. Nested Light Path "
+                    "mixes that disagree about a ray type have no single shape-level "
+                    "answer." % (flag, previous, value))
+            self._pending_ray_visibility[flag] = value
+
+    def end_ray_visibility(self):
+        """Take what was collected, and reset."""
+        flags, self._pending_ray_visibility = self._pending_ray_visibility, {}
+        return flags
 
     def data_add(self, mts_dict, name=''):
         '''
