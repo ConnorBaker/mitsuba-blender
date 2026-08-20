@@ -2,6 +2,7 @@ import bpy
 import numpy as np
 from mathutils import Matrix
 from .export_context import Files
+from .nodegroup import NodeProxy
 
 RoughnessMode = {'GGX': 'ggx', 'BECKMANN': 'beckmann', 'ASHIKHMIN_SHIRLEY':'beckmann', 'MULTI_GGX':'ggx'}
 #TODO: update when other distributions are supported
@@ -274,7 +275,12 @@ def convert_add_materials_cycles(export_ctx, current_node):
     mat_I = current_node.inputs[0].links[0].from_node
     mat_II = current_node.inputs[1].links[0].from_node
 
-    if current_node.outputs[0].links[0].to_node.type != 'OUTPUT_MATERIAL':
+    # HSR: `current_node` is a NodeProxy, so `outputs[...].links` resolves DOWNSTREAM
+    # through a GROUP_OUTPUT boundary. Inside a group the immediate consumer is that
+    # boundary node, never the material output, so an un-proxied check rejected every
+    # grouped Add Shader on a technicality about where it sits.
+    _down = current_node.outputs[0].links
+    if not _down or _down[0].to_node.type != 'OUTPUT_MATERIAL':
         raise NotImplementedError("Add Shader is supported only as the final node of the shader (right behind 'Material Output').")
     #TODO: we could support it better to an extent, but it creates lots of degenerate cases, some of which won't work. Is it really worth it?
     elif mat_I.type != 'EMISSION' and mat_II.type != 'EMISSION':
@@ -350,9 +356,26 @@ def convert_principled_materials_cycles(export_ctx, current_node):
     if node_ins['Subsurface Weight'].is_linked or node_ins['Subsurface Weight'].default_value > 0:
         export_ctx.log("Principled BSDF: subsurface lobe currently is not supported and will be ignored.", 'WARN', key='principled_subsurface')
 
-    # Emission lobe currently not supported
-    if node_ins['Emission Strength'].is_linked or node_ins['Emission Strength'].default_value > 0:
-        export_ctx.log("Principled BSDF: emission lobe currently is not supported and will be ignored.", 'WARN', key='principled_emission')
+    # HSR: Emission lobe. The old test fired on `Emission Strength > 0` ALONE, and Blender's
+    # default for that socket is 1.0 with the colour BLACK -- so it reported a dropped
+    # emission lobe for practically every Principled material in a scene, which under the
+    # loss guard means practically every scene refuses to export. A lobe emitting black is
+    # not a lobe being dropped. It emits only when the strength AND the colour are non-zero,
+    # and when it does, it is exported as an `area` emitter alongside the BSDF -- Mitsuba
+    # BSDFs do not emit, so an emissive surface is a (bsdf, emitter) pair, exactly the shape
+    # `export_material` already handles for the Add Shader.
+    emission_radiance = None
+    _em_str_sock, _em_col_sock = node_ins['Emission Strength'], node_ins['Emission Color']
+    if _em_str_sock.is_linked or _em_col_sock.is_linked:
+        # A TEXTURED emitter is a real capability gap rather than a no-op, so it is refused
+        # loudly instead of being averaged into a constant.
+        raise NotImplementedError(
+            "Principled BSDF: a linked Emission Strength or Emission Color is not supported; "
+            "only a constant emission colour and strength can be exported.")
+    _em_strength = _em_str_sock.default_value
+    _em_color = list(_em_col_sock.default_value)[:3]
+    if _em_strength > 0 and max(_em_color) > 0:
+        emission_radiance = [c * _em_strength for c in _em_color]
     
     # Thin Film lobe currently not supported
     if node_ins['Thin Film Thickness'].is_linked or node_ins['Thin Film Thickness'].default_value > 0:
@@ -417,6 +440,12 @@ def convert_principled_materials_cycles(export_ctx, current_node):
             params.update({'clearcoat_normalmap': convert_vector_node(export_ctx, tex_node)})
         except NotImplementedError as e:
             export_ctx.log(f'Export of texture node \'{tex_node.name}\' failed: {e.args[0]}. Ignoring texture node.', 'WARN', key='normalmap_dropped')
+
+    if emission_radiance is not None:
+        # (bsdf, emitter) -- `export_material` splits the list, references the BSDF by id and
+        # attaches the emitter to the shape.
+        return [params, {'type': 'area',
+                         'radiance': export_ctx.spectrum(emission_radiance)}]
 
     return params  
 
@@ -574,7 +603,14 @@ def b_material_to_dict(export_ctx, b_mat):
                 export_ctx.log(f'Export of material {b_mat.name} failed: Surface input is not linked. Exporting a dummy material instead.', 'WARN', key='surface_unlinked')
                 mat_params = get_dummy_material(export_ctx)
             else:
-                surface_node = output_node.inputs["Surface"].links[0].from_node
+                # HSR: walk the graph through a group-aware proxy. Every converter below
+                # follows links with `socket.links[0].from_node`, and that walk used to stop
+                # at a GROUP node -- which is not a shader type, so the material fell back to
+                # `get_dummy_material`. The proxy resolves group and reroute boundaries in
+                # place, so the converters see the graph as if it had been ungrouped, without
+                # anything being mutated. See `nodegroup.py`.
+                proxy_output = NodeProxy(output_node)
+                surface_node = proxy_output.inputs["Surface"].links[0].from_node
                 mat_params = cycles_material_to_dict(export_ctx, surface_node)
         except NotImplementedError as e:
             export_ctx.log(f'Export of material \'{b_mat.name}\' failed: {e.args[0]}. Exporting a dummy material instead.', 'WARN', key='dummy_material')
@@ -687,11 +723,33 @@ def convert_world(export_ctx, world, ignore_background):
                             raise NotImplementedError("Unsupported node type: %s." % coord_node.bl_idname)
                         if coord_socket.name != 'Generated':
                             raise NotImplementedError("Link should come from 'Generated'.")
-                        #only supported node setup for transform
-                        if vector_node.vector_type != 'TEXTURE':
-                            raise NotImplementedError("Only 'Texture' mapping mode is supported.")
                         if vector_node.inputs["Location"].is_linked or vector_node.inputs["Rotation"].is_linked or vector_node.inputs["Scale"].is_linked:
                             raise NotImplementedError("Transfrom inputs shouldn't be linked.")
+                        # HSR: 'Texture' is the only mode whose general transform this code
+                        # implements, and refusing every other mode outright drops the world
+                        # of any scene that merely left the Mapping node on its DEFAULT --
+                        # which is 'Point'. Blender 4.1's own splash scene is exactly that
+                        # case: vector_type 'POINT', location (0,0,0), rotation (0,0,0),
+                        # scale (1,1,1). At the identity, 'Point', 'Vector' and 'Texture' all
+                        # compute the same thing (the input unchanged), so accepting them
+                        # there is exact rather than approximate -- no fallback, no drift.
+                        # 'Normal' is NOT included: it normalizes, so it is not the identity
+                        # even at an identity transform. Non-identity 'Point'/'Vector' still
+                        # raise, because 'Texture' is the INVERSE transform of 'Point' and
+                        # nothing here has been checked against a reference render.
+                        if vector_node.vector_type != 'TEXTURE':
+                            is_identity = (
+                                vector_node.vector_type in ('POINT', 'VECTOR')
+                                and tuple(vector_node.inputs["Location"].default_value) == (0.0, 0.0, 0.0)
+                                and tuple(vector_node.inputs["Rotation"].default_value) == (0.0, 0.0, 0.0)
+                                and tuple(vector_node.inputs["Scale"].default_value) == (1.0, 1.0, 1.0)
+                            )
+                            if not is_identity:
+                                raise NotImplementedError(
+                                    "Mapping mode '%s' is only supported at an identity "
+                                    "transform (location 0, rotation 0, scale 1), where it "
+                                    "agrees with 'Texture'; this node has a non-identity "
+                                    "transform." % vector_node.vector_type)
 
                         rotation = vector_node.inputs["Rotation"].default_value.to_matrix()
                         scale = vector_node.inputs["Scale"].default_value

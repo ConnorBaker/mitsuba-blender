@@ -103,6 +103,19 @@ class SceneConverter:
                     camera.export_camera(object_instance, b_scene, self.export_ctx)
             elif object_type == 'LIGHT':
                 lights.export_light(object_instance, self.export_ctx)
+            elif object_type in {'EMPTY', 'ARMATURE', 'LATTICE', 'SPEAKER', 'LIGHT_PROBE'}:
+                # HSR: these types PUT NO SURFACE IN THE IMAGE, so skipping them is not a
+                # loss and must not be logged as one -- an `object_dropped` that fires on
+                # every rig and every collection-instance empty trains the reader to set
+                # MITSUBA_BLENDER_ALLOW_LOSS=object_dropped, which then swallows the drops
+                # that ARE real. Blender 4.1's splash scene has such an empty ('Wire bar
+                # stool') and could not be exported at all because of this.
+                # An EMPTY that instances a collection is still covered: this loop walks
+                # `depsgraph.object_instances`, which yields every dupli-generated object as
+                # its own entry with `is_instance` set, so the instanced geometry arrives
+                # through the MESH branch above and only the transform holder is skipped.
+                self.export_ctx.log("Object: %s of type '%s' renders nothing; skipping."
+                                    % (evaluated_obj.name_full, object_type), 'INFO')
             else:
                 self.export_ctx.log("Object: %s of type '%s' is not supported!" % (evaluated_obj.name_full, object_type), 'WARN', key='object_dropped')
 
