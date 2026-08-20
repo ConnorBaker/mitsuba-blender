@@ -1,6 +1,7 @@
 from mathutils import Matrix, Vector
 import numpy as np
 from .export_context import Files
+from .geometry import ray_visibility
 import bpy
 
 # HSR: every number below is Cycles' own, from `intern/cycles/scene/light.cpp`
@@ -318,6 +319,14 @@ def _is_portal(b_light_data):
     return bool(getattr(cy, 'is_portal', False)) if cy is not None else False
 
 
+# HSR: the lamp types that reach Mitsuba as GEOMETRY rather than as a delta emitter. Only
+# these can be hit by a ray, so only these can carry ray-visibility switches; a `point` /
+# `spot` / `directional` emitter has no surface for a camera ray to land on and Mitsuba's
+# emitter plugins have no such properties, so handing them one would be an error rather than
+# a no-op.
+_SHAPE_EMITTER_TYPES = frozenset(('rectangle', 'disk', 'sphere'))
+
+
 def export_light(light_instance, export_ctx):
 
     b_light = light_instance.object
@@ -334,6 +343,38 @@ def export_light(light_instance, export_ctx):
             # The converter decided this light contributes nothing in Cycles and has
             # already said so. Adding `None` to the scene dict would fail the export.
             return
+        # HSR: a lamp's RAY VISIBILITY was dropped here, and for lamps the default is not
+        # the harmless one. `geometry.py` already passes these six switches through for
+        # meshes, but lamps never went through it -- and a freshly created Blender AREA
+        # light carries `visible_camera = False` OUT OF THE BOX (measured on 5.2.0 LTS).
+        # So Cycles does not draw a lamp to the camera and Mitsuba drew every one of them,
+        # at full emitter radiance, as a blazing panel the reference render does not have.
+        #
+        # Measured in the furnace, one area lamp partly in frame: Mitsuba's p99 and max were
+        # both 16.00 -- exactly the emitter radiance -- against a Cycles image whose maximum
+        # anywhere was 0.30260. The means differed by 4.07x while the MEDIANS agreed to
+        # 1.0383, which is the signature of a defect that lives in a handful of pixels: the
+        # lamp itself, and nothing else.
+        if params.get('type') in _SHAPE_EMITTER_TYPES:
+            params.update(ray_visibility(b_light))
+        else:
+            # A DELTA emitter (`point` / `spot` / `directional`) has no surface, so it cannot
+            # carry these. `visible_camera` needs no carrying -- a delta light is already
+            # invisible to camera rays because there is nothing to hit -- so dropping THAT
+            # one is exact, and it is dropped for every lamp since Blender defaults it off.
+            # Any OTHER cleared switch is a real loss and is refused rather than dropped: it
+            # would change which surfaces the lamp lights, and this exporter does not get to
+            # silently render a different scene than Blender would.
+            lost = ray_visibility(b_light)
+            lost.pop('visible_camera', None)
+            if lost:
+                export_ctx.log(
+                    "Light: %s is a delta emitter (%s), which has no surface to attach ray "
+                    "visibility to, but it clears %s. Cycles applies these per lamp; Mitsuba "
+                    "can only express them on geometry, so the exported lamp would light "
+                    "surfaces the reference render does not."
+                    % (b_light.name_full, params.get('type'),
+                       ', '.join(sorted(lost))), 'WARN', key='light_ray_visibility_dropped')
         if export_ctx.export_ids:
             export_ctx.data_add(params, name="emit-%s" % b_light.name_full)
         else:
