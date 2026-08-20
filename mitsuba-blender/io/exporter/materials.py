@@ -35,7 +35,7 @@ IMAGE_EXTENSIONS = ('REPEAT', 'EXTEND', 'CLIP', 'MIRROR')
 IMAGE_INTERPOLATIONS = ('Linear', 'Closest', 'Cubic', 'Smart')
 
 
-def convert_image_texture_node(export_ctx, tex_node):
+def convert_image_texture_node(export_ctx, tex_node, from_socket=None):
 
     # HSR: `extension` and `interpolation` used to be dropped, so a CLIP or MIRROR texture
     # came out tiling and a Closest one came out filtered -- both wrong renders that nothing
@@ -59,7 +59,30 @@ def convert_image_texture_node(export_ctx, tex_node):
             "Image Texture interpolation '%s' is not a Blender interpolation mode; "
             "expected %s." % (interpolation, ', '.join(IMAGE_INTERPOLATIONS)))
 
-    if extension in IMAGE_EXTENSION_TO_WRAP and interpolation in IMAGE_INTERPOLATION_TO_FILTER:
+    # HSR: WHICH OUTPUT SOCKET WAS READ. This converter did not take `from_socket` at all,
+    # so an Alpha read and a Colour read of the same Image Texture node produced the SAME
+    # dict and the alpha channel was never requested from anything. Downstream, neither
+    # texture plugin could have supplied it even if asked: `bitmap` carries no alpha, and
+    # `blender_image` converted to RGB and answered a float query with the colour's
+    # LUMINANCE. So Blender's Principled `Alpha` -- every alpha-cutout material there is --
+    # was driven by luminance. On the 4.1 splash scene's fireplace-flame texture that is a
+    # mean of 0.83261 where the real alpha averages 0.31707, i.e. 2.6x too opaque, and it
+    # renders as a plausible-looking mask rather than as an obvious defect.
+    output = 'Color' if from_socket is None else from_socket.name
+    if output not in ('Color', 'Alpha'):
+        raise NotImplementedError(
+            "Image Texture output '%s' on node '%s' is not a socket this node has; "
+            "expected Color or Alpha." % (output, tex_node.name))
+
+    if output == 'Alpha':
+        # Always `blender_image`: `bitmap` has no alpha channel to give, so the usual
+        # hardware-accelerated path is not available for this read at any interpolation or
+        # extension. Correctness over speed, and stated rather than silently downgraded.
+        params = {'type': 'blender_image',
+                  'extension': extension,
+                  'interpolation': interpolation,
+                  'output': 'Alpha'}
+    elif extension in IMAGE_EXTENSION_TO_WRAP and interpolation in IMAGE_INTERPOLATION_TO_FILTER:
         params = {'type': 'bitmap',
                   'wrap_mode': IMAGE_EXTENSION_TO_WRAP[extension],
                   'filter_type': IMAGE_INTERPOLATION_TO_FILTER[interpolation]}
@@ -275,7 +298,7 @@ def convert_shader_node(export_ctx, node, from_socket=None):
     node_type = node.type
 
     if node_type == 'TEX_IMAGE':
-        return convert_image_texture_node(export_ctx, node)
+        return convert_image_texture_node(export_ctx, node, from_socket)
 
     if node_type == 'VALTORGB':
         return convert_ramp_texture_node(export_ctx, node, from_socket)
@@ -1260,7 +1283,67 @@ def convert_principled_materials_cycles(export_ctx, current_node):
         _em_color = list(_em_col_sock.default_value)[:3]
         if _em_strength > 0 and max(_em_color) > 0:
             emission_radiance = [c * _em_strength for c in _em_color]
-    
+
+    # HSR: THE EMISSION LOBE IS ATTENUATED BY ALPHA, and leaving that out lights the whole
+    # quad of every alpha-cutout billboard. Cycles applies transparency BEFORE any shading
+    # component -- `intern/cycles/kernel/svm/closure.h`, under the comment "Before any actual
+    # shader components, apply transparency":
+    #
+    #     if (alpha < 1.0f) {
+    #       bsdf_transparent_setup(sd, weight * (1.0f - alpha), path_flag);
+    #       weight *= alpha;
+    #     }
+    #
+    # and only much later sets up emission with that same accumulator,
+    # `emission_setup(sd, rgb_to_spectrum(emission) * weight)`. So the alpha is already folded
+    # in by the time the emission is written, and Cycles' emitted radiance is
+    # `EmissionColor * EmissionStrength * alpha`.
+    #
+    # Mitsuba's `area` emitter has no notion of alpha: it emits from every point of the shape
+    # it is attached to, whatever the BSDF does with transparency. Blender's own 4.1 splash
+    # scene has six of these -- the `Fire-Free-Download-PNG` fireplace flames, a Principled
+    # whose Emission Color AND Alpha both come from the same RGBA image -- and they were
+    # emitting from the entire rectangle instead of from the flame.
+    #
+    # MEASURED on the emissive-only arm (every LIGHT object deleted, world strength 0, so only
+    # emissive materials light the scene; both engines unclamped). Deleting just those six
+    # objects moved Mitsuba/Cycles from 1.2772 to 1.0900 -- they cost Mitsuba 0.008206 against
+    # Cycles' 0.002370, a factor of 3.5, and about 70% of that arm's entire excess. With this
+    # multiply AND the alpha read it depends on both fixed, the arm lands at 1.0373.
+    #
+    # This is HALF a fix on its own, and the other half is not in this file. Reading the Alpha
+    # socket at all required `blender_image` to keep the alpha channel and the exporter to say
+    # WHICH socket it is reading -- until then an Alpha read silently returned the image's
+    # LUMINANCE, so this multiply scaled the emission by the picture instead of by its mask and
+    # bought only 1.2772 -> 1.2553. Measured with the multiply present and the alpha read still
+    # broken the arm is 1.2553; with the alpha read fixed but this multiply removed it is
+    # 1.5710 -- WORSE than doing nothing, because a correctly-transparent quad lets more light
+    # past while still emitting over its whole area. Both halves are load-bearing.
+    #
+    # Reference noise on this arm: Cycles' own mean spans 0.029176..0.030044 over five runs
+    # (2.97%), so a ratio here is worth about two digits, not four. The arms that carry real
+    # signal (`all`, `world`) are stable to ~0.2%.
+    if emission_radiance is not None:
+        _alpha_sock = node_ins['Alpha']
+        if _alpha_sock.is_linked or _alpha_sock.default_value < 1.0:
+            emission_radiance = scale_texture(
+                export_ctx, emission_radiance,
+                convert_float_texture_node(export_ctx, _alpha_sock))
+
+        # The same accumulator carries the sheen and coat layering (`closure.h`, "Emission
+        # (attenuated by sheen and coat)"), which this does NOT reproduce. Those are a
+        # directional albedo and a Beer's-law tint, neither expressible as a factor on
+        # `area.radiance`, so the difference is REPORTED rather than silently absorbed --
+        # an emissive Principled that is also coated or sheened will be too bright here.
+        for _lobe in ('Coat Weight', 'Sheen Weight'):
+            _s = node_ins[_lobe]
+            if _s.is_linked or _s.default_value > 0:
+                export_ctx.log(
+                    "Principled BSDF: the emission lobe is attenuated by %s in Cycles, and "
+                    "Mitsuba's `area` emitter cannot express that attenuation. This emitter "
+                    "will be brighter than the Blender scene." % _lobe,
+                    'WARN', key='principled_emission_layering')
+
     # Thin Film lobe currently not supported
     if node_ins['Thin Film Thickness'].is_linked or node_ins['Thin Film Thickness'].default_value > 0:
         export_ctx.log("Principled BSDF: thin film lobe currently is not supported and will be ignored.", 'WARN', key='principled_thin_film')
