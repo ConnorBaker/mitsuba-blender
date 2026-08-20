@@ -1,11 +1,84 @@
 import os
 import bpy
 
-from .materials import export_material
+from .materials import (export_material, material_id, material_needs_object_space,
+                        material_needs_generated)
 from .export_context import Files
 
 
-def convert_mesh(export_ctx, b_mesh, matrix_world, name, mat_nr):
+def active_uv_layer_names(b_mesh):
+    """The UV layer that gets exported: the one active for render (always the only one when
+    there is only one). Returned as a set so the caller's difference is well defined even on
+    a mesh with no UVs at all."""
+    names = {uv.name for uv in b_mesh.uv_layers if uv.active_render}
+    if not names and len(b_mesh.uv_layers) == 1:
+        names = {b_mesh.uv_layers[0].name}
+    # A node naming no layer means "the active one", spelled as the empty string.
+    names.add('')
+    return names
+
+
+def _tree_uv_names(node_tree, out, depth=0):
+    if node_tree is None or depth > 8:
+        return
+    for node in node_tree.nodes:
+        if node.type == 'UVMAP':
+            out.add(getattr(node, 'uv_map', '') or '')
+        elif node.type == 'ATTRIBUTE' and getattr(node, 'attribute_type', 'GEOMETRY') == 'GEOMETRY':
+            out.add(getattr(node, 'attribute_name', '') or '')
+        elif node.type == 'NORMAL_MAP':
+            out.add(getattr(node, 'uv_map', '') or '')
+        elif node.type == 'TANGENT' and getattr(node, 'direction_type', '') == 'UV_MAP':
+            out.add(getattr(node, 'uv_map', '') or '')
+        elif node.type == 'GROUP':
+            _tree_uv_names(node.node_tree, out, depth + 1)
+
+
+def referenced_uv_layers(b_mesh):
+    """Every UV layer NAMED by a node in any material on this mesh."""
+    names = set()
+    for mat in b_mesh.materials:
+        if mat is not None and getattr(mat, 'node_tree', None) is not None:
+            _tree_uv_names(mat.node_tree, names)
+    # An Attribute node can name a colour or a custom attribute rather than a UV layer, so
+    # only names that ARE UV layers on this mesh count.
+    layer_names = {uv.name for uv in b_mesh.uv_layers}
+    return {n for n in names if n in layer_names or n == ''}
+
+
+def generated_attribute(b_mesh):
+    """Blender's Generated texture coordinate, one float3 per vertex.
+
+    This is Cycles' `attr_create_generated` (intern/cycles/blender/mesh.cpp) with its
+    `mesh_texture_space` (intern/cycles/blender/util.h), including the degenerate axis:
+    where `texspace_size` is zero Cycles leaves the scale at 0 and the offset at -0.5, so
+    that component comes out 0.5 rather than 0.
+
+    Cycles has a second branch, reading the CD_ORCO layer to get the UNDEFORMED positions.
+    It is not taken here, and that is MEASURED rather than assumed: a plane with an ARRAY
+    modifier, shaded by its own Generated coordinate and rendered by Cycles, ramps 0 -> 2
+    across the union of the two copies -- the evaluated positions against the ORIGINAL
+    mesh's texture space, which is exactly this arithmetic. (Blender's Python API agrees
+    from the other side: `MeshVertex.undeformed_co` equals `co` on every object in the 4.1
+    splash scene, with and without `preserve_all_data_layers`.)
+
+    Baking it per vertex rather than mapping `si.p` in the plugin is what makes it work
+    under instancing and particle systems, where one mesh is placed by many transforms and
+    there is no single object frame to map through.
+    """
+    import numpy as np
+    n = len(b_mesh.vertices)
+    co = np.empty(n * 3, dtype=np.float32)
+    b_mesh.vertices.foreach_get('co', co)
+    loc = np.array(b_mesh.texspace_location[:], dtype=np.float32)
+    size = np.array(b_mesh.texspace_size[:], dtype=np.float32)
+    nz = size != 0.0
+    scale = np.where(nz, 0.5 / np.where(nz, size, 1.0), 0.0).astype(np.float32)
+    offset = (loc * scale - np.float32(0.5)).astype(np.float32)
+    return np.ascontiguousarray(co.reshape(n, 3) * scale - offset, dtype=np.float32)
+
+
+def convert_mesh(export_ctx, b_mesh, matrix_world, name, mat_nr, generated=None):
     '''
     This method creates a mitsuba mesh from a blender mesh and returns it.
     It constructs a dictionary containing the necessary info such as
@@ -39,8 +112,18 @@ def convert_mesh(export_ctx, b_mesh, matrix_world, name, mat_nr):
         return
     props['loop_tri_count'] = loop_tri_count
 
-    if len(b_mesh.uv_layers) > 1:
-        export_ctx.log(f"Mesh: '{name}' has multiple UV layers. Mitsuba only supports one. Exporting the one set active for render.", 'WARN', key='extra_uv_layers')
+    # HSR: this used to fire on the COUNT of UV layers, which reports a loss for a layer
+    # nothing reads. Blender's own 4.1 splash scene has seven such meshes -- a second layer
+    # left over from modelling, referenced by no node in any of the mesh's materials -- and
+    # under the loss guard that stopped the export of a scene that would have rendered
+    # identically. What is actually lost is a layer some node NAMES, so that is what is
+    # tested.
+    extra = referenced_uv_layers(b_mesh) - active_uv_layer_names(b_mesh)
+    if extra:
+        export_ctx.log(
+            f"Mesh: '{name}' has material(s) reading UV layer(s) {sorted(extra)}, which are "
+            f"not the one set active for render. Mitsuba carries a single UV set, so those "
+            f"lookups would use the wrong coordinates.", 'WARN', key='extra_uv_layers')
     for uv_layer in b_mesh.uv_layers:
         if uv_layer.active_render: # If there is only 1 UV layer, it is always active
             if uv_layer.name in b_mesh.attributes:
@@ -81,6 +164,11 @@ def convert_mesh(export_ctx, b_mesh, matrix_world, name, mat_nr):
         props['normals'] = b_mesh.vertex_normals[0].as_pointer()
 
     props['vert_count'] = len(b_mesh.vertices)
+    if generated is not None:
+        # A per-VERTEX float3 attribute, registered by the `blender` shape plugin as the
+        # mesh attribute `vertex_generated`. `generated` is kept alive by the caller's
+        # reference for as long as `load_dict` needs the pointer.
+        props['vert_attr3_generated'] = generated.ctypes.data
     # Apply coordinate change
     if matrix_world:
         props['to_world'] = export_ctx.transform_matrix(matrix_world)
@@ -110,8 +198,16 @@ def export_object(deg_instance, export_ctx, is_particle):
     is_instance_emitter = b_object.parent is not None and b_object.parent.is_instancer
     is_instance = deg_instance.is_instance
 
+    # HSR: `shapegroup` REFUSES a child carrying an emitter -- "Instancing of emitters is
+    # not supported" -- and Blender's own 4.1 splash scene instances an emissive lamp mesh.
+    # Those objects get real geometry per placement instead: the PLY is still written once,
+    # but each placement is its own `ply` shape with its own `to_world`, which is the only
+    # arrangement Mitsuba renders. The parts are remembered here so the second and later
+    # placements do not re-convert the mesh.
+    emissive_instances = export_ctx.__dict__.setdefault('emissive_instances', {})
+
     # Only write to file objects that have never been exported before
-    if export_ctx.data_get(object_id) is None:
+    if export_ctx.data_get(object_id) is None and object_id not in emissive_instances:
         if b_object.type == 'MESH':
             b_mesh = b_object.data
         else: # Metaballs, text, surfaces
@@ -119,6 +215,14 @@ def export_object(deg_instance, export_ctx, is_particle):
 
         # Convert the mesh into one mitsuba mesh per different material
         mat_count = len(b_mesh.materials)
+
+        # Whether this mesh carries the Generated coordinate is decided BEFORE anything is
+        # converted, because the mesh is built before its materials are, and a material
+        # reading an attribute the mesh does not have fails inside the renderer rather than
+        # here. Computed once for the object, shared by every material slot.
+        generated = None
+        if any(material_needs_generated(m) for m in b_mesh.materials if m):
+            generated = generated_attribute(b_mesh)
         converted_parts = []
         if is_instance or is_instance_emitter:
             transform = None
@@ -126,8 +230,14 @@ def export_object(deg_instance, export_ctx, is_particle):
             transform = b_object.matrix_world
 
 
+        # The object frame every object-space Texture Coordinate in this object's materials
+        # will resolve against. Set before any material is converted, cleared after, so a
+        # converter reaching for it outside an object cannot silently get a stale one.
+        export_ctx.set_object_space(b_object, b_mesh,
+                                    shared=(is_instance or is_particle or is_instance_emitter))
+
         if mat_count == 0: # No assigned material
-            mts_mesh = convert_mesh(export_ctx, b_mesh, transform, name_clean, 0)
+            mts_mesh = convert_mesh(export_ctx, b_mesh, transform, name_clean, 0, generated)
             if mts_mesh is not None and mts_mesh.face_count() > 0:
                 converted_parts.append((name_clean, -1, mts_mesh))
         else:
@@ -149,14 +259,17 @@ def export_object(deg_instance, export_ctx, is_particle):
                                         b_mesh,
                                         transform,
                                         name,
-                                        mat_nr)
+                                        mat_nr,
+                                        generated)
                 if mts_mesh is not None and mts_mesh.face_count() > 0:
                     converted_parts.append((name, mat_nr, mts_mesh))
                     refs_per_mat[mat.name] = n_mat_refs + 1
 
                     if n_mat_refs == 0:
                         # Only export this material once
-                        export_material(export_ctx, mat)
+                        export_material(export_ctx, mat, b_object)
+
+        export_ctx.clear_object_space()
 
         if b_object.type != 'MESH':
             b_object.to_mesh_clear()
@@ -164,10 +277,8 @@ def export_object(deg_instance, export_ctx, is_particle):
         # Use a ShapeGroup for instances and split meshes
         use_shapegroup = is_instance or is_instance_emitter or is_particle
         # TODO: Check if shapegroups for split meshes is worth it
-        if use_shapegroup:
-            group = {
-                'type': 'shapegroup'
-            }
+        group = {'type': 'shapegroup'}
+        built_parts = []
 
         for (name, mat_nr, mts_mesh) in converted_parts:
             name = name_clean if len(converted_parts) == 1 else name
@@ -201,7 +312,7 @@ def export_object(deg_instance, export_ctx, is_particle):
                     export_ctx.data_add(default_bsdf)
                 params['bsdf'] = export_ctx.create_ref('default-bsdf')
             else:
-                mat_id = f"mat-{b_object.data.materials[mat_nr].name}"
+                mat_id = material_id(b_object.data.materials[mat_nr], b_object)
                 if export_ctx.exported_mats.has_mat(mat_id): # Add one emitter *and* one bsdf
                     mixed_mat = export_ctx.exported_mats.mats[mat_id]
                     params['bsdf'] = export_ctx.create_ref(mixed_mat['bsdf'])
@@ -209,19 +320,36 @@ def export_object(deg_instance, export_ctx, is_particle):
                 else:
                     params['bsdf'] = export_ctx.create_ref(mat_id)
 
-            # Add dict to the scene dict
-            if use_shapegroup:
-                group[name] = params
-            else:
+            built_parts.append((name, mesh_id, params))
+
+        emissive = any('emitter' in p for _, _, p in built_parts)
+        if use_shapegroup and emissive:
+            emissive_instances[object_id] = [(name, params) for name, _, params in built_parts]
+        elif use_shapegroup:
+            for name, _, params in built_parts:
+                # HSR: sanitized like every top-level key. Mitsuba's parser reserves '.' as
+                # the object-path delimiter and REJECTS a key containing one -- and a
+                # shapegroup's children are keys too. `data_add` sanitizes the outer name, so
+                # a scene whose materials have Blender's usual '.001' suffixes exported fine
+                # right up to `load_dict`, which failed on the nested key with a message
+                # naming the parent.
+                group[export_ctx.sanitize(name)] = params
+            export_ctx.data_add(group, name=object_id)
+        else:
+            for name, mesh_id, params in built_parts:
                 if export_ctx.export_ids:
                     export_ctx.data_add(params, name=mesh_id)
                 else:
                     export_ctx.data_add(params)
 
-        if use_shapegroup:
-            export_ctx.data_add(group, name=object_id)
-
-    if is_instance or is_particle:
+    if object_id in emissive_instances:
+        # One real copy of the geometry per placement. The PLY on disk is shared; only the
+        # dict entry and its transform are per placement.
+        for name, params in emissive_instances[object_id]:
+            placed = dict(params)
+            placed['to_world'] = export_ctx.transform_matrix(deg_instance.matrix_world)
+            export_ctx.data_add(placed)
+    elif is_instance or is_particle:
         params = {
             'type': 'instance',
             'shape': {

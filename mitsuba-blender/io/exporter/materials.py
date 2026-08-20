@@ -7,58 +7,585 @@ from .nodegroup import NodeProxy
 RoughnessMode = {'GGX': 'ggx', 'BECKMANN': 'beckmann', 'ASHIKHMIN_SHIRLEY':'beckmann', 'MULTI_GGX':'ggx'}
 #TODO: update when other distributions are supported
 
-VECTORNODE = 'VECTOR'
-TEXTURENODE = 'TEXTURE'
+# Blender's Image Texture `extension` -> `bitmap`'s `wrap_mode`. CLIP has no counterpart:
+# it makes everything outside [0,1]^2 fully transparent, which `bitmap` cannot express, so it
+# is absent here and raises rather than silently becoming EXTEND.
+IMAGE_EXTENSION_TO_WRAP = {'REPEAT': 'repeat', 'EXTEND': 'clamp', 'MIRROR': 'mirror'}
+
+# Blender's `interpolation` -> `bitmap`'s `filter_type`. Cubic and Smart are absent for the
+# same reason: silently downgrading them to bilinear is a softer texture, not an error.
+IMAGE_INTERPOLATION_TO_FILTER = {'Linear': 'bilinear', 'Closest': 'nearest'}
+
+# Blender's full sets. `bitmap` covers the product of the two tables above -- nine of the
+# twelve combinations -- and `blender_image` covers all twelve; anything outside these lists
+# is not a Blender mode at all and is a bug rather than a gap.
+GEOMETRY_CHANNELS = ('Position', 'Normal', 'True Normal', 'Incoming', 'Backfacing')
+
+IMAGE_EXTENSIONS = ('REPEAT', 'EXTEND', 'CLIP', 'MIRROR')
+IMAGE_INTERPOLATIONS = ('Linear', 'Closest', 'Cubic', 'Smart')
+
 
 def convert_image_texture_node(export_ctx, tex_node):
 
-    params = {
-        'type':'bitmap'
-    }
+    # HSR: `extension` and `interpolation` used to be dropped, so a CLIP or MIRROR texture
+    # came out tiling and a Closest one came out filtered -- both wrong renders that nothing
+    # reported. Then the two modes `bitmap` cannot express raised, which stopped the export
+    # of two of the 4.1 splash scene's materials. Both are now RENDERED, by `blender_image`:
+    # Cycles' own `ImageInterpolator` transcribed, covering all twelve interpolation x
+    # extension combinations.
+    #
+    # `bitmap` still handles the nine it can, because it is the hardware-accelerated path
+    # and this is the hot texture in most scenes; `blender_image` picks up Cubic and CLIP.
+    # The two are held to the same standard rather than one being assumed equivalent: the
+    # node-parity harness renders every one of the twelve against Cycles.
+    extension = getattr(tex_node, 'extension', 'REPEAT')
+    interpolation = getattr(tex_node, 'interpolation', 'Linear')
+    if extension not in IMAGE_EXTENSIONS:
+        raise NotImplementedError(
+            "Image Texture extension '%s' is not a Blender extension mode; expected %s."
+            % (extension, ', '.join(IMAGE_EXTENSIONS)))
+    if interpolation not in IMAGE_INTERPOLATIONS:
+        raise NotImplementedError(
+            "Image Texture interpolation '%s' is not a Blender interpolation mode; "
+            "expected %s." % (interpolation, ', '.join(IMAGE_INTERPOLATIONS)))
+
+    if extension in IMAGE_EXTENSION_TO_WRAP and interpolation in IMAGE_INTERPOLATION_TO_FILTER:
+        params = {'type': 'bitmap',
+                  'wrap_mode': IMAGE_EXTENSION_TO_WRAP[extension],
+                  'filter_type': IMAGE_INTERPOLATION_TO_FILTER[interpolation]}
+    else:
+        params = {'type': 'blender_image',
+                  'extension': extension,
+                  'interpolation': interpolation}
     # get the relative path to the copied texture from the full path to the original texture
     params['filename'] = export_ctx.export_texture(tex_node.image)
-    #TODO: texture transform (mapping node)
-    if tex_node.image.colorspace_settings.name in ['Non-Color', 'Raw', 'Linear']:
+    # HSR: the list used to be ['Non-Color', 'Raw', 'Linear'], which are the PRE-4.0 names.
+    # Blender 4.x renamed the linear-sRGB space to 'Linear Rec.709' and it is what normal
+    # maps in the 4.1 splash scene actually carry -- so those textures fell through to the
+    # warning branch and were exported WITHOUT `raw`, i.e. sRGB-decoded a second time. That
+    # is a wrong render, not a missing feature, and no error said so.
+    #
+    # Only Rec.709 primaries are added. The other linear spaces Blender offers (ACEScg,
+    # Rec.2020, DCI-P3, ACES2065-1) are linear in a DIFFERENT gamut, and calling them `raw`
+    # would swap a gamma error for a primaries error just as silently. They keep warning.
+    colorspace = tex_node.image.colorspace_settings.name
+    if colorspace in ['Non-Color', 'Raw', 'Linear', 'Linear Rec.709', 'Generic Data']:
         #non color data, tell mitsuba not to apply gamma conversion to it
         params['raw'] = True
-    elif tex_node.image.colorspace_settings.name != 'sRGB':
-        export_ctx.log("Mitsuba only supports sRGB textures for color data.", 'WARN', key='texture_colorspace')
+    elif colorspace != 'sRGB':
+        export_ctx.log("Mitsuba only supports sRGB textures for color data, got '%s'."
+                       % colorspace, 'WARN', key='texture_colorspace')
+
+    # HSR: THE VECTOR INPUT WAS NEVER READ. A Texture Coordinate -> Mapping chain -- 26 of
+    # them in Blender's own 4.1 splash scene -- was silently discarded and the texture
+    # rendered at the default UV, i.e. at the wrong scale and offset, with no loss reported
+    # and nothing in the output to say so. `uv_wrapper` substitutes the coordinate that the
+    # nested texture is sampled at, which is exactly this node's semantics; it applies the
+    # same v-flip `texture_coordinate` does, so the pair round-trips to the identity.
+    vector = tex_node.inputs.get('Vector')
+    if vector is not None and vector.is_linked:
+        return {'type': 'uv_wrapper',
+                'uv': convert_socket(export_ctx, vector),
+                'input': params}
 
     return params
 
-def convert_vector_node(export_ctx, current_node):
-    if current_node.color_tag == TEXTURENODE:
-        return convert_texture_node(export_ctx, current_node)
-    else:
-        raise NotImplementedError("Vector node type %s is not supported." % current_node.type)
+def convert_vector_node(export_ctx, current_node, from_socket=None):
+    # HSR: was texture nodes only, so a Normal Map fed by a Vector Math -- which is what the
+    # 4.1 splash scene does -- stopped the export. Same node table as every other input.
+    return convert_shader_node(export_ctx, current_node, from_socket)
 
 
-def convert_texture_node(export_ctx, current_node):
-    params = {}
-    if current_node.type == 'TEX_IMAGE':
-        params = convert_image_texture_node(export_ctx, current_node)
-    else:
-        raise NotImplementedError("Texture node type %s is not supported." % current_node.type)
-    return params
+# ------------------------------------------------------------------------------
+# HSR: general shader-node -> Mitsuba-texture conversion.
+#
+# mitsuba3#1732/#1822 registered a whole library of Blender shader-node plugins -- `math`,
+# `vector_math`, `mix_color`, `separate_rgb`, `combine_color`, `hue_saturation_value`,
+# `brightness_contrast`, `invert_color`, `rgb_to_bw`, `rgb_curve`, `color_ramp`,
+# `normal_map`, `texture_coordinate`, `clamp`, `map_range`, `noise`, `uv_wrapper` -- and the
+# exporter emitted six of them. So the RENDERER could evaluate graphs the EXPORTER could not
+# write, and a Math node driving a roughness took the whole material down to a magenta dummy.
+#
+# These converters close that half. Every one is a NAME-FOR-NAME mapping onto Blender's own
+# enum identifiers (`node.operation` is already 'MULTIPLY_ADD', `node.blend_type` is already
+# 'OVERLAY'), so there is nothing to interpret and nothing to approximate -- which is also
+# why the ONE place the names diverge is mapped explicitly rather than papered over.
+#
+# What has no plugin counterpart still raises, and that is deliberate: under the loss guard
+# an unconvertible node stops the export instead of quietly becoming a dummy material.
+# ------------------------------------------------------------------------------
+
+# `vector_math`'s operator table spells subtraction 'SUBSTRACT'; Blender's enum is 'SUBTRACT'.
+# Mapping it here rather than "fixing" the plugin keeps this exporter working against an
+# unpatched mitsuba3.
+_VECT_MATH_MODE_ALIASES = {'SUBTRACT': 'SUBSTRACT'}
+
+# Blender output-socket name -> the channel `separate_rgb` wants.
+_CHANNEL_BY_SOCKET = {'Red': 'r', 'Green': 'g', 'Blue': 'b',
+                      'X': 'r', 'Y': 'g', 'Z': 'b'}
+
+
+def _socket_by_identifier(sockets, identifier):
+    for sock in sockets:
+        if getattr(sock, 'identifier', None) == identifier:
+            return sock
+    return None
+
+
+# The Texture Coordinate outputs this exporter can produce.
+TEXCO_CHANNELS = ('UV', 'Generated', 'Object', 'Normal')
+
+# Those that need the OBJECT FRAME: the same node graph yields different coordinates under
+# different transforms, so a material reading one of them cannot be shared between two
+# objects and its exported id has to carry the object as well.
+#
+# HSR: Generated used to be in this set and is not any more. It is a MESH ATTRIBUTE now
+# (`vertex_generated`, written by `geometry.py` and read by the `texture_coordinate`
+# plugin), which is what Cycles treats it as -- so it needs no object frame, it stays
+# correct under instancing and particle systems where there is no single frame to supply,
+# and a material that reads nothing else stays shared across objects.
+OBJECT_FRAME_TEXCO = ('Object', 'Normal')
+OBJECT_SPACE_TEXCO = OBJECT_FRAME_TEXCO
+
+# Procedural textures whose Vector socket DEFAULTS to Generated coordinates when nothing is
+# connected. (Image Texture is deliberately absent: its default is UV.)
+GENERATED_BY_DEFAULT = ('TEX_NOISE', 'TEX_WHITE_NOISE', 'TEX_GRADIENT', 'TEX_VORONOI',
+                        'TEX_WAVE', 'TEX_MAGIC', 'TEX_CHECKER', 'TEX_BRICK',
+                        'TEX_MUSGRAVE', 'TEX_POINTDENSITY')
+
+
+def _default_vector_is_generated(node):
+    """Does this node's unconnected Vector actually reach the shader?
+
+    The 1D variants of Noise and White Noise carry a Vector socket that Cycles never reads --
+    W is their only coordinate -- so treating one as a Generated reference would make the
+    material object-dependent for a value nothing consumes.
+    """
+    if node.type in ('TEX_NOISE', 'TEX_WHITE_NOISE'):
+        return getattr(node, 'noise_dimensions', '3D') != '1D'
+    return True
+
+
+def _tree_reads(node_tree, texco_channels, generated_defaults, depth=0):
+    """Does this tree read one of `texco_channels` off a Texture Coordinate node -- or, when
+    `generated_defaults` is set, leave a Generated-defaulting texture's Vector unconnected?"""
+    if node_tree is None or depth > 8:
+        return False
+    for node in node_tree.nodes:
+        if node.type == 'TEX_COORD':
+            for out in node.outputs:
+                if out.is_linked and out.name in texco_channels:
+                    return True
+        if generated_defaults and node.type in GENERATED_BY_DEFAULT \
+                and _default_vector_is_generated(node):
+            vector = node.inputs.get('Vector')
+            if vector is not None and not vector.is_linked:
+                return True
+        if node.type == 'GROUP' and _tree_reads(node.node_tree, texco_channels,
+                                                generated_defaults, depth + 1):
+            return True
+    return False
+
+
+def _tree_needs_object_space(node_tree, depth=0):
+    return _tree_reads(node_tree, OBJECT_FRAME_TEXCO, False, depth)
+
+
+def material_needs_object_space(material):
+    return material is not None and _tree_needs_object_space(getattr(material, 'node_tree', None))
+
+
+def material_needs_generated(material):
+    """Does this material read the Generated coordinate, directly or by default?
+
+    `geometry.py` asks this BEFORE converting anything, because the answer decides whether
+    the mesh carries the `vertex_generated` attribute, and the mesh is built before its
+    materials are. A material that reads Generated off a mesh without it does not render
+    wrong -- `Mesh::eval_attribute_3` throws for an unknown name -- but it would fail
+    mid-render rather than at export, which is the wrong place to find out.
+    """
+    return material is not None and _tree_reads(
+        getattr(material, 'node_tree', None), ('Generated',), True)
+
+
+def material_id(material, b_object=None):
+    """The scene-dict id for a material, object-qualified when the graph demands it.
+
+    Two objects sharing one Blender material normally share one Mitsuba material. That stops
+    being true the moment the graph reads an object-space coordinate, and the failure is
+    silent -- the second object renders with the first object's texture space. So the id
+    carries the object, and both the exporter and the shape reference resolve it the same
+    way through this one function.
+    """
+    if material_needs_object_space(material):
+        if b_object is None:
+            raise NotImplementedError(
+                "Material '%s' reads an object-space coordinate (Generated / Object / "
+                "Normal, or a procedural texture with an unconnected Vector), so it cannot "
+                "be exported without knowing which object it is on." % material.name)
+        return "mat-%s-obj-%s" % (material.name, bpy.path.clean_name(b_object.name_full))
+    return "mat-%s" % material.name
+
+
+def _generated_coordinate(export_ctx):
+    export_ctx.require_generated()
+    return {'type': 'texture_coordinate', 'channel': 'Generated'}
+
+
+def convert_socket(export_ctx, socket):
+    """One input socket as a Mitsuba texture dict, or as its constant when nothing drives it.
+
+    The constant form follows the SOCKET's own type rather than the caller's: a colour socket
+    becomes a spectrum, a value socket a float. Guessing from the caller instead is how a
+    Math node's second operand ends up exported as a three-channel spectrum.
+    """
+    if socket.is_linked:
+        link = socket.links[0]
+        return convert_shader_node(export_ctx, link.from_node, link.from_socket)
+    value = socket.default_value
+    if socket.type in ('RGBA', 'VECTOR'):
+        return export_ctx.spectrum([value[i] for i in range(3)])
+    return value
+
+
+def _mapping_is_identity(node):
+    for name, ident in (('Location', (0.0, 0.0, 0.0)),
+                        ('Rotation', (0.0, 0.0, 0.0)),
+                        ('Scale', (1.0, 1.0, 1.0))):
+        sock = node.inputs.get(name)
+        if sock is None:
+            return False
+        if sock.is_linked or tuple(sock.default_value) != ident:
+            return False
+    return True
+
+
+def convert_shader_node(export_ctx, node, from_socket=None):
+    """Convert one shader node, read at `from_socket`, into a Mitsuba texture dict."""
+    node_type = node.type
+
+    if node_type == 'TEX_IMAGE':
+        return convert_image_texture_node(export_ctx, node)
+
+    if node_type == 'VALTORGB':
+        return convert_ramp_texture_node(export_ctx, node, from_socket)
+
+    if node_type == 'RGB':
+        return export_ctx.spectrum(node.outputs['Color'].default_value)
+
+    if node_type == 'VALUE':
+        return node.outputs[0].default_value
+
+    if node_type == 'VERTEX_COLOR':
+        return {'type': 'mesh_attribute', 'name': 'vertex_%s' % node.layer_name}
+
+    if node_type == 'BRIGHTCONTRAST':
+        return convert_brightcontrast_material_cycles(export_ctx, node)
+
+    if node_type == 'CURVE_RGB':
+        return convert_rgbcurves_material_cycles(export_ctx, node)
+
+    if node_type == 'CURVE_FLOAT':
+        return convert_floatcurve_material_cycles(export_ctx, node)
+
+    if node_type in ('MIX', 'MIX_RGB'):
+        return convert_mix_texture_node(export_ctx, node)
+
+    if node_type == 'MATH':
+        params = {'type': 'math', 'mode': node.operation, 'clamp': bool(node.use_clamp)}
+        for i in range(min(3, len(node.inputs))):
+            params['input_%d' % i] = convert_socket(export_ctx, node.inputs[i])
+        return params
+
+    if node_type == 'VECT_MATH':
+        params = {'type': 'vector_math',
+                  'mode': _VECT_MATH_MODE_ALIASES.get(node.operation, node.operation),
+                  'input_0': convert_socket(export_ctx, node.inputs[0])}
+        if node.operation == 'SCALE':
+            # Blender puts SCALE's scalar on a separate 'Scale' socket and leaves the second
+            # Vector socket dead; the plugin's SCALE is input_0 * input_1, so reading by
+            # index would multiply by an unused default instead of by the scale.
+            scale = node.inputs.get('Scale')
+            if scale is None:
+                raise NotImplementedError("Vector Math 'SCALE' node has no 'Scale' input.")
+            params['input_1'] = convert_socket(export_ctx, scale)
+        else:
+            for i in (1, 2):
+                if i < len(node.inputs):
+                    params['input_%d' % i] = convert_socket(export_ctx, node.inputs[i])
+        return params
+
+    if node_type in ('SEPARATE_COLOR', 'SEPRGB', 'SEPXYZ'):
+        mode = getattr(node, 'mode', 'RGB') if node_type == 'SEPARATE_COLOR' else 'RGB'
+        if mode not in ('RGB', 'HSV', 'HSL'):
+            raise NotImplementedError(
+                "Separate Color mode '%s' is not supported; RGB, HSV and HSL are." % mode)
+        if from_socket is None:
+            raise NotImplementedError(
+                "Cannot tell which channel of '%s' is being read." % node.name)
+        channel = _CHANNEL_BY_SOCKET.get(from_socket.name)
+        if channel is None:
+            raise NotImplementedError(
+                "Unsupported output '%s' on node '%s'." % (from_socket.name, node.name))
+        source = node.inputs[0]
+        if not source.is_linked and mode == 'RGB':
+            # A constant in RGB mode needs no plugin at all: pick the channel here. (In HSV
+            # or HSL it still needs the conversion, so it goes through the plugin.)
+            value = source.default_value
+            return value[{'r': 0, 'g': 1, 'b': 2}[channel]]
+        return {'type': 'separate_rgb', 'channel': channel, 'mode': mode,
+                'input': convert_socket(export_ctx, source)}
+
+    if node_type in ('COMBINE_COLOR', 'COMBRGB', 'COMBXYZ'):
+        mode = getattr(node, 'mode', 'RGB') if node_type == 'COMBINE_COLOR' else 'RGB'
+        if mode not in ('RGB', 'HSV', 'HSL'):
+            raise NotImplementedError(
+                "Combine Color mode '%s' is not supported; RGB, HSV and HSL are." % mode)
+        return {'type': 'combine_color', 'mode': mode,
+                'red': convert_socket(export_ctx, node.inputs[0]),
+                'green': convert_socket(export_ctx, node.inputs[1]),
+                'blue': convert_socket(export_ctx, node.inputs[2])}
+
+    if node_type == 'HUE_SAT':
+        return {'type': 'hue_saturation_value',
+                'hue': convert_socket(export_ctx, node.inputs['Hue']),
+                'saturation': convert_socket(export_ctx, node.inputs['Saturation']),
+                'value': convert_socket(export_ctx, node.inputs['Value']),
+                'mix': convert_socket(export_ctx, node.inputs['Fac']),
+                'input': convert_socket(export_ctx, node.inputs['Color'])}
+
+    if node_type == 'INVERT':
+        return {'type': 'invert_color',
+                'factor': convert_socket(export_ctx, node.inputs['Fac']),
+                'color': convert_socket(export_ctx, node.inputs['Color'])}
+
+    if node_type == 'RGBTOBW':
+        return {'type': 'rgb_to_bw',
+                'color': convert_socket(export_ctx, node.inputs['Color'])}
+
+    if node_type == 'BUMP':
+        # The `bump` plugin returns the perturbed normal in the SAME [0, 1] local-frame
+        # encoding a Normal Map does, so a Bump and a Normal Map are interchangeable in the
+        # `normalmap` socket and chain into each other exactly as they do in Blender.
+        params = {'type': 'bump',
+                  'invert': bool(node.invert),
+                  'height': convert_socket(export_ctx, node.inputs['Height']),
+                  'strength': convert_socket(export_ctx, node.inputs['Strength']),
+                  'distance': convert_socket(export_ctx, node.inputs['Distance'])}
+        normal = node.inputs.get('Normal')
+        if normal is not None and normal.is_linked:
+            params['normal'] = convert_socket(export_ctx, normal)
+        return params
+
+    if node_type == 'NORMAL_MAP':
+        return {'type': 'normal_map', 'space': node.space,
+                'color': convert_socket(export_ctx, node.inputs['Color']),
+                'strength': convert_socket(export_ctx, node.inputs['Strength'])}
+
+    if node_type == 'CLAMP':
+        return {'type': 'clamp', 'clamp_type': node.clamp_type,
+                'input': convert_socket(export_ctx, node.inputs['Value']),
+                'min': convert_socket(export_ctx, node.inputs['Min']),
+                'max': convert_socket(export_ctx, node.inputs['Max'])}
+
+    if node_type == 'MAP_RANGE':
+        data_type = getattr(node, 'data_type', 'FLOAT')
+        if data_type != 'FLOAT':
+            raise NotImplementedError(
+                "Map Range data type '%s' is not supported; only 'FLOAT' is." % data_type)
+        params = {'type': 'map_range', 'clamp': bool(node.clamp), 'vector': False,
+                  'interpolation_type': node.interpolation_type,
+                  'input': convert_socket(export_ctx, node.inputs['Value']),
+                  'from_min': convert_socket(export_ctx, node.inputs['From Min']),
+                  'from_max': convert_socket(export_ctx, node.inputs['From Max']),
+                  'to_min': convert_socket(export_ctx, node.inputs['To Min']),
+                  'to_max': convert_socket(export_ctx, node.inputs['To Max'])}
+        steps = node.inputs.get('Steps')
+        if steps is not None:
+            params['steps'] = convert_socket(export_ctx, steps)
+        return params
+
+    if node_type == 'TEX_NOISE':
+        # The `noise_texture` plugin is Cycles' own noise -- the same Jenkins lookup3 hash,
+        # the same gradient tables, the same experimentally-fitted [-1, 1] rescale, the same
+        # five fractal variants -- so every socket below is READ rather than accepted and
+        # dropped. (The older `noise` plugin, still present for its own users, is 2D Perlin
+        # on `si.uv` at a fixed resolution with Roughness, Lacunarity and Distortion inert;
+        # exporting to it silently changed the texture, which is why this raised before.)
+        dims = int(getattr(node, 'noise_dimensions', '3D')[0])
+        vector = node.inputs.get('Vector')
+        params = {'type': 'noise_texture',
+                  'dimensions': dims,
+                  'noise_type': getattr(node, 'noise_type', 'FBM'),
+                  'normalize': bool(getattr(node, 'normalize', True)),
+                  'channel': 'color' if (from_socket is not None
+                                         and from_socket.name == 'Color') else 'fac',
+                  }
+        if vector is not None and dims != 1:
+            # An unconnected Vector means GENERATED coordinates -- object-space position over
+            # the object's texture space -- not UV. The 1D variants carry a Vector socket
+            # that Cycles never reads: their only coordinate is W.
+            params['vector'] = (convert_socket(export_ctx, vector) if vector.is_linked
+                                else _generated_coordinate(export_ctx))
+        # Offset and Gain exist only on the fractal types that use them, and W only on the
+        # 1D and 4D variants; read what is present rather than indexing blind.
+        for socket, key in (('Scale', 'scale'), ('Detail', 'detail'),
+                            ('Roughness', 'roughness'), ('Lacunarity', 'lacunarity'),
+                            ('Offset', 'offset'), ('Gain', 'gain'),
+                            ('Distortion', 'distortion'), ('W', 'w')):
+            sock = node.inputs.get(socket)
+            if sock is not None:
+                params[key] = convert_socket(export_ctx, sock)
+        return params
+
+    if node_type == 'TEX_WHITE_NOISE':
+        vector = node.inputs.get('Vector')
+        dims = int(getattr(node, 'noise_dimensions', '3D')[0])
+        params = {'type': 'white_noise', 'dimensions': dims,
+                  'channel': 'color' if (from_socket is not None
+                                         and from_socket.name == 'Color') else 'fac'}
+        if vector is not None and dims != 1:
+            params['vector'] = (convert_socket(export_ctx, vector) if vector.is_linked
+                                else _generated_coordinate(export_ctx))
+        w = node.inputs.get('W')
+        if w is not None:
+            params['w'] = convert_socket(export_ctx, w)
+        return params
+
+    if node_type == 'LIGHT_PATH':
+        # Not a gap that a plugin closes -- a limit of the shading model. Every Light Path
+        # output is a property of the PATH that arrived at the surface (is this a shadow
+        # ray, a diffuse bounce, how deep are we), and Mitsuba hands a BSDF neither the ray
+        # type nor the path depth. The usual use, and the one in Blender's own 4.1 splash
+        # scene, is worse than merely unavailable: a surface that is Glass to camera rays
+        # and Transparent to shadow rays needs the SHADOW ray to reach the BSDF at all, and
+        # Mitsuba's emitter sampling settles occlusion with `ray_test`, which consults no
+        # BSDF. There is no arrangement of Mitsuba plugins that reproduces it.
+        raise NotImplementedError(
+            "Light Path is not expressible in Mitsuba: its outputs are properties of the "
+            "path (%s), and a Mitsuba BSDF is given neither the ray type nor the path "
+            "depth. A shadow ray does not reach a BSDF at all -- occlusion is settled by "
+            "ray_test -- so the common 'glass to camera, transparent to shadows' graph has "
+            "no counterpart. Replace the Light Path branch with the shading you want "
+            "rendered."
+            % ', '.join(o.name for o in node.outputs if o.is_linked))
+
+    if node_type == 'AMBIENT_OCCLUSION':
+        if from_socket is None:
+            raise NotImplementedError("Ambient Occlusion was reached without an output "
+                                      "socket.")
+        if from_socket.name not in ('Color', 'AO'):
+            raise NotImplementedError("Ambient Occlusion output '%s' is not supported; "
+                                      "Color and AO are." % from_socket.name)
+        if node.inputs['Normal'].is_linked:
+            raise NotImplementedError(
+                "Ambient Occlusion with a linked Normal input is not supported; the plugin "
+                "hemisphere-samples around the shading frame, which a substituted normal "
+                "would silently override.")
+        if node.only_local:
+            raise NotImplementedError(
+                "Ambient Occlusion with 'Only Local' is not supported: Cycles restricts the "
+                "trace to the shading point's own object and Mitsuba's ray_test has no such "
+                "restriction, so the exported version would be a darker picture.")
+        return {'type': 'ambient_occlusion',
+                'channel': from_socket.name,
+                'samples': int(node.samples),
+                'inside': bool(node.inside),
+                'only_local': False,
+                'distance': convert_socket(export_ctx, node.inputs['Distance']),
+                'color': convert_socket(export_ctx, node.inputs['Color'])}
+
+    if node_type == 'LAYER_WEIGHT':
+        # Cycles reads `dot(wi, N)`, which is the shading frame's z in Mitsuba -- so a
+        # LINKED Normal is refused rather than approximated: it arrives in Blender's world
+        # space and silently reusing the shading frame for it is a different picture.
+        if node.inputs['Normal'].is_linked:
+            raise NotImplementedError(
+                "Layer Weight with a linked Normal input is not supported; the plugin reads "
+                "the shading frame, which a substituted normal would silently override.")
+        if from_socket is None:
+            raise NotImplementedError("Layer Weight was reached without an output socket.")
+        if from_socket.name not in ('Fresnel', 'Facing'):
+            raise NotImplementedError("Layer Weight output '%s' is not supported; Fresnel "
+                                      "and Facing are." % from_socket.name)
+        return {'type': 'layer_weight',
+                'weight_type': from_socket.name.upper(),
+                'blend': convert_socket(export_ctx, node.inputs['Blend'])}
+
+    if node_type == 'NEW_GEOMETRY':
+        if from_socket is None:
+            raise NotImplementedError("Geometry was reached without an output socket.")
+        if from_socket.name not in GEOMETRY_CHANNELS:
+            # Tangent needs the mesh's dPdu convention, Pointiness a curvature pass and
+            # Random a per-object identifier Mitsuba does not carry. Each is a different
+            # picture if guessed, so each raises.
+            raise NotImplementedError("Geometry output '%s' is not supported; %s are."
+                                      % (from_socket.name, ', '.join(GEOMETRY_CHANNELS)))
+        return {'type': 'blender_geometry',
+                'channel': from_socket.name,
+                'to_blender': export_ctx.to_blender_matrix()}
+
+    if node_type == 'BLACKBODY':
+        return {'type': 'blender_blackbody',
+                'temperature': convert_socket(export_ctx, node.inputs['Temperature'])}
+
+    if node_type == 'TEX_GRADIENT':
+        vector = node.inputs['Vector']
+        return {'type': 'gradient', 'gradient_type': node.gradient_type,
+                'vector': (convert_socket(export_ctx, vector) if vector.is_linked
+                           else _generated_coordinate(export_ctx))}
+
+    if node_type in ('TEX_COORD', 'UVMAP'):
+        channel = 'UV'
+        if node_type == 'TEX_COORD' and from_socket is not None:
+            channel = from_socket.name
+            if channel not in TEXCO_CHANNELS:
+                # Camera, Window and Reflection each depend on the SENSOR rather than on the
+                # surface, so a surface-only texture cannot express them and a coordinate
+                # that quietly ignores the camera is a wrong picture.
+                raise NotImplementedError(
+                    "Texture Coordinate output '%s' is not supported; %s are."
+                    % (channel, ', '.join(TEXCO_CHANNELS)))
+        if channel == 'Generated':
+            return _generated_coordinate(export_ctx)
+        params = {'type': 'texture_coordinate', 'channel': channel}
+        if channel in OBJECT_FRAME_TEXCO:
+            params.update(export_ctx.object_space_params(channel))
+        return params
+
+    if node_type == 'MAPPING':
+        # NORMAL is the one mode with no plugin counterpart, and it is excluded by NAME
+        # rather than by inspecting the transform: it normalizes, so it is not a
+        # pass-through even at the identity.
+        vector_type = getattr(node, 'vector_type', 'POINT')
+        vector = convert_socket(export_ctx, node.inputs['Vector'])
+        if vector_type != 'NORMAL' and _mapping_is_identity(node):
+            # Not an optimisation for its own sake: the identity is by far the commonest
+            # case (a Mapping node dropped in beside a Texture Coordinate and left alone),
+            # and skipping the plugin keeps those graphs exactly as they were before
+            # `mapping` existed, so its arrival cannot regress them. NORMAL is excluded from
+            # the shortcut because it NORMALISES -- it is not a pass-through at the identity.
+            return vector
+        params = {'type': 'mapping', 'vector_type': vector_type, 'vector': vector}
+        # VECTOR and NORMAL modes HIDE the Location socket -- a direction has no origin --
+        # so it must be read only when it exists, not indexed unconditionally.
+        for key, name in (('location', 'Location'), ('rotation', 'Rotation'),
+                          ('scale', 'Scale')):
+            sock = node.inputs.get(name)
+            if sock is not None:
+                params[key] = convert_socket(export_ctx, sock)
+        return params
+
+    raise NotImplementedError("Node type %s is not supported in Mitsuba." % node_type)
 
 
 def convert_float_texture_node(export_ctx, socket):
-    params = None
-
+    # HSR: was TEX_IMAGE and VALTORGB only, so a Math node driving a roughness or a Separate
+    # Color driving a metallic raised and the whole material became a dummy.
     if socket.is_linked:
-        node = socket.links[0].from_node
-
-        if node.type == "TEX_IMAGE":
-            params = convert_image_texture_node(export_ctx, node)
-        elif node.type == "VALTORGB":
-            params = convert_ramp_texture_node(export_ctx, node)
-        else:
-            raise NotImplementedError( "Node type %s is not supported. Only texture nodes are supported for float inputs" % node.type)
-
-    else:
-        params = socket.default_value
-
-    return params
+        link = socket.links[0]
+        return convert_shader_node(export_ctx, link.from_node, link.from_socket)
+    return socket.default_value
 
 
 def square_roughness(export_ctx, roughness):
@@ -85,61 +612,145 @@ def square_roughness(export_ctx, roughness):
         }
     return pow(roughness, 2)
 
+# `mix_color` raises for an unimplemented blend mode inside `eval`, i.e. per-sample at RENDER
+# time, long after the export the user would have to redo. Checking here turns it into an
+# export-time loss with the node's name on it, which is the point of the loss guard. Keep
+# this list in step with the plugin's `blend()`.
+MIX_BLEND_TYPES = ('MIX', 'ADD', 'MULTIPLY', 'SCREEN', 'OVERLAY', 'SUBTRACT', 'DIVIDE',
+                   'DIFFERENCE', 'DARKEN', 'LIGHTEN', 'EXCLUSION', 'DODGE', 'BURN',
+                   'LINEAR_LIGHT', 'SOFT_LIGHT', 'HUE', 'SATURATION', 'COLOR', 'VALUE')
+
+
+def _check_blend_type(blend_type, node):
+    if blend_type not in MIX_BLEND_TYPES:
+        raise NotImplementedError(
+            "Mix node '%s' uses blend type '%s'; Mitsuba's `mix_color` implements only %s."
+            % (node.name, blend_type, ', '.join(MIX_BLEND_TYPES)))
+
+
+def scale_texture(export_ctx, texture, scale):
+    """`texture * scale`, where either side may be a constant or a texture dict.
+
+    Emission is the caller: `area.radiance` is a Texture, so a LINKED emission colour or
+    strength is perfectly expressible -- it just needs a multiply, which the `math` plugin
+    supplies. The converters used to refuse both outright.
+    """
+    if not isinstance(texture, dict) and not isinstance(scale, dict):
+        try:
+            return [c * scale for c in texture]
+        except TypeError:
+            return texture * scale
+    return {'type': 'math', 'mode': 'MULTIPLY', 'input_0': texture, 'input_1': scale}
+
+
 def convert_mix_texture_node(export_ctx, current_node):
+    if current_node.type == 'MIX_RGB':
+        # The pre-3.4 Mix node, still present in older .blend files. Different socket names,
+        # one clamp flag instead of two, and no data type.
+        _check_blend_type(current_node.blend_type, current_node)
+        return {
+            'type': 'mix_color',
+            'blend_type': current_node.blend_type,
+            'data_type': 'RGBA',
+            'clamp_result': bool(current_node.use_clamp),
+            'clamp_factor': True,
+            'factor': convert_socket(export_ctx, current_node.inputs['Fac']),
+            'a': convert_socket(export_ctx, current_node.inputs['Color1']),
+            'b': convert_socket(export_ctx, current_node.inputs['Color2']),
+        }
+
+    # The 3.4+ Mix node carries one socket triple PER DATA TYPE and hides the rest, and all
+    # of them are NAMED 'Factor' / 'A' / 'B'. A lookup by name therefore returns whichever
+    # comes first -- the Float triple -- no matter which type the node is set to, so a colour
+    # Mix silently exported the values of three sockets the user never sees. The identifiers
+    # ('A_Color', 'B_Vector', ...) are unique, so read by those.
+    data_type = getattr(current_node, 'data_type', 'RGBA')
+    suffix = {'FLOAT': 'Float', 'VECTOR': 'Vector', 'RGBA': 'Color'}.get(data_type)
+    if suffix is None:
+        raise NotImplementedError(
+            "Mix node data type '%s' is not supported." % data_type)
+    factor_id = ('Factor_Vector'
+                 if data_type == 'VECTOR' and getattr(current_node, 'factor_mode',
+                                                      'UNIFORM') == 'NON_UNIFORM'
+                 else 'Factor_Float')
+    sock_f = _socket_by_identifier(current_node.inputs, factor_id)
+    sock_a = _socket_by_identifier(current_node.inputs, 'A_' + suffix)
+    sock_b = _socket_by_identifier(current_node.inputs, 'B_' + suffix)
+    if sock_f is None or sock_a is None or sock_b is None:
+        raise NotImplementedError(
+            "Mix node '%s' is missing its '%s' sockets." % (current_node.name, suffix))
+    blend_type = current_node.blend_type if data_type == 'RGBA' else 'MIX'
+    _check_blend_type(blend_type, current_node)
     return {
         'type': 'mix_color',
-        'blend_type': current_node.blend_type,
-        'clamp_result': current_node.clamp_result,
-        'clamp_factor': current_node.clamp_factor,
-        'factor': convert_float_texture_node(export_ctx, current_node.inputs['Factor']),
-        'a': convert_color_texture_node(export_ctx, current_node.inputs['A']),
-        'b': convert_color_texture_node(export_ctx, current_node.inputs['B']),
+        'blend_type': blend_type,
+        # The plugin needs this to know WHICH conversion Blender would apply when the node
+        # is read through a float socket: luminance for a Color, average for a Vector.
+        'data_type': data_type,
+        'clamp_result': bool(current_node.clamp_result),
+        'clamp_factor': bool(current_node.clamp_factor),
+        'factor': convert_socket(export_ctx, sock_f),
+        'a': convert_socket(export_ctx, sock_a),
+        'b': convert_socket(export_ctx, sock_b),
     }
 
-def convert_ramp_texture_node(export_ctx, current_node):
+# `intern/cycles/kernel/types.h`: `#define RAMP_TABLE_SIZE 256`. The shipped array is
+# `RAMP_TABLE_SIZE + 1` entries long (`colorramp_to_array` uses `full_size = size + 1`),
+# and it is that length the kernel divides by, so the constant must not be "rounded" here.
+RAMP_TABLE_SIZE = 256
+
+
+def convert_ramp_texture_node(export_ctx, current_node, from_socket=None):
     fac = convert_float_texture_node(export_ctx, current_node.inputs['Fac'])
-    
+
     color_ramp = current_node.color_ramp
+    # HSR: BAKE THE RAMP, exactly as Cycles does, instead of shipping stops and
+    # reimplementing colorband evaluation on the Mitsuba side.
+    #
+    #   intern/cycles/blender/shader.cpp:
+    #       colorramp_to_array(b_color_ramp, ramp_values, ramp_alpha, RAMP_TABLE_SIZE);
+    #       ramp->set_interpolate(b_color_ramp.ipotype != blender::COLBAND_INTERP_CONSTANT);
+    #   intern/cycles/blender/util.h, colorramp_to_array():
+    #       for (int i = 0; i < size + 1; i++)
+    #           BKE_colorband_evaluate(&ramp, float(i) / float(size), color);
+    #
+    # `ColorRamp.evaluate()` IS `BKE_colorband_evaluate` (rna_color_ramp_evaluate), so this
+    # loop is the same table, entry for entry. That makes every interpolation mode
+    # (EASE / CARDINAL / B_SPLINE / CONSTANT / LINEAR) and every color mode
+    # (RGB / HSV / HSL, all four hue directions) exact WITHOUT reimplementing any of them:
+    # Blender performs the interpolation, we only carry the result. The former `elements`
+    # export could express one of the fifteen combinations and raised on the rest -- from
+    # inside a traced kernel, at render time.
+    n = RAMP_TABLE_SIZE
+    entries = []
+    for i in range(n + 1):
+        c = color_ramp.evaluate(float(i) / float(n))
+        entries.append('%.9g %.9g %.9g %.9g' % (c[0], c[1], c[2], c[3]))
+    # Which output socket was read. A Color read through a float socket becomes a luminance
+    # in Blender (`NODE_CONVERT_CF`); an Alpha read is already a float. Without this the
+    # plugin answered `eval_1` with the alpha no matter which socket the caller wired.
+    output = 'Color' if from_socket is None else from_socket.name
+    if output not in ('Color', 'Alpha'):
+        raise NotImplementedError(
+            "Color Ramp output '%s' on node '%s' is not a socket this node has; expected "
+            "Color or Alpha." % (output, current_node.name))
     return {
         'type': 'color_ramp',
         'fac': fac,
-        'color_mode': color_ramp.color_mode,
-        'interpolation': color_ramp.interpolation,
-        'hue_interpolation': color_ramp.hue_interpolation,
-        'elements': export_ctx.blender_list_to_str(color_ramp.elements, lambda e: f'{e.alpha} {export_ctx.blender_color_to_str(e.color)} {e.position}')
+        'table': ' '.join(entries),
+        'interpolate': color_ramp.interpolation != 'CONSTANT',
+        'output': output,
     }
 
 def convert_color_texture_node(export_ctx, socket):
-    params = None
-
+    # HSR: the six-branch chain this replaces is now the first six cases of
+    # `convert_shader_node`, so colour, float and vector inputs all reach the SAME node
+    # table. They had drifted apart -- MIX converted for colour and raised for float --
+    # which made a node's supportedness depend on which socket happened to consume it.
     if socket.is_linked:
-        node = socket.links[0].from_node
-        if node.type == "TEX_IMAGE":
-            params = convert_image_texture_node(export_ctx, node)
-
-        elif node.type == "RGB":
-            #input rgb node
-            params = export_ctx.spectrum(node.outputs['Color'].default_value)
-        elif node.type == "VERTEX_COLOR":
-            params = {
-                'type': 'mesh_attribute',
-                'name': 'vertex_%s' % node.layer_name
-            }
-        elif node.type == "BRIGHTCONTRAST":
-            params = convert_brightcontrast_material_cycles(export_ctx, node)
-        elif node.type == 'CURVE_RGB':
-            params = convert_rgbcurves_material_cycles(export_ctx, node)
-        elif node.type == 'MIX':
-            params = convert_mix_texture_node(export_ctx, node)
-        elif node.type == 'VALTORGB':
-            params = convert_ramp_texture_node(export_ctx, node)
-        else:
-            raise NotImplementedError("Node type %s is not supported. Only texture & RGB nodes are supported for color inputs" % node.type)
-
-    else:
-        params = export_ctx.spectrum(socket.default_value)
-
-    return params
+        link = socket.links[0]
+        return convert_shader_node(export_ctx, link.from_node, link.from_socket)
+    return export_ctx.spectrum(socket.default_value)
 
 def two_sided_bsdf(bsdf):
     params = {
@@ -247,27 +858,25 @@ def convert_glass_materials_cycles(export_ctx, current_node):
 
 def convert_emitter_materials_cycles(export_ctx, current_node):
 
-    if  current_node.inputs["Strength"].is_linked:
-        raise NotImplementedError("Only default emitter strength value is supported.")#TODO: value input
+    # HSR: both of these used to raise. `area.radiance` is a Texture, so a linked Colour or
+    # Strength is a multiply, not an impossibility -- and the two materials in Blender's own
+    # splash scene that hit this (`LED Cool`, `LED Warm`) drive Colour from a Blackbody-free
+    # constant chain that converts fine.
+    color_socket = current_node.inputs['Color']
+    strength_socket = current_node.inputs['Strength']
 
-    else:
-        radiance = current_node.inputs["Strength"].default_value
-
-    if current_node.inputs['Color'].is_linked:
-        raise NotImplementedError("Only default emitter color is supported.")#TODO: rgb input
-
-    else:
-        radiance = [x * radiance for x in current_node.inputs["Color"].default_value[:]]
+    if not color_socket.is_linked and not strength_socket.is_linked:
+        radiance = [x * strength_socket.default_value
+                    for x in color_socket.default_value[:]]
         if np.sum(radiance) == 0:
             export_ctx.log("Emitter has zero emission, this will case mitsuba to fail! Ignoring it.", 'WARN', key='zero_emission')
             return {'type':'diffuse', 'reflectance': export_ctx.spectrum(0)}
+        return {'type': 'area', 'radiance': export_ctx.spectrum(radiance)}
 
-    params = {
-        'type': 'area',
-        'radiance': export_ctx.spectrum(radiance),
-    }
-
-    return params
+    color = convert_color_texture_node(export_ctx, color_socket)
+    strength = convert_float_texture_node(export_ctx, strength_socket)
+    return {'type': 'area',
+            'radiance': scale_texture(export_ctx, color, strength)}
 
 def convert_add_materials_cycles(export_ctx, current_node):
     if not current_node.inputs[0].is_linked or not current_node.inputs[1].is_linked:
@@ -303,12 +912,41 @@ def convert_add_materials_cycles(export_ctx, current_node):
         return [cycles_material_to_dict(export_ctx, mat_I),
                 cycles_material_to_dict(export_ctx, mat_II)]
 
-def convert_mix_materials_cycles(export_ctx, current_node):#TODO: test and fix this
-    if not current_node.inputs[1].is_linked or not current_node.inputs[2].is_linked:
-        raise NotImplementedError("Mix shader is not linked to two materials.")
+BLACK_BSDF = {'type': 'diffuse', 'reflectance': {'type': 'rgb', 'value': [0.0, 0.0, 0.0]}}
 
-    mat_I = current_node.inputs[1].links[0].from_node
-    mat_II = current_node.inputs[2].links[0].from_node
+
+def _one_minus(export_ctx, weight):
+    """`1 - weight`, constant-folded when the weight is one."""
+    if not isinstance(weight, dict):
+        return 1.0 - float(weight)
+    return {'type': 'math', 'mode': 'SUBTRACT', 'input_0': 1.0, 'input_1': weight}
+
+
+def convert_mix_materials_cycles(export_ctx, current_node):#TODO: test and fix this
+    # HSR: an unlinked shader socket used to stop the export. In Cycles it contributes no
+    # closure at all, so the mix degenerates to the other side scaled by its own weight --
+    # which `blendbsdf` against a black BSDF expresses exactly. A scene with a half-wired
+    # Mix Shader is a scene defect, but it is one Cycles renders, so it is one we render.
+    linked = [current_node.inputs[i].is_linked for i in (1, 2)]
+    if not any(linked):
+        raise NotImplementedError("Mix shader is not linked to any material.")
+
+    mat_I = current_node.inputs[1].links[0].from_node if linked[0] else None
+    mat_II = current_node.inputs[2].links[0].from_node if linked[1] else None
+
+    if mat_I is None or mat_II is None:
+        present, weight = ((mat_II, convert_color_texture_node(export_ctx, current_node.inputs['Fac']))
+                           if mat_I is None else
+                           (mat_I, _one_minus(export_ctx, convert_color_texture_node(
+                               export_ctx, current_node.inputs['Fac']))))
+        if present.type == 'EMISSION':
+            emitter = convert_emitter_materials_cycles(export_ctx, present)
+            return {'type': 'area',
+                    'radiance': scale_texture(export_ctx, emitter['radiance'], weight)}
+        return {'type': 'blendbsdf',
+                'weight': weight,
+                'bsdf1': BLACK_BSDF,
+                'bsdf2': cycles_material_to_dict(export_ctx, present)}
 
     if mat_I.type == 'EMISSION' and mat_II.type == 'EMISSION':
         #weight radiances
@@ -344,8 +982,36 @@ def convert_mix_materials_cycles(export_ctx, current_node):#TODO: test and fix t
         ])
 
         return params
-    else:#one bsdf, one emitter
-        raise NotImplementedError("Mixing a BSDF and an emitter is not supported. Consider using an Add shader instead.")
+    else:
+        # HSR: one BSDF, one emitter -- which used to be refused outright, taking two of the
+        # 4.1 splash scene's materials down with it.
+        #
+        # Cycles' Mix Shader is a linear combination of CLOSURES: `(1-w)*A + w*B`. Mitsuba
+        # spells an emissive surface as a (BSDF, emitter) PAIR on the same shape rather than
+        # as one closure, and the two halves are evaluated independently -- so the same
+        # combination is exact, with the weight applied to each half separately:
+        #
+        #   emitter  radiance scaled by the emitter's own share of the weight
+        #   BSDF     blended against a BLACK BSDF at the BSDF's share
+        #
+        # `blendbsdf` computes `bsdf1*(1-weight) + bsdf2*weight`, so the black side goes
+        # wherever the emitter is and the weight needs no inversion beyond that.
+        fac = convert_color_texture_node(export_ctx, current_node.inputs['Fac'])
+        emissive_is_second = (mat_II.type == 'EMISSION')
+        emitter_node = mat_II if emissive_is_second else mat_I
+        bsdf_node = mat_I if emissive_is_second else mat_II
+        emitter_weight = fac if emissive_is_second else _one_minus(export_ctx, fac)
+        emitter = convert_emitter_materials_cycles(export_ctx, emitter_node)
+        bsdf = {'type': 'blendbsdf', 'weight': fac}
+        if emissive_is_second:
+            bsdf['bsdf1'] = cycles_material_to_dict(export_ctx, bsdf_node)
+            bsdf['bsdf2'] = BLACK_BSDF
+        else:
+            bsdf['bsdf1'] = BLACK_BSDF
+            bsdf['bsdf2'] = cycles_material_to_dict(export_ctx, bsdf_node)
+        return [bsdf, {'type': 'area',
+                       'radiance': scale_texture(export_ctx, emitter['radiance'],
+                                                 emitter_weight)}]
 
 def convert_principled_materials_cycles(export_ctx, current_node):
     node_ins = current_node.inputs
@@ -367,15 +1033,19 @@ def convert_principled_materials_cycles(export_ctx, current_node):
     emission_radiance = None
     _em_str_sock, _em_col_sock = node_ins['Emission Strength'], node_ins['Emission Color']
     if _em_str_sock.is_linked or _em_col_sock.is_linked:
-        # A TEXTURED emitter is a real capability gap rather than a no-op, so it is refused
-        # loudly instead of being averaged into a constant.
-        raise NotImplementedError(
-            "Principled BSDF: a linked Emission Strength or Emission Color is not supported; "
-            "only a constant emission colour and strength can be exported.")
-    _em_strength = _em_str_sock.default_value
-    _em_color = list(_em_col_sock.default_value)[:3]
-    if _em_strength > 0 and max(_em_color) > 0:
-        emission_radiance = [c * _em_strength for c in _em_color]
+        # A TEXTURED emitter is expressible: `area.radiance` is a Texture and the product is
+        # a `math` MULTIPLY. It cannot be range-checked for the zero case below, so it is
+        # always emitted -- a texture that happens to be black everywhere is a black emitter,
+        # which renders correctly, unlike a CONSTANT zero radiance (which Mitsuba rejects).
+        emission_radiance = scale_texture(
+            export_ctx,
+            convert_color_texture_node(export_ctx, _em_col_sock),
+            convert_float_texture_node(export_ctx, _em_str_sock))
+    else:
+        _em_strength = _em_str_sock.default_value
+        _em_color = list(_em_col_sock.default_value)[:3]
+        if _em_strength > 0 and max(_em_color) > 0:
+            emission_radiance = [c * _em_strength for c in _em_color]
     
     # Thin Film lobe currently not supported
     if node_ins['Thin Film Thickness'].is_linked or node_ins['Thin Film Thickness'].default_value > 0:
@@ -428,16 +1098,20 @@ def convert_principled_materials_cycles(export_ctx, current_node):
     }
 
     if node_ins['Normal'].is_linked:
-        tex_node = node_ins['Normal'].links[0].from_node
+        _nlink = node_ins['Normal'].links[0]
+        tex_node = _nlink.from_node
         try:
-            params.update({'normalmap': convert_vector_node(export_ctx, tex_node)})
+            params.update({'normalmap': convert_vector_node(
+                export_ctx, tex_node, _nlink.from_socket)})
         except NotImplementedError as e:
             export_ctx.log(f'Export of texture node \'{tex_node.name}\' failed: {e.args[0]}. Ignoring texture node.', 'WARN', key='normalmap_dropped')
 
     if node_ins['Coat Normal'].is_linked:
-        tex_node = node_ins['Coat Normal'].links[0].from_node
+        _nlink = node_ins['Coat Normal'].links[0]
+        tex_node = _nlink.from_node
         try:
-            params.update({'clearcoat_normalmap': convert_vector_node(export_ctx, tex_node)})
+            params.update({'clearcoat_normalmap': convert_vector_node(
+                export_ctx, tex_node, _nlink.from_socket)})
         except NotImplementedError as e:
             export_ctx.log(f'Export of texture node \'{tex_node.name}\' failed: {e.args[0]}. Ignoring texture node.', 'WARN', key='normalmap_dropped')
 
@@ -445,7 +1119,9 @@ def convert_principled_materials_cycles(export_ctx, current_node):
         # (bsdf, emitter) -- `export_material` splits the list, references the BSDF by id and
         # attaches the emitter to the shape.
         return [params, {'type': 'area',
-                         'radiance': export_ctx.spectrum(emission_radiance)}]
+                         'radiance': (emission_radiance
+                                      if isinstance(emission_radiance, dict)
+                                      else export_ctx.spectrum(emission_radiance))}]
 
     return params  
 
@@ -484,9 +1160,10 @@ def convert_translucent_materials_cycles(export_ctx, current_node):
     return params
 
 def convert_brightcontrast_material_cycles(export_ctx, current_node):
-    if not current_node.inputs['Color'].is_linked:
-        raise NotImplementedError("Bright contrast node without color input are not supported. Verify that your bright contrast node's inputs are correctly linked.")
-
+    # HSR: an UNLINKED Color used to raise. Nothing about `brightness_contrast` needs a
+    # texture there -- `props.get_texture` takes a constant -- and refusing it took down a
+    # whole material (`9D_Soil_Rough_mqm.002` in the 4.1 splash scene) over a socket whose
+    # value the exporter could read directly.
     color = convert_color_texture_node(export_ctx, current_node.inputs['Color'])
     
     if current_node.inputs['Bright'].is_linked:
@@ -508,29 +1185,88 @@ def convert_brightcontrast_material_cycles(export_ctx, current_node):
 
     return params
 
+def _curve_mapping_minmax(mapping, num_curves):
+    # `curvemapping_minmax` / `curvemap_minmax_curve` (intern/cycles/blender/util.h): the
+    # union of the curves' FIRST and LAST control-point abscissae. Blender keeps a curve's
+    # points sorted in x, so `points[0]` / `points[-1]` are `points.first()` / `.last()`.
+    min_x = min(mapping.curves[i].points[0].location.x for i in range(num_curves))
+    max_x = max(mapping.curves[i].points[-1].location.x for i in range(num_curves))
+    return min_x, max_x
+
+
+def _bake_curve_mapping_rgb(mapping):
+    '''`curvemapping_color_to_array(cumap, data, RAMP_TABLE_SIZE, rgb_curve=true)`.
+
+    `CurveMapping.evaluate` is `BKE_curvemap_evaluateF`, which is the function Cycles bakes
+    with, so this is the same table entry for entry -- bezier handles, handle types and the
+    curve's own extrapolation mode included. Note that `mapping.tone` is deliberately NOT
+    consulted: neither does Cycles (tone lives in `BKE_curvemapping_evaluate_premulRGBF`,
+    which the Cycles path never calls), so a FILMLIKE node renders as STANDARD in Cycles
+    and this reproduces that rather than diverging from it.
+    '''
+    mapping.update()
+    n = RAMP_TABLE_SIZE
+    min_x, max_x = _curve_mapping_minmax(mapping, 4)
+    range_x = max_x - min_x
+    c_r, c_g, c_b, c_i = (mapping.curves[i] for i in (0, 1, 2, 3))
+    entries = []
+    for i in range(n + 1):
+        t = min_x + float(i) / float(n) * range_x
+        ti = mapping.evaluate(c_i, t)
+        entries.append('%.9g %.9g %.9g' % (mapping.evaluate(c_r, ti),
+                                           mapping.evaluate(c_g, ti),
+                                           mapping.evaluate(c_b, ti)))
+    return ' '.join(entries), min_x, max_x
+
+
 def convert_rgbcurves_material_cycles(export_ctx, current_node):
-    if current_node.mapping.tone == 'FILMLIKE':
-        raise NotImplementedError("RGB curve node with FILMLIKE tone are not supported. Please use the STANDARD option.")
-    
     color = convert_color_texture_node(export_ctx, current_node.inputs['Color'])
-    
+
     if current_node.inputs['Fac'].is_linked:
         fac = convert_float_texture_node(export_ctx, current_node.inputs['Fac'])
     else:
         fac = current_node.inputs['Fac'].default_value
 
-    cmp_to_tuple = lambda p: f'{p.location.x} {p.location.y}'
-    curves = current_node.mapping.curves
-    param = {
+    mapping = current_node.mapping
+    table, min_x, max_x = _bake_curve_mapping_rgb(mapping)
+    return {
         'type': 'rgb_curve',
         'factor': fac,
         'color': color,
-        'points_c': export_ctx.blender_list_to_str(curves[3].points, cmp_to_tuple),
-        'points_r': export_ctx.blender_list_to_str(curves[0].points, cmp_to_tuple),
-        'points_g': export_ctx.blender_list_to_str(curves[1].points, cmp_to_tuple),
-        'points_b': export_ctx.blender_list_to_str(curves[2].points, cmp_to_tuple),
+        'table': table,
+        'min_x': min_x,
+        'max_x': max_x,
+        'extrapolate': mapping.extend == 'EXTRAPOLATED',
     }
-    return param
+
+
+def convert_floatcurve_material_cycles(export_ctx, current_node):
+    # `curvemapping_float_to_array` + `curvemapping_minmax(cumap, 1, ...)`, i.e. the single
+    # curve, sampled over ITS OWN abscissa range rather than over [0, 1].
+    value = convert_float_texture_node(export_ctx, current_node.inputs['Value'])
+
+    if current_node.inputs['Factor'].is_linked:
+        fac = convert_float_texture_node(export_ctx, current_node.inputs['Factor'])
+    else:
+        fac = current_node.inputs['Factor'].default_value
+
+    mapping = current_node.mapping
+    mapping.update()
+    n = RAMP_TABLE_SIZE
+    min_x, max_x = _curve_mapping_minmax(mapping, 1)
+    range_x = max_x - min_x
+    curve = mapping.curves[0]
+    table = ' '.join('%.9g' % mapping.evaluate(curve, min_x + float(i) / float(n) * range_x)
+                     for i in range(n + 1))
+    return {
+        'type': 'float_curve',
+        'factor': fac,
+        'value': value,
+        'table': table,
+        'min_x': min_x,
+        'max_x': max_x,
+        'extrapolate': mapping.extend == 'EXTRAPOLATED',
+    }
 
 def convert_refraction_material_cycles(export_ctx, current_node):
     color = convert_color_texture_node(export_ctx, current_node.inputs['Color'])
@@ -560,6 +1296,7 @@ cycles_converters = {
     'ADD_SHADER': convert_add_materials_cycles,
     'BRIGHTCONTRAST': convert_brightcontrast_material_cycles,
     'CURVE_RGB': convert_rgbcurves_material_cycles,
+    'CURVE_FLOAT': convert_floatcurve_material_cycles,
     'BSDF_REFRACTION': convert_refraction_material_cycles
 }
 
@@ -621,13 +1358,13 @@ def b_material_to_dict(export_ctx, b_mat):
 
     return mat_params
 
-def export_material(export_ctx, material):
+def export_material(export_ctx, material, b_object=None):
     mat_params = {}
 
     if material is None:
         return mat_params
 
-    mat_id = "mat-%s" % material.name
+    mat_id = material_id(material, b_object)
 
     mat_params = b_material_to_dict(export_ctx, material)
 

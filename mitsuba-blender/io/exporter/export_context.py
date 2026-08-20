@@ -261,6 +261,62 @@ class ExportContext:
 
         return spec
 
+    def set_object_space(self, b_object, b_mesh, shared):
+        """Record the frame that object-space Texture Coordinates resolve against.
+
+        `shared` is true for instances and particles, where ONE exported mesh is placed by
+        many transforms. An object-space coordinate is then genuinely ambiguous -- the same
+        material would have to mean a different thing per instance -- so it is recorded and
+        refused at use rather than resolved to whichever transform happened to be current.
+        """
+        self._object_space = {'object': b_object, 'mesh': b_mesh, 'shared': shared}
+
+    def clear_object_space(self):
+        self._object_space = None
+
+    def object_space_params(self, channel):
+        """`to_object` for the current object, for the Object and Normal coordinates."""
+        ctx = getattr(self, '_object_space', None)
+        if ctx is None:
+            raise NotImplementedError(
+                "An object-space Texture Coordinate ('%s') was requested outside an object "
+                "export -- a world or light material cannot have one." % channel)
+        b_object = ctx['object']
+        if ctx['shared']:
+            raise NotImplementedError(
+                "Object '%s' is instanced or a particle, so one exported mesh is placed by "
+                "many transforms; an object-space Texture Coordinate ('%s') would have to "
+                "mean something different for each instance." % (b_object.name, channel))
+        return {'to_object': self.transform_matrix(b_object.matrix_world).inverse()}
+
+    def require_generated(self):
+        """Assert that the mesh being exported carries the `vertex_generated` attribute.
+
+        Generated is NOT an object-space coordinate in the sense above: `geometry.py` bakes
+        it per vertex, so it survives instancing, particles and every modifier, and it needs
+        no transform here. What it does need is a mesh -- a world or light material has no
+        vertices to carry it, and would otherwise fail inside the renderer instead of here.
+        """
+        ctx = getattr(self, '_object_space', None)
+        if ctx is None:
+            raise NotImplementedError(
+                "A Generated texture coordinate was requested outside an object export. It "
+                "is a per-vertex mesh attribute, so a world or light material cannot have "
+                "one.")
+        return {}
+
+    def to_blender_matrix(self):
+        """Mitsuba world -> BLENDER world, i.e. the inverse of the axis conversion.
+
+        `transform_matrix` bakes `axis_mat` into every transform this exporter writes, so a
+        node that reads a WORLD-space quantity (Geometry's Position, Normal, Incoming) has
+        to undo it or it reports coordinates in the wrong frame. It is the identity whenever
+        the caller left the axis conversion alone, and passing it explicitly is what keeps
+        that from being an assumption.
+        """
+        from mitsuba import ScalarTransform4f
+        return ScalarTransform4f(list([list(x) for x in self.axis_mat])).inverse()
+
     def transform_matrix(self, matrix):
         '''
         Apply coordinate shift and convert to a mitsuba Transform 4f

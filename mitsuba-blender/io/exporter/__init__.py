@@ -57,9 +57,25 @@ class SceneConverter:
         if b_scene.render.engine == 'MITSUBA':
             integrator = getattr(b_scene.mitsuba.available_integrators,b_scene.mitsuba.active_integrator).to_dict()
         else:
+            # HSR: Cycles' `max_bounces` counts SCATTERING EVENTS; Mitsuba's `max_depth`
+            # counts PATH VERTICES, and `max_depth = 1` renders only directly visible
+            # emitters (`src/integrators/path.cpp`). So the two differ by one and the
+            # exported scene was one bounce short of the Blender scene at every setting.
+            #
+            # The two also disagree about TRANSPARENT interactions. Cycles budgets those
+            # separately (`transparent_max_bounces`), while `path.cpp` increments `depth`
+            # on every valid surface interaction including a `null` BSDF -- and this
+            # exporter puts a `null` BSDF on every area light's shape. Blender's own
+            # transparent budget is therefore added on top, so a scene whose paths pass
+            # through N transparent surfaces still gets its `max_bounces` of real
+            # scattering. This over-counts only in the sense of allowing longer paths
+            # than Cycles would; it cannot make the image darker, and the alternative
+            # (silently spending the light budget on light-panel geometry) can.
+            max_bounces = b_scene.cycles.max_bounces
+            transparent = getattr(b_scene.cycles, 'transparent_max_bounces', 0)
             integrator = {
                 'type':'path',
-                'max_depth': b_scene.cycles.max_bounces
+                'max_depth': int(max_bounces) + int(transparent) + 1
             }
         self.export_ctx.data_add(integrator)
 
