@@ -34,6 +34,76 @@ def light_strength(b_light_data):
     return color * float(b_light_data.energy) * (2.0 ** exposure)
 
 
+def _light_node_emission(export_ctx, b_light_data):
+    """The lamp's SHADER GRAPH emission as a Texture, or None if it has none.
+
+    Blender lights drive colour and strength from a node tree exactly as materials do, and
+    `light_strength` above reads only `b_light_data.color`. On every lamp that uses a graph
+    that attribute is the untouched default (1, 1, 1), so the graph was dropped and the lamp
+    exported WHITE -- silently, with nothing in the log.
+
+    Measured on Blender's own 4.1 splash scene, where 15 of 23 lamps are an `Emission` fed by
+    a `Blackbody`: isolating the lamps and subtracting the mesh emitters, the 3500 K group
+    rendered at R 0.5971 / G 1.0449 / B 2.3071 of Cycles -- normalised to green, Cycles'
+    warm lamps are 1.89 / 1.00 / 0.43 and ours were 1.08 / 1.00 / 0.94, i.e. neutral light
+    where the reference has orange. The 6000 K group came in at R 0.9570 / B 1.0974, which
+    is mild only because a 6000 K blackbody is nearly white to begin with -- the same defect,
+    hidden by the temperature. Whole-frame cast was R 0.914 / B 1.101.
+
+    Returns None when the graph is a constant WHITE emission, so the lamps that were already
+    correct keep their exact previous value rather than gaining a no-op multiply node.
+    """
+    if not getattr(b_light_data, 'use_nodes', False) or b_light_data.node_tree is None:
+        return None
+    nt = b_light_data.node_tree
+    outs = [n for n in nt.nodes if n.bl_idname == 'ShaderNodeOutputLight']
+    out = next((n for n in outs if n.is_active_output), outs[0] if outs else None)
+    if out is None or not out.inputs['Surface'].is_linked:
+        return None
+    surf = out.inputs['Surface'].links[0].from_node
+    if surf.type != 'EMISSION':
+        # Never a silent fallback: an unsupported lamp graph is a wrong render, not a
+        # slightly different one.
+        raise NotImplementedError(
+            "Light '%s' drives its output from a %s node. Only `Emission` is supported; "
+            "exporting the lamp's flat colour instead would silently discard the graph."
+            % (b_light_data.name, surf.bl_idname))
+
+    color_socket = surf.inputs['Color']
+    strength_socket = surf.inputs['Strength']
+
+    if not color_socket.is_linked and not strength_socket.is_linked:
+        col = list(color_socket.default_value)[:3]
+        stren = float(strength_socket.default_value)
+        folded = [c * stren for c in col]
+        if all(abs(v - 1.0) < 1e-9 for v in folded):
+            return None
+        return folded
+
+    from .materials import (convert_color_texture_node, convert_float_texture_node,
+                            scale_texture)
+    color = convert_color_texture_node(export_ctx, color_socket)
+    strength = convert_float_texture_node(export_ctx, strength_socket)
+    return scale_texture(export_ctx, color, strength)
+
+
+def light_emission(export_ctx, b_light_data, fac):
+    """`fac * light_strength(d)`, times the lamp's node graph, as a Mitsuba Texture.
+
+    Cycles multiplies the two: `light->set_strength(color * energy * 2**exposure)` and then
+    the lamp's shader supplies an emission closure on top of it. Every call site below used
+    to spell only the first half.
+    """
+    base = np.asarray(fac, dtype=float) * light_strength(b_light_data)
+    node = _light_node_emission(export_ctx, b_light_data)
+    if node is None:
+        return export_ctx.spectrum(base)
+    if not isinstance(node, dict):
+        return export_ctx.spectrum(np.asarray(node, dtype=float) * base)
+    from .materials import scale_texture
+    return scale_texture(export_ctx, node, export_ctx.spectrum(list(base)))
+
+
 def _normalize(b_light_data):
     """`light->set_normalize(!(b_light.mode & LA_UNNORMALIZED))`."""
     return bool(getattr(b_light_data, 'normalize', True))
@@ -143,7 +213,7 @@ def convert_area_light(b_light, export_ctx):
         conv_fac = 1.0 / (area * 4.0) if _normalize(d) else 0.25
     else:
         conv_fac = (1.0 / area if _normalize(d) else 1.0) / np.pi
-    radiance = export_ctx.spectrum(conv_fac * light_strength(d))
+    radiance = light_emission(export_ctx, d, conv_fac)
 
     # Spread. Blender's default is 180 degrees, which Cycles represents with
     # tan_half_spread = FLT_MAX and normalize_spread = 1/(FLT_MAX - pi/2); their product is
@@ -217,7 +287,7 @@ def convert_point_light(b_light, export_ctx):
     d = b_light.data
     radius = float(d.shadow_soft_size)
     _check_soft_falloff(b_light, radius)
-    radiance = export_ctx.spectrum(_point_eval_fac(d, radius) * light_strength(d))
+    radiance = light_emission(export_ctx, d, _point_eval_fac(d, radius))
 
     if radius > 0.0:
         # Was: a WARN saying the radius "will be ignored", i.e. a silently smaller, harder
@@ -247,7 +317,7 @@ def convert_sun_light(b_light, export_ctx):
     params = {'type': 'directional'}
     # `sun.eval_fac = normalize ? 1/area : 1`, and `SunLight::area` returns 1 when angle is
     # zero -- so at zero angle the irradiance is the strength either way.
-    params['irradiance'] = export_ctx.spectrum(light_strength(d))
+    params['irradiance'] = light_emission(export_ctx, d, 1.0)
     params['to_world'] = _lamp_to_world(b_light, export_ctx)
     return params
 
@@ -259,7 +329,7 @@ def convert_spot_light(b_light, export_ctx):
 
     half_angle = d.spot_size / 2.0
     blend = float(d.spot_blend)
-    radiance = _point_eval_fac(d, radius) * light_strength(d)
+    radiance = light_emission(export_ctx, d, _point_eval_fac(d, radius))
 
     if radius > 0.0:
         # Cycles' spot with a radius IS a sphere carrying the cone attenuation per sampled
@@ -271,7 +341,7 @@ def convert_spot_light(b_light, export_ctx):
         attenuated = {
             'type': 'blender_light_attenuation',
             'mode': 'SPOT',
-            'radiance': export_ctx.spectrum(radiance),
+            'radiance': radiance,
             # World -> lamp frame, with +Z the cone axis (the 180-degree X rotation is what
             # turns Blender's -Z into it).
             'to_object': export_ctx.transform_matrix(
@@ -283,7 +353,7 @@ def convert_spot_light(b_light, export_ctx):
 
     return {
         'type': 'spot',
-        'intensity': export_ctx.spectrum(radiance),
+        'intensity': radiance,
         # Both curves reach zero at spot_size/2; `blender_blend` then selects Cycles'
         # smoothstep-in-cosine profile instead of Mitsuba's linear-in-angle ramp, so the
         # invented `beam_width` this used to compute is gone.

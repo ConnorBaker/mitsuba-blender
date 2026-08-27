@@ -1239,6 +1239,35 @@ def light_path_visibility_mix(mix_node):
     return inner, {flag: False for flag in sorted(cleared)}
 
 
+# HSR: A KNOWN SEMANTIC DIFFERENCE THIS CONVERSION INTRODUCES, measured rather than argued.
+#
+# Cycles renders the idiom LITERALLY: the ray hits the Transparent BSDF, which is
+# `LABEL_TRANSPARENT`, and `path_state_next` charges it against `transparent_max_bounce`
+# (`kernel/integrator/path_state.h`). The conversion above turns that into per-object RAY
+# VISIBILITY on the inner shader, so in Mitsuba those rays never interact with the surface at
+# all -- a BUDGETED transparent bounce becomes an UNBUDGETED visibility skip.
+#
+# Invisible at any ordinary budget, and very loud at a small one. On the 4.1 splash scene with
+# the world as the only light source (960x540, 128 spp, `max_bounces = 1`):
+#
+#     transparent_max_bounces   Cycles     Mitsuba
+#     1                         0.004646   0.061172
+#     32                        0.061453   0.061172
+#
+# Cycles moves 13.2x; Mitsuba's mean is BIT-IDENTICAL across the two, because none of its
+# `null` BSDFs are on a camera path (the exported scene's 14 `null`s are all on emitter
+# backing shapes carrying `visible_camera: False`, while the nine window panes carry
+# `visible_shadow`/`visible_diffuse` flags instead). At `transparent_max_bounces = 1` Cycles
+# lets light through one pane and then kills the path on the next surface, which in an
+# interior lit through windows is most of the image.
+#
+# This is NOT a bug in the depth mapping -- `transparent_max_depth` is passed 1:1 because
+# Cycles stores that one budget without the `+1` every other budget gets, and that was checked
+# against `scene/integrator.cpp`. It is a consequence of choosing the visibility conversion,
+# which is the only way this scene renders at all. Recorded here so a future budget-parity
+# comparison at a SMALL transparent budget is read as this, and not as a mapping error.
+
+
 def convert_mix_materials_cycles(export_ctx, current_node):#TODO: test and fix this
     # HSR: an unlinked shader socket used to stop the export. In Cycles it contributes no
     # closure at all, so the mix degenerates to the other side scaled by its own weight --
@@ -1830,16 +1859,57 @@ def b_material_to_dict(export_ctx, b_mat):
                 # here, so all three share one key:
                 #
                 #   BUMP          Cycles differences the displacement field and perturbs the
-                #                 SHADING NORMAL with it. Expressible in principle -- the
-                #                 `bump` plugin exists -- but the mapping is not the Bump
-                #                 node's: Cycles builds it from the displacement VECTOR in
-                #                 object space, and this exporter has no verified translation
-                #                 of that. Guessing one produces a wrong bump, which is worse
-                #                 than a reported absence.
+                #                 SHADING NORMAL with it.
                 #   DISPLACEMENT  true geometric displacement of the surface. There is no
                 #                 exported geometry to displace -- the PLY is written from
                 #                 the evaluated mesh, which Cycles displaces AFTER export.
                 #   BOTH          both of the above.
+                #
+                # THE BUMP CASE NOW HAS A VERIFIED TRANSLATION, and this comment used to say
+                # it did not ("the mapping is not the Bump node's ... no verified translation
+                # of that"). That was wrong in the most useful way: the mapping IS the Bump
+                # node's, exactly, and Cycles says so in its own graph transform.
+                # `ShaderGraph::bump_from_displacement` (`intern/cycles/scene/shader_graph.cpp`,
+                # called from `graph->finalize(scene, has_bump_from_displacement, method ==
+                # DISPLACE_BOTH)`) rewrites the graph to:
+                #
+                #   BumpNode  distance = 1.0,  strength/filter_width at their defaults
+                #                              (`filter_width` 0.1), use_object_space =
+                #                              (method == DISPLACE_BOTH) -- so FALSE for BUMP
+                #   Normal    <- GeometryNode "Normal"
+                #   height    <- dot(<the Displacement output VECTOR>, GeometryNode "Normal")
+                #   SetNormalNode -> output "Normal"   (the one bump allowed to OVERWRITE the
+                #                                       shader normal, per its own comment)
+                #
+                # and `svm_node_displacement` (`kernel/svm/displace.h`) makes that vector
+                #
+                #   OBJECT space (the node default):
+                #       dP = normalize(M^T . N_world);  dP *= (h - midlevel) * scale;  dP = M . dP
+                #   WORLD space:
+                #       dP = N_world * (h - midlevel) * scale
+                #
+                # For a uniformly-scaled object M = k.R, so M . n_obj = k . N_world and the
+                # dot against the geometric normal collapses to a SCALAR height field:
+                #
+                #       height = (h - midlevel) * scale * k        (OBJECT space, uniform k)
+                #       height = (h - midlevel) * scale            (WORLD space)
+                #
+                # which is a `math` chain over the existing Height conversion, feeding the
+                # fork's `bump` texture plugin -- the same plugin the Bump NODE already
+                # exports to, already validated against Cycles' `svm_node_set_bump` to 3e-12.
+                # `midlevel` is a constant offset under a forward-difference bump, so it
+                # cancels exactly; it is still emitted rather than dropped, because a LINKED
+                # Midlevel socket is a field and does not.
+                #
+                # WHAT STILL BLOCKS IT is not the mapping, it is WHERE THE NORMAL GOES. Cycles
+                # sets the shading normal for the WHOLE surface graph via `SetNormalNode`;
+                # this exporter has no equivalent, only a per-BSDF `normalmap` socket. So the
+                # bump has to be injected into whatever `cycles_material_to_dict` returned --
+                # under a `twosided` wrapper, into BOTH sides of a `blendbsdf`, and into a BSDF
+                # that may already carry a Normal Map (which displacement-bump OVERRIDES). That
+                # recursive injection is the work, and getting it wrong is a silent wrong
+                # render rather than a loud one -- which is why the loss below still fires for
+                # all three methods until it is written AND measured against Cycles.
                 _disp = output_node.inputs.get('Displacement')
                 if _disp is not None and _disp.is_linked:
                     _cy_mat = getattr(b_mat, 'cycles', None)
@@ -2039,9 +2109,21 @@ def convert_world(export_ctx, world, ignore_background):
                             raise NotImplementedError("Unsupported node type: %s." % coord_node.bl_idname)
                         if coord_socket.name != 'Generated':
                             raise NotImplementedError("Link should come from 'Generated'.")
-                        if vector_node.inputs["Location"].is_linked or vector_node.inputs["Rotation"].is_linked or vector_node.inputs["Scale"].is_linked:
-                            raise NotImplementedError("Transfrom inputs shouldn't be linked.")
-                        # HSR: 'Texture' is the only mode whose general transform this code
+                        # HSR: READ THE MODE BEFORE READING ANY TRANSFORM SOCKET. 'Vector'
+                        # and 'Normal' HIDE the Location input -- a direction has no origin
+                        # -- and on Blender 5.2.0 a hidden socket is a stranger thing than
+                        # "disabled": `[s.name for s in node.inputs]` still LISTS 'Location'
+                        # with `enabled = False`, while `node.inputs["Location"]` RAISES
+                        # `KeyError: bpy_prop_collection[key]: key "Location" not found`.
+                        # Measured on this box, not inferred -- 'Point' and 'Texture' list it
+                        # enabled and subscript fine; 'Vector' and 'Normal' do not. So the
+                        # `is_linked` guard that used to sit here turned a mode this code
+                        # MEANS to refuse into a raw KeyError out of the exporter, and the
+                        # `is_identity` test below reached for the same absent socket a second
+                        # time. `convert_shader_node`'s MAPPING branch already knew this and
+                        # reads through `node.inputs.get`; the world path had not been updated.
+                        #
+                        # 'Texture' is the only mode whose general transform this code
                         # implements, and refusing every other mode outright drops the world
                         # of any scene that merely left the Mapping node on its DEFAULT --
                         # which is 'Point'. Blender 4.1's own splash scene is exactly that
@@ -2053,12 +2135,35 @@ def convert_world(export_ctx, world, ignore_background):
                         # even at an identity transform. Non-identity 'Point'/'Vector' still
                         # raise, because 'Texture' is the INVERSE transform of 'Point' and
                         # nothing here has been checked against a reference render.
+                        #
+                        # A HIDDEN socket counts as its own identity rather than as a
+                        # violation: Blender hides Location in 'Vector' precisely because the
+                        # mode does not apply it, so "no location" and "location 0" are the
+                        # same picture. Reading it as a failure would refuse a graph that is
+                        # exactly representable.
+                        _MAPPING_IDENTITY = (('Location', (0.0, 0.0, 0.0)),
+                                             ('Rotation', (0.0, 0.0, 0.0)),
+                                             ('Scale', (1.0, 1.0, 1.0)))
+                        _socks = {name: vector_node.inputs.get(name)
+                                  for name, _ in _MAPPING_IDENTITY}
+                        if any(s is not None and s.is_linked for s in _socks.values()):
+                            raise NotImplementedError("Transfrom inputs shouldn't be linked.")
+                        if vector_node.vector_type not in ('TEXTURE', 'POINT', 'VECTOR'):
+                            # Told apart from the identity refusal below ON PURPOSE. 'Normal'
+                            # is excluded because of WHAT IT COMPUTES, not because of the
+                            # numbers on this node, and reporting it as "non-identity
+                            # transform" sends the reader to zero the transform -- which
+                            # changes nothing and looks like the exporter lying.
+                            raise NotImplementedError(
+                                "Mapping mode '%s' has no Mitsuba equivalent for a world "
+                                "transform: it normalizes its input, so it is not a "
+                                "pass-through even at an identity transform."
+                                % vector_node.vector_type)
                         if vector_node.vector_type != 'TEXTURE':
-                            is_identity = (
-                                vector_node.vector_type in ('POINT', 'VECTOR')
-                                and tuple(vector_node.inputs["Location"].default_value) == (0.0, 0.0, 0.0)
-                                and tuple(vector_node.inputs["Rotation"].default_value) == (0.0, 0.0, 0.0)
-                                and tuple(vector_node.inputs["Scale"].default_value) == (1.0, 1.0, 1.0)
+                            is_identity = all(
+                                _socks[name] is None
+                                or tuple(_socks[name].default_value) == ident
+                                for name, ident in _MAPPING_IDENTITY
                             )
                             if not is_identity:
                                 raise NotImplementedError(
@@ -2067,9 +2172,14 @@ def convert_world(export_ctx, world, ignore_background):
                                     "agrees with 'Texture'; this node has a non-identity "
                                     "transform." % vector_node.vector_type)
 
-                        rotation = vector_node.inputs["Rotation"].default_value.to_matrix()
-                        scale = vector_node.inputs["Scale"].default_value
-                        location = vector_node.inputs["Location"].default_value
+                        # Same reason as above: a mode that hides a socket does not apply it,
+                        # so the absent one contributes its identity to `to_world`.
+                        rotation = (_socks['Rotation'].default_value.to_matrix()
+                                    if _socks['Rotation'] is not None else Matrix())
+                        scale = (_socks['Scale'].default_value if _socks['Scale'] is not None
+                                 else (1.0, 1.0, 1.0))
+                        location = (_socks['Location'].default_value
+                                    if _socks['Location'] is not None else (0.0, 0.0, 0.0))
                         for i in range(3):
                             for j in range(3):
                                 to_world[i][j] = rotation[i][j]

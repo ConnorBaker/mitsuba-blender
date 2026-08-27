@@ -20,6 +20,7 @@ import bpy
 from . import export_context
 from . import materials
 from . import geometry
+from . import hair
 from . import lights
 from . import camera
 from . import validate
@@ -37,14 +38,19 @@ from . import validate
 # or splats that simply do not reach the exported scene.
 SUPPORTED_PARTICLE_RENDER_TYPES = {'OBJECT', 'COLLECTION', 'NONE'}
 
+# PATH is supported only for HAIR systems, which `hair.export_hair` turns into Mitsuba
+# `linearcurve` shapes. A PATH system on an EMITTER particle system draws motion-blur streaks
+# from the particle trail, which is a different object entirely and still has no counterpart.
+SUPPORTED_PATH_PARTICLE_TYPES = {'HAIR'}
+
 
 def _report_particle_losses(export_ctx, b_scene):
     """Particle systems whose render type is neither OBJECT nor COLLECTION.
 
-    `scene_to_dict` handles those two by instancing the referenced object(s); PATH (hair),
-    HALO and LINE fall off the end of that if/elif with no else, so a groomed character or a
-    carpet exports as bare skin with nothing in the log. Blender's own 4.1 splash scene has
-    two 10,000-strand PATH systems.
+    `scene_to_dict` handles those two by instancing the referenced object(s), and PATH HAIR
+    now goes to `hair.export_hair` as Mitsuba curves. What is left -- HALO, LINE, and PATH on
+    an EMITTER system -- still falls off the end of that if/elif with no else, so it would
+    export as nothing at all with nothing in the log.
 
     Gated on the modifier's own render switch and on the object being renderable, so a
     disabled system -- which Cycles would not draw either -- is not reported.
@@ -59,6 +65,8 @@ def _report_particle_losses(export_ctx, b_scene):
             render_type = settings.render_type
             if render_type in SUPPORTED_PARTICLE_RENDER_TYPES:
                 continue
+            if render_type == 'PATH' and settings.type in SUPPORTED_PATH_PARTICLE_TYPES:
+                continue          # exported as curves; see `hair.py`
             export_ctx.log(
                 "Object '%s': particle system '%s' renders as '%s' (%d particles), which "
                 "this exporter cannot express -- only OBJECT and COLLECTION instancing is "
@@ -309,10 +317,34 @@ class SceneConverter:
                 # credited the B=32 deficit to this fix and mis-attributed the furnace's
                 # 0.6698 to the splash scene; both were wrong.
                 'max_depth': int(cy.max_bounces) + 2,
-                # UNTESTED BY THAT MEASUREMENT and deliberately left 1:1. The furnace has no
-                # transparent surface, so it says nothing about this counter, and guessing a
-                # +1 here to look consistent would be inventing a number. A furnace case
-                # with a Transparent BSDF between lamp and wall is what settles it.
+                # 1:1, and no longer a guess -- SETTLED FROM CYCLES' SOURCE, which turns
+                # out to be the one place the "+1 everywhere" pattern deliberately stops.
+                # Blender 5.2 `intern/cycles/scene/integrator.cpp` stores every OTHER budget
+                # plus one ("Plus one so that a bounce of 0 indicates no global illumination,
+                # only direct illumination" -- max_bounce, and the four per-lobe counters),
+                # and then, alone:
+                #
+                #     /* Unlike other type of bounces, 0 transparent bounce means there is
+                #        no transparent bounce in the scene. */
+                #     kintegrator->transparent_max_bounce = transparent_max_bounce;
+                #
+                # `kernel/integrator/path_state.h` increments and compares `>=` against that
+                # verbatim value, which is exactly what `path.cpp` does with
+                # `transparent_max_depth` -- so passing it through unchanged reproduces the
+                # kernel's own number, and a +1 here WOULD have been the invented one.
+                # (Cycles carries its own FIXME there about `transparent_max_bounce == 0`
+                # while `transparent_bounce` is already 1; that quirk belongs to this counter
+                # alone and must not be generalised to the lobe budgets, which is precisely
+                # what `path.cpp`'s doc comment used to do.)
+                #
+                # This does NOT clear the B=1 over-brightness noted above; it removes the
+                # mapping as its explanation. What remains is a POST-EXHAUSTION divergence
+                # that `path.cpp` already states: Cycles separates
+                # `TERMINATE_ON_NEXT_SURFACE` (transparent budget) from
+                # `TERMINATE_AFTER_TRANSPARENT` (lobe budgets, which keep crossing null
+                # surfaces until an opaque one), while `path.cpp` stops at the first surface
+                # of either kind. A furnace case with a Transparent BSDF between lamp and
+                # wall is still what settles THAT.
                 'transparent_max_depth': int(getattr(cy, 'transparent_max_bounces', 0)),
                 'diffuse_max_depth': int(cy.diffuse_bounces) + 1,
                 'glossy_max_depth': int(cy.glossy_bounces) + 1,
@@ -423,6 +455,21 @@ class SceneConverter:
             if object_type in {'MESH', 'FONT', 'SURFACE', 'META'}:
                 _report_object_visibility_losses(self.export_ctx, evaluated_obj)
                 geometry.export_object(object_instance, self.export_ctx, evaluated_obj.name in particles)
+                # HAIR. Written per OBJECT, not per instance: `co_hair` reports world-space
+                # points for the object's own placement, so a second placement of the same
+                # object would need its own evaluation. Refused rather than exported once and
+                # left in the wrong place.
+                if object_instance.is_instance:
+                    if any(m.type == 'PARTICLE_SYSTEM' and m.show_render
+                           and m.particle_system.settings.render_type == 'PATH'
+                           for m in evaluated_obj.modifiers):
+                        self.export_ctx.log(
+                            "Object '%s' carries hair AND is instanced. `co_hair` reports one "
+                            "placement's world-space points, so the other placements would get "
+                            "this one's strands." % evaluated_obj.name_full,
+                            'WARN', key='instanced_hair')
+                else:
+                    hair.export_hair(object_instance, self.export_ctx, b_scene)
             elif object_type == 'CAMERA':
                 # When rendering inside blender, export only the active camera
                 if (self.render and evaluated_obj.name_full == b_scene.camera.name_full) or not self.render:

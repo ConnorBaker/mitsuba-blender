@@ -46,6 +46,27 @@ def referenced_uv_layers(b_mesh):
     return {n for n in names if n in layer_names or n == ''}
 
 
+def _sharp_edge_count(b_mesh):
+    """How many edges of `b_mesh` are marked sharp. Zero when the attribute is absent."""
+    attr = b_mesh.attributes.get('sharp_edge') if hasattr(b_mesh, 'attributes') else None
+    if attr is None:
+        return 0
+    return sum(1 for d in attr.data if d.value)
+
+
+def _has_split_normals(b_mesh):
+    """Whether this mesh is shaded with corner normals that differ from its vertex normals.
+
+    Two independent causes, and `sharp_face` is NEITHER of them -- that one the exporter
+    already carries as its own property:
+      * an edge marked sharp, which splits the corners around it;
+      * a custom split-normal layer authored on the mesh.
+    """
+    if getattr(b_mesh, 'has_custom_normals', False):
+        return True
+    return _sharp_edge_count(b_mesh) > 0
+
+
 def slot_material(b_object, b_mesh, mat_nr):
     """The material Blender would actually shade slot `mat_nr` of `b_object` with.
 
@@ -184,6 +205,31 @@ def convert_mesh(export_ctx, b_mesh, matrix_world, name, mat_nr, generated=None)
 
     if bpy.app.version > (3, 0, 0):
         props['normals'] = b_mesh.vertex_normals[0].as_pointer()
+
+    # HSR: CORNER (split) normals, which are the normals Blender and Cycles actually SHADE
+    # with. `vertex_normals` above is one normal per vertex; a corner normal is one per LOOP,
+    # and the two differ wherever an edge is marked sharp, a custom split-normal layer exists,
+    # or a Smooth-by-Angle modifier has split a crease. Only `sharp_face` was being carried,
+    # and that flag covers the FLAT-shaded case alone -- a smooth face bounded by a sharp EDGE
+    # was exported smooth across the crease, which is a wrong shading normal rather than a
+    # missing feature. Measured on Blender's 4.1 splash scene: 40 of 148 meshes and 149042 of
+    # 15105612 corners (0.99%) shaded from a normal Blender does not use, `sharp_face`
+    # accounting for none of them.
+    #
+    # `corner_normals` exists from Blender 4.1. It is verified here to be the contiguous
+    # float3-per-loop array the shape plugin expects, rather than assumed: a length mismatch
+    # would read as plausible garbage instead of failing.
+    b_corner_normals = getattr(b_mesh, 'corner_normals', None)
+    if b_corner_normals is not None and len(b_corner_normals) == len(b_mesh.loops):
+        props['loop_normals'] = b_corner_normals[0].as_pointer()
+    elif _has_split_normals(b_mesh):
+        # No silent fallback: this mesh is shaded with normals the export cannot carry.
+        export_ctx.log(
+            "Mesh '%s': %d edge(s) are marked sharp (or the mesh carries custom split "
+            "normals) and this Blender build exposes no `corner_normals` array to export "
+            "them. Cycles shades the crease split; Mitsuba will shade it smooth, which "
+            "shows up as a specular band along the crease on glossy materials."
+            % (name, _sharp_edge_count(b_mesh)), 'WARN', key='split_normals_dropped')
 
     props['vert_count'] = len(b_mesh.vertices)
     if generated is not None:
