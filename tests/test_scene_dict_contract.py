@@ -688,3 +688,55 @@ def test_normal_mode_is_refused_by_name(tmp_path) -> None:
     # identity, which sends the reader to zero a transform that is already zero.
     assert 'normalizes its input' in str(excinfo.value)
     assert 'non-identity transform' not in str(excinfo.value)
+
+def test20_a_spot_with_radius_is_a_sphere_carrying_a_blender_lamp_emitter():
+    """Cycles' spot with `shadow_soft_size > 0` IS a sphere with the cone attenuation
+    applied per sampled point. The export used to spell that as `area` + the
+    `blender_light_attenuation` radiance texture (which needed `si.wi` patched into
+    `area.cpp` at every texture-eval site); the attenuation is now OWNED by the
+    `blender_lamp` emitter, so the dict must carry that emitter -- with the cone
+    parameters spelled exactly as Cycles computes them."""
+    import math as _math
+    _empty_scene()
+    # Soft Falloff (Blender's default) + a radius is Cycles' ad-hoc oriented-disk model,
+    # which the exporter refuses; the sphere model needs it OFF.
+    lamp = _add_lamp('SPOT', shadow_soft_size=0.1, spot_size=_math.radians(60.0),
+                     spot_blend=0.4, use_soft_falloff=False)
+
+    spheres = _plugins(_to_dict(), lambda p: p.get('type') == 'sphere')
+    assert len(spheres) == 1
+    emitter = spheres[0]['emitter']
+    assert emitter['type'] == 'blender_lamp'
+    assert emitter['mode'] == 'SPOT'
+    cos_half = _math.cos(_math.radians(30.0))
+    assert abs(emitter['cos_half_spot_angle'] - cos_half) < 1e-6
+    assert abs(emitter['spot_smooth'] - 1.0 / ((1.0 - cos_half) * 0.4)) < 1e-4
+    assert 'to_object' in emitter
+    # The retired spelling must be GONE, not merely accompanied.
+    assert emitter.get('radiance', {}).get('type') != 'blender_light_attenuation'
+
+
+def test21_an_area_lamp_with_spread_carries_a_blender_lamp_emitter():
+    """A non-default `spread` becomes the `blender_lamp` AREA_SPREAD emitter; the default
+    180-degree spread stays a plain `area` (Cycles' own constants for it are FLT_MAX and
+    1/FLT_MAX, whose product is numerically fragile, so no attenuation is emitted at all).
+    The second half is the negative control: without it, an exporter that wrapped EVERY
+    area lamp would pass the first."""
+    import math as _math
+    _empty_scene()
+    _add_lamp('AREA', shape='SQUARE', size=1.0, spread=_math.radians(45.0))
+    lamps = _plugins(_to_dict(), lambda p: 'emitter' in p and p.get('type') == 'rectangle')
+    assert len(lamps) == 1
+    emitter = lamps[0]['emitter']
+    assert emitter['type'] == 'blender_lamp'
+    assert emitter['mode'] == 'AREA_SPREAD'
+    half = _math.radians(22.5)
+    assert abs(emitter['tan_half_spread'] - _math.tan(half)) < 1e-6
+    assert abs(emitter['normalize_spread'] - 1.0 / (_math.tan(half) - half)) < 1e-4
+
+    _empty_scene()
+    _add_lamp('AREA', shape='SQUARE', size=1.0)      # default spread = 180 degrees
+    lamps = _plugins(_to_dict(), lambda p: 'emitter' in p and p.get('type') == 'rectangle')
+    assert len(lamps) == 1
+    assert lamps[0]['emitter']['type'] == 'area', \
+        "the default spread must stay a plain area emitter, with no attenuation at all"

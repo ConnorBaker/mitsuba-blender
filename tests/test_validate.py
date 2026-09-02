@@ -8,8 +8,9 @@ Three of them are the ones that matter:
 
   * the plain `rgb` radiance, which is how the negative mirrored area lamp appeared
     (`-2.058756`, from `area = size*scale.x * size*scale.y` with `scale.x < 0`);
-  * the `blender_light_attenuation` WRAPPER, which nests the real `radiance` one level down,
-    so a checker that only looks at the immediate value misses every spread-limited lamp;
+  * the `blender_lamp` EMITTER, which spread-limited lamps use and which nests the real
+    `radiance` beside its attenuation parameters, so a checker that special-cased `area`
+    would miss every spread-limited lamp;
   * an image-texture chain carrying a UV mapping of `-1`, which is ORDINARY and must not be
     flagged. An earlier draft of the checker flagged it, which is why there is a test.
 """
@@ -60,15 +61,14 @@ def test01_a_negative_rgb_radiance_is_caught():
 
 
 def test02_a_negative_radiance_inside_a_wrapper_is_caught():
-    """Spread-limited lamps nest the real radiance under `blender_light_attenuation`."""
+    """Spread-limited lamps carry the real radiance inside the `blender_lamp` emitter."""
     scene = {'elm__389': {'type': 'rectangle',
-                          'emitter': {'type': 'area',
-                                      'radiance': {'type': 'blender_light_attenuation',
-                                                   'mode': 'AREA_SPREAD',
-                                                   'tan_half_spread': 22.9037,
-                                                   'normalize_spread': 0.046780,
-                                                   'radiance': {'type': 'rgb',
-                                                                'value': [-1.5, -1.5, -1.5]}}}}}
+                          'emitter': {'type': 'blender_lamp',
+                                      'mode': 'AREA_SPREAD',
+                                      'tan_half_spread': 22.9037,
+                                      'normalize_spread': 0.046780,
+                                      'radiance': {'type': 'rgb',
+                                                   'value': [-1.5, -1.5, -1.5]}}}}
     n, log = _run(scene)
     assert 'negative_radiance' in log.keys(), (
         "a negative radiance one level inside the spread wrapper was missed; every "
@@ -137,13 +137,12 @@ def test07_a_clean_scene_reports_nothing():
                      'emitter': {'type': 'area',
                                  'radiance': {'type': 'rgb', 'value': [119.366] * 3}}},
         'elm__389': {'type': 'rectangle',
-                     'emitter': {'type': 'area',
-                                 'radiance': {'type': 'blender_light_attenuation',
-                                              'mode': 'AREA_SPREAD',
-                                              'tan_half_spread': 22.9037,
-                                              'normalize_spread': 0.046780,
-                                              'radiance': {'type': 'rgb',
-                                                           'value': [2.0587] * 3}}}},
+                     'emitter': {'type': 'blender_lamp',
+                                 'mode': 'AREA_SPREAD',
+                                 'tan_half_spread': 22.9037,
+                                 'normalize_spread': 0.046780,
+                                 'radiance': {'type': 'rgb',
+                                              'value': [2.0587] * 3}}},
         'mat-Glass': {'type': 'dielectric', 'int_ior': 1.45, 'ext_ior': 1.0},
         'mat-Rough': {'type': 'roughconductor', 'alpha': 0.3},
     }

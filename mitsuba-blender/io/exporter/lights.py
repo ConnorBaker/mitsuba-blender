@@ -217,9 +217,12 @@ def convert_area_light(b_light, export_ctx):
 
     # Spread. Blender's default is 180 degrees, which Cycles represents with
     # tan_half_spread = FLT_MAX and normalize_spread = 1/(FLT_MAX - pi/2); their product is
-    # 1 in Cycles' float math but a subnormal times a huge number in ours, so the wrapper is
-    # omitted entirely for the default rather than multiplied in fragilely.
+    # 1 in Cycles' float math but a subnormal times a huge number in ours, so the plain
+    # `area` emitter is used for the default rather than multiplying in a fragile 1.0.
+    # A non-default spread becomes a `blender_lamp` emitter, which OWNS the directional
+    # attenuation (formerly a radiance texture reading `si.wi`).
     spread = float(getattr(d, 'spread', np.pi))
+    emitter = {'type': 'area', 'radiance': radiance}
     if abs(spread - np.pi) > 1e-6:
         half_spread = 0.5 * max(spread, 0.0)
         tan_half_spread = np.tan(half_spread)
@@ -230,29 +233,34 @@ def convert_area_light(b_light, export_ctx):
         else:
             tan_half_spread = 0.0
             normalize_spread = 0.0
-        radiance = {
-            'type': 'blender_light_attenuation',
+        emitter = {
+            'type': 'blender_lamp',
             'mode': 'AREA_SPREAD',
             'radiance': radiance,
             'tan_half_spread': float(tan_half_spread),
             'normalize_spread': float(normalize_spread),
         }
 
-    params['emitter'] = {'type': 'area', 'radiance': radiance}
+    params['emitter'] = emitter
     #adding a null bsdf
     params['bsdf'] = {'type': 'null'}
     return params
 
 
-def _sphere_light(b_light, export_ctx, radius, radiance):
-    """Cycles' `is_sphere` point/spot: a uniformly-emitting sphere of the lamp's radius."""
+def _sphere_light(b_light, export_ctx, radius, radiance=None, emitter=None):
+    """Cycles' `is_sphere` point/spot: a uniformly-emitting sphere of the lamp's radius.
+
+    A plain `radiance` becomes an `area` emitter (point lights); a spot passes its own
+    `emitter` dict (`blender_lamp`, which carries the cone attenuation itself)."""
+    if emitter is None:
+        emitter = {'type': 'area', 'radiance': radiance}
     transform = export_ctx.transform_matrix(b_light.matrix_world)
     return {
         'type': 'sphere',
         'center': list(transform.translation()),
         'radius': float(radius),
         'bsdf': {'type': 'null'},
-        'emitter': {'type': 'area', 'radiance': radiance},
+        'emitter': emitter,
     }
 
 
@@ -334,12 +342,12 @@ def convert_spot_light(b_light, export_ctx):
     if radius > 0.0:
         # Cycles' spot with a radius IS a sphere carrying the cone attenuation per sampled
         # point (`spot_light_sample`, intern/cycles/kernel/light/spot.h), which is `sphere`
-        # + `area` + the attenuation texture. The old exporter dropped the radius with a
-        # WARN, which made every soft-edged spot shadow hard.
+        # + the `blender_lamp` emitter owning that attenuation. The old exporter dropped
+        # the radius with a WARN, which made every soft-edged spot shadow hard.
         cos_half = float(np.cos(half_angle))
         spot_smooth = (1.0 / ((1.0 - cos_half) * blend)) if blend > 0.0 else float('inf')
-        attenuated = {
-            'type': 'blender_light_attenuation',
+        emitter = {
+            'type': 'blender_lamp',
             'mode': 'SPOT',
             'radiance': radiance,
             # World -> lamp frame, with +Z the cone axis (the 180-degree X rotation is what
@@ -349,7 +357,7 @@ def convert_spot_light(b_light, export_ctx):
             'cos_half_spot_angle': cos_half,
             'spot_smooth': spot_smooth,
         }
-        return _sphere_light(b_light, export_ctx, radius, attenuated)
+        return _sphere_light(b_light, export_ctx, radius, emitter=emitter)
 
     return {
         'type': 'spot',
