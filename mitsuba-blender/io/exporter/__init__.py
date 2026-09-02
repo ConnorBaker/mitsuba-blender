@@ -227,11 +227,12 @@ class SceneConverter:
             # `path` now carries Cycles' own two-counter model, so the mapping is direct:
             # `max_depth` is the scattering budget (+1 for Mitsuba counting VERTICES where
             # Cycles counts EVENTS), and `transparent_max_depth` is the null-crossing budget.
-            # And Cycles does not have ONE bounce limit, it has five. Exporting only
-            # `max_bounces` dropped four of them without a word, which at Blender's own
-            # defaults is not a corner case: `max_bounces` is 12 while `diffuse_bounces` and
-            # `glossy_bounces` are 4, so on a typical interior the limit that actually binds
-            # is one of the ones that used to be dropped. `path` now carries all of them.
+            # And Cycles does not have ONE bounce limit, it has five. `path` carries the
+            # transparent one (a null crossing is not a scattering event); the per-lobe
+            # three (diffuse/glossy/transmission) were REMOVED from `path` on 2026-09-02
+            # as nonphysical variance controls and are deliberately NOT exported -- see
+            # the binding-budget warning below, which fires exactly when that matters
+            # (Blender's own defaults bind: `max_bounces` 12, diffuse/glossy 4).
             #
             # `volume_bounces` is the one with no counterpart, and it needs none: `path` has
             # no volumetric scattering, so a volume budget has no event to count. That is not
@@ -241,13 +242,33 @@ class SceneConverter:
             # splash scene, which carries `volume_bounces = 12` and not one volume shader:
             # inert in Cycles, and exactly reproducible here.
             cy = b_scene.cycles
+            # Cycles' per-lobe budgets (diffuse/glossy/transmission_bounces) are NOT
+            # exported: `path` removed them on 2026-09-02 as nonphysical variance
+            # controls (it now REFUSES the keys by name). A scene whose per-lobe budget
+            # binds therefore renders MORE transport here than in Cycles -- and Blender's
+            # factory defaults bind (diffuse/glossy 4 against max_bounces 12), so this is
+            # the common case, not a corner. Say so where the scene author can hear it;
+            # the remedy is to raise the scene's per-lobe bounces to max_bounces.
+            _lobes = {'diffuse_bounces': int(cy.diffuse_bounces),
+                      'glossy_bounces': int(cy.glossy_bounces),
+                      'transmission_bounces': int(cy.transmission_bounces)}
+            _binding = {k: v for k, v in _lobes.items() if v < int(cy.max_bounces)}
+            if _binding:
+                self.export_ctx.log(
+                    'Cycles per-lobe bounce budgets are not replicated in Mitsuba '
+                    '(removed as nonphysical). These settings bind, so Cycles truncates '
+                    'transport that Mitsuba renders in full: %s (max_bounces = %d). '
+                    'For parity, raise them to max_bounces.'
+                    % (_binding, int(cy.max_bounces)), 'WARN', key='per_lobe_bounces')
             integrator = {
                 'type': 'path',
                 # MEASURED, five matched pairs, in a closed grey box with one area lamp --
                 # the whole scene is a cube, a Lambertian and a lamp, so nothing but the
                 # bounce budget can differ. Cycles at max_bounces = B equals Mitsuba at
-                # max_depth = B + 2 (NOT B + 1) with every per-lobe budget at its Cycles
-                # value + 1:
+                # max_depth = B + 2 (NOT B + 1). (Measured while the per-lobe budgets
+                # still existed, at Cycles value + 1 -- in an all-diffuse box the diffuse
+                # budget and `max_depth` truncate the same walk at the same vertex, so
+                # B + 2 stands on its own now that the per-lobe budgets are gone.):
                 #
                 #   cy B=0 -> 0.081123   mi max_depth=2 -> 0.081112   (0.9999)
                 #   cy B=1 -> 0.121094   mi max_depth=3 -> 0.121070   (0.9998)
@@ -259,12 +280,12 @@ class SceneConverter:
                 # FIRST SCATTERING EVENT AND MITSUBA'S INCLUDE IT. Cycles' `max_bounces = B`
                 # permits the first hit with its direct lighting plus B further scatters,
                 # i.e. B+1 events; Mitsuba's `max_depth = D` permits D-1. Setting
-                # D - 1 = B + 1 gives D = B + 2, and each per-lobe budget needs the same one
-                # extra event, hence +1.
+                # D - 1 = B + 1 gives D = B + 2. (The since-removed per-lobe budgets
+                # needed the same one extra event, hence the +1 they carried.)
                 #
-                # That +1 is safe at the bottom of the range because `path.cpp` documents the
-                # per-lobe counters as compared AFTER incrementing, "so a budget of 0 and a
-                # budget of 1 both permit exactly one bounce of that kind" -- so at Cycles
+                # That +1 was safe at the bottom of the range because `path.cpp` documented
+                # the per-lobe counters as compared AFTER incrementing, "so a budget of 0 and
+                # a budget of 1 both permit exactly one bounce of that kind" -- so at Cycles
                 # `bounces = 0` the old 1:1 mapping and this one agree, which is why the
                 # error only shows up once a scene needs indirect light.
                 #
@@ -338,17 +359,14 @@ class SceneConverter:
                 # what `path.cpp`'s doc comment used to do.)
                 #
                 # This does NOT clear the B=1 over-brightness noted above; it removes the
-                # mapping as its explanation. What remains is a POST-EXHAUSTION divergence
-                # that `path.cpp` already states: Cycles separates
-                # `TERMINATE_ON_NEXT_SURFACE` (transparent budget) from
-                # `TERMINATE_AFTER_TRANSPARENT` (lobe budgets, which keep crossing null
-                # surfaces until an opaque one), while `path.cpp` stops at the first surface
-                # of either kind. A furnace case with a Transparent BSDF between lamp and
-                # wall is still what settles THAT.
+                # mapping as its explanation. (A post-exhaustion divergence used to live
+                # here too: `path.cpp`'s since-removed lobe budgets stopped at the first
+                # surface of either kind where Cycles' `TERMINATE_AFTER_TRANSPARENT` keeps
+                # crossing null surfaces until an opaque one. With the lobe budgets gone,
+                # the surviving transparent budget's `TERMINATE_ON_NEXT_SURFACE` semantics
+                # match Cycles'. A furnace case with a Transparent BSDF between lamp and
+                # wall is still what settles the B=1 question.)
                 'transparent_max_depth': int(getattr(cy, 'transparent_max_bounces', 0)),
-                'diffuse_max_depth': int(cy.diffuse_bounces) + 1,
-                'glossy_max_depth': int(cy.glossy_bounces) + 1,
-                'transmission_max_depth': int(cy.transmission_bounces) + 1,
                 # Cycles' per-sample radiance clamp, which Blender ships ON:
                 # `sample_clamp_indirect` is 10.0 in a factory-default scene. It is a
                 # deliberately BIASED firefly filter, so ignoring it does not compare

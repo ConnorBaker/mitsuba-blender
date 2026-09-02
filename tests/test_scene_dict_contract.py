@@ -8,11 +8,13 @@ of exactly that shape: correct-looking output, wrong scene.
 Everything below would have caught a real bug at essentially zero cost:
 
   * the integrator's depth mapping. Cycles' counters EXCLUDE the first scattering event and
-    Mitsuba's INCLUDE it, so `max_depth = max_bounces + 2` and each per-lobe budget is its
-    Cycles value + 1. Exporting them 1:1 rendered every scene one bounce short -- invisible
-    in a converged scene, 33% low at `max_bounces = 1` in a closed box. A previous pass fixed
-    HALF of it (`max_depth` only), which measures identically to no fix at all, because
-    whichever counter is left short becomes the binding one.
+    Mitsuba's INCLUDE it, so `max_depth = max_bounces + 2`. Exporting it 1:1 rendered every
+    scene one bounce short -- invisible in a converged scene, 33% low at `max_bounces = 1`
+    in a closed box. (The per-lobe budgets this bullet used to cover were REMOVED from
+    `path` on 2026-09-02 as nonphysical variance controls; the exporter now emits NONE of
+    them and warns when a scene's per-lobe setting binds. The dict must stay clean of the
+    removed keys, because `path` refuses them by name and an exported scene would fail to
+    load.)
 
   * a lamp's ray visibility. A Blender AREA light carries `visible_camera = False` out of the
     box, so Cycles does not draw lamps to the camera; the exporter dropped the switch and
@@ -140,20 +142,22 @@ def _add_lamp(kind, **data_attrs):
 
 
 def test01_integrator_depths_follow_cycles_bounce_semantics():
-    """`max_depth` is `max_bounces + 2`; every per-lobe budget is its Cycles value + 1.
+    """`max_depth` is `max_bounces + 2`; the per-lobe budgets are NOT exported at all.
 
-    The two halves are asserted together on purpose. They are independently load-bearing --
-    patching either one alone leaves the other binding and measures as no change -- so a test
-    that checked only `max_depth` would have passed against the half-fix that shipped.
+    The absence half has teeth: `path` REFUSES `diffuse_max_depth` / `glossy_max_depth` /
+    `transmission_max_depth` by name (removed 2026-09-02 as nonphysical variance controls),
+    so a dict that still carried one would fail to load. The scene below sets BINDING
+    per-lobe bounces on the Cycles side precisely so that a regression which reintroduces
+    the mapping cannot hide behind values that happen to be inert.
     """
     _empty_scene(max_bounces=3, diffuse_bounces=2, glossy_bounces=1,
                  transmission_bounces=0, transparent_max_bounces=5)
     integrator = _the_integrator(_to_dict())
 
     assert integrator['max_depth'] == 5, "max_depth must be max_bounces + 2"
-    assert integrator['diffuse_max_depth'] == 3
-    assert integrator['glossy_max_depth'] == 2
-    assert integrator['transmission_max_depth'] == 1
+    for removed in ('diffuse_max_depth', 'glossy_max_depth', 'transmission_max_depth'):
+        assert removed not in integrator, \
+            f"{removed} must not be exported: path refuses it and the scene would not load"
     # Deliberately 1:1 -- Cycles budgets null crossings on their own counter and Mitsuba's
     # `transparent_max_depth` counts the same events.
     assert integrator['transparent_max_depth'] == 5
@@ -169,9 +173,7 @@ def test02_max_bounces_zero_still_renders_direct_lighting():
                  transmission_bounces=0, transparent_max_bounces=0)
     integrator = _the_integrator(_to_dict())
     assert integrator['max_depth'] == 2
-    # `path.cpp` compares the per-lobe counters AFTER incrementing, so 0 and 1 both permit
-    # exactly one bounce -- which is what makes the +1 safe at the bottom of the range.
-    assert integrator['diffuse_max_depth'] == 1
+    assert 'diffuse_max_depth' not in integrator
 
 
 def test03_an_area_lamp_is_not_drawn_to_the_camera():
