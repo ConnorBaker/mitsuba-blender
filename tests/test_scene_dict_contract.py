@@ -54,13 +54,23 @@ def _module(name):
 
 
 def _empty_scene(**cycles):
-    """A scene with nothing in it, Cycles selected, and the given bounce settings applied."""
+    """A scene with nothing in it, Cycles selected, and the given bounce settings applied.
+
+    Any per-lobe bounce NOT set explicitly is raised to `max_bounces`: Blender's factory
+    defaults bind (diffuse/glossy 4 against max_bounces 12), and a binding budget is an
+    `ExportLoss` (key `per_lobe_bounces`) since the per-lobe replication was removed --
+    the exporter refuses to silently render transport Cycles would truncate. Tests about
+    anything else use the documented remedy; `test01` binds them ON PURPOSE and covers
+    both the refusal and the accepted-loss dict."""
     bpy.ops.wm.read_homefile(use_empty=True)
     scene = bpy.context.scene
     scene.render.engine = 'CYCLES'
     for key, value in cycles.items():
         assert hasattr(scene.cycles, key), f"Blender {bpy.app.version_string} has no cycles.{key}"
         setattr(scene.cycles, key, value)
+    for lobe in ('diffuse_bounces', 'glossy_bounces', 'transmission_bounces'):
+        if lobe not in cycles:
+            setattr(scene.cycles, lobe, int(scene.cycles.max_bounces))
     return scene
 
 
@@ -141,17 +151,28 @@ def _add_lamp(kind, **data_attrs):
     return obj
 
 
-def test01_integrator_depths_follow_cycles_bounce_semantics():
+def test01_integrator_depths_follow_cycles_bounce_semantics(monkeypatch):
     """`max_depth` is `max_bounces + 2`; the per-lobe budgets are NOT exported at all.
 
-    The absence half has teeth: `path` REFUSES `diffuse_max_depth` / `glossy_max_depth` /
-    `transmission_max_depth` by name (removed 2026-09-02 as nonphysical variance controls),
-    so a dict that still carried one would fail to load. The scene below sets BINDING
-    per-lobe bounces on the Cycles side precisely so that a regression which reintroduces
-    the mapping cannot hide behind values that happen to be inert.
+    The scene sets BINDING per-lobe bounces on purpose, which exercises both halves of the
+    removal: (a) without an accepted loss the export REFUSES -- Cycles would truncate
+    transport Mitsuba renders in full, and rendering a different scene silently is the
+    exporter's named failure mode; (b) with the loss accepted, the dict carries the depth
+    mapping and NONE of the removed keys. The absence half has teeth: `path` refuses
+    `diffuse_max_depth` / `glossy_max_depth` / `transmission_max_depth` by name (removed
+    2026-09-02 as nonphysical variance controls), so a dict that still carried one would
+    fail to load, and binding values mean a reintroduced mapping cannot hide behind
+    values that happen to be inert.
     """
     _empty_scene(max_bounces=3, diffuse_bounces=2, glossy_bounces=1,
                  transmission_bounces=0, transparent_max_bounces=5)
+
+    export_context = _module("mitsuba-blender.io.exporter.export_context")
+    monkeypatch.delenv('MITSUBA_BLENDER_ALLOW_LOSS', raising=False)
+    with pytest.raises(export_context.ExportLoss, match='per_lobe_bounces'):
+        _to_dict()
+
+    monkeypatch.setenv('MITSUBA_BLENDER_ALLOW_LOSS', 'per_lobe_bounces')
     integrator = _the_integrator(_to_dict())
 
     assert integrator['max_depth'] == 5, "max_depth must be max_bounces + 2"
