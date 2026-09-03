@@ -104,6 +104,67 @@ def light_emission(export_ctx, b_light_data, fac):
     return scale_texture(export_ctx, node, export_ctx.spectrum(list(base)))
 
 
+
+# Node types whose output is UNIFORM whenever every input below them is uniform: pure
+# value transforms of their inputs, plus the constant leaves. Anything else -- an image,
+# a noise, a coordinate read, or a type this list has never heard of -- is treated as
+# spatially varying. The list is deliberately closed: an unknown type must REFUSE, not
+# guess, because collapsing a varying texture at one sample point silently freezes a
+# pattern into a flat colour.
+_UNIFORM_NODE_TYPES = {
+    'blender_math', 'blender_blackbody', 'mix_color', 'clamp', 'map_range',
+    'rgb_to_bw', 'invert_color', 'combine_color', 'separate_rgb',
+    'brightness_contrast', 'hue_saturation_value', 'color_ramp',
+    'float_curve', 'rgb_curve',
+    'rgb', 'spectrum',
+}
+
+
+def _collapse_uniform_texture(radiance, b_light):
+    """A spatially UNIFORM texture dict folded to the flat `rgb` it evaluates to.
+
+    Mitsuba's delta emitters (`point`, `spot`, `directional`) accept only a uniform
+    intensity/irradiance -- the master port's SpotLight refuses outright with "The
+    parameter 'intensity' cannot be spatially varying (e.g. bitmap type)!". But a lamp
+    whose graph is Emission(Color=Blackbody(T), Strength=k) -- five of the spots in
+    Blender's own 4.1 splash -- produces exactly such a dict from `light_emission`,
+    even though its VALUE is one flat colour. So: verify the graph is uniform by
+    construction (every node a pointwise transform, every leaf a constant), then load
+    it as a Mitsuba field and evaluate it once. The plugins register on JIT variants
+    only, so on a scalar variant the load refuses loudly rather than exporting a lamp
+    the render will then reject anyway.
+    """
+    if not isinstance(radiance, dict) or radiance.get('type') in ('rgb', 'spectrum'):
+        return radiance
+
+    def _walk(node):
+        t = node.get('type')
+        if t not in _UNIFORM_NODE_TYPES:
+            raise NotImplementedError(
+                "Light '%s' drives a delta emitter (point/spot/sun) with a spatially "
+                "varying or unsupported texture node %r. Mitsuba's delta emitters take "
+                "a single flat value; a varying graph cannot be represented, and "
+                "collapsing it at one point would silently flatten the pattern."
+                % (b_light.name_full, t))
+        for v in node.values():
+            if isinstance(v, dict):
+                _walk(v)
+    _walk(radiance)
+
+    import mitsuba as mi
+    try:
+        field = mi.load_dict(radiance)
+    except Exception as e:
+        raise NotImplementedError(
+            "Light '%s': its uniform emission graph could not be evaluated for "
+            "collapsing (variant %r; the Blender-node plugins register on JIT variants "
+            "only): %s" % (b_light.name_full, mi.variant(), e))
+    val = field.eval(mi.SurfaceInteraction3f(), True)
+    rgb = [val[i] for i in range(3)]
+    return {'type': 'rgb',
+            'value': [float(c[0] if hasattr(c, '__len__') else c) for c in rgb]}
+
+
 def _normalize(b_light_data):
     """`light->set_normalize(!(b_light.mode & LA_UNNORMALIZED))`."""
     return bool(getattr(b_light_data, 'normalize', True))
@@ -306,7 +367,7 @@ def convert_point_light(b_light, export_ctx):
     return {
         'type'      : 'point',
         'position'  : list(transform.translation()),
-        'intensity' : radiance,
+        'intensity' : _collapse_uniform_texture(radiance, b_light),
     }
 
 
@@ -325,7 +386,8 @@ def convert_sun_light(b_light, export_ctx):
     params = {'type': 'directional'}
     # `sun.eval_fac = normalize ? 1/area : 1`, and `SunLight::area` returns 1 when angle is
     # zero -- so at zero angle the irradiance is the strength either way.
-    params['irradiance'] = light_emission(export_ctx, d, 1.0)
+    params['irradiance'] = _collapse_uniform_texture(
+        light_emission(export_ctx, d, 1.0), b_light)
     params['to_world'] = _lamp_to_world(b_light, export_ctx)
     return params
 
@@ -361,7 +423,7 @@ def convert_spot_light(b_light, export_ctx):
 
     return {
         'type': 'spot',
-        'intensity': radiance,
+        'intensity': _collapse_uniform_texture(radiance, b_light),
         # Both curves reach zero at spot_size/2; `blender_blend` then selects Cycles'
         # smoothstep-in-cosine profile instead of Mitsuba's linear-in-angle ramp, so the
         # invented `beam_width` this used to compute is gone.
