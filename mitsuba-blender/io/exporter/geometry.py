@@ -121,12 +121,40 @@ def generated_attribute(b_mesh):
     return np.ascontiguousarray(co.reshape(n, 3) * scale - offset, dtype=np.float32)
 
 
+def _srgb_to_linear(c):
+    """dr::srgb_to_linear, vectorized over a numpy array: what the retired `blender`
+    shape plugin applied to byte-backed corner colors, which are sRGB-encoded."""
+    import numpy as np
+    c = np.asarray(c, dtype=np.float32)
+    return np.where(c <= 0.04045, c / 12.92,
+                    ((c + 0.055) / 1.055) ** 2.4).astype(np.float32)
+
+
 def convert_mesh(export_ctx, b_mesh, matrix_world, name, mat_nr, generated=None):
     '''
-    This method creates a mitsuba mesh from a blender mesh and returns it.
-    It constructs a dictionary containing the necessary info such as
-    pointers to blender's data strucures and then loads the BlenderMesh
-    plugin via load_dict.
+    Build a mitsuba Mesh from (the part of) a blender mesh (assigned to material
+    slot `mat_nr`) and return it.
+
+    This used to hand raw Blender pointers to the fork's `blender` shape plugin via
+    `load_dict`. That plugin does not exist on the master-port mitsuba: upstream
+    superseded it with `Mesh.from_corners`, which takes the same corner-indexed
+    layout Blender natively has -- positions per vertex, normals/UVs/colors per
+    face corner -- and welds/splits vertices itself. So the arrays are extracted
+    here with `foreach_get` and fed to `from_corners` directly:
+
+      * records are Blender's LOOPS (one entry per corner of every polygon), and
+        `corner_index` is the loop-triangle table, so the per-loop pools are
+        passed without a per-triangle gather;
+      * the transform rides in as the mesh's `to_world` (a `Properties` entry),
+        which `from_corners` bakes into positions and normals -- including the
+        winding reversal under a negative determinant, which the old plugin
+        never did;
+      * a globally flat-shaded mesh becomes `face_normals=True` with no normal
+        array at all, exactly as before;
+      * exactly-zero corner normals (degenerate source geometry) are passed
+        through: upstream's mesh reverts them to the geometric normal at
+        shading time, which is what the old plugin's load-time fallback
+        approximated.
 
     Params
     ------
@@ -136,24 +164,20 @@ def convert_mesh(export_ctx, b_mesh, matrix_world, name, mat_nr, generated=None)
     name:         The name to give to the mesh. It will not be saved, so this is mostly
                   for logging/debug purposes.
     mat_nr:       The material ID to export.
+    generated:    Optional per-vertex float3 array carrying Blender's Generated
+                  texture coordinate, exported as the `vertex_generated` mesh
+                  attribute.
     '''
-    from mitsuba import load_dict, Point3i
-    props = {
-        'type': 'blender',
-        'version': ".".join(map(str,bpy.app.version))
-    }
+    import numpy as np
+    from mitsuba import Mesh, Properties
 
-    if bpy.app.version < (4, 0, 0):
-        b_mesh.calc_normals()
     # Compute the triangle tesselation
     b_mesh.calc_loop_triangles()
 
-    props['name'] = name
-    loop_tri_count = len(b_mesh.loop_triangles)
-    if loop_tri_count == 0:
+    tri_count = len(b_mesh.loop_triangles)
+    if tri_count == 0:
         export_ctx.log(f"Mesh: {name} has no faces. Skipping.", 'WARN', key='faceless_mesh')
         return
-    props['loop_tri_count'] = loop_tri_count
 
     # HSR: this used to fire on the COUNT of UV layers, which reports a loss for a layer
     # nothing reads. Blender's own 4.1 splash scene has seven such meshes -- a second layer
@@ -167,90 +191,143 @@ def convert_mesh(export_ctx, b_mesh, matrix_world, name, mat_nr, generated=None)
             f"Mesh: '{name}' has material(s) reading UV layer(s) {sorted(extra)}, which are "
             f"not the one set active for render. Mitsuba carries a single UV set, so those "
             f"lookups would use the wrong coordinates.", 'WARN', key='extra_uv_layers')
+
+    vert_count = len(b_mesh.vertices)
+    loop_count = len(b_mesh.loops)
+
+    # The triangle tesselation: 3 loop (corner) indices per triangle, and the
+    # polygon each triangle came from (for the per-face material and smooth flags).
+    tri_loops = np.empty(tri_count * 3, dtype=np.int32)
+    b_mesh.loop_triangles.foreach_get('loops', tri_loops)
+    tri_polys = np.empty(tri_count, dtype=np.int32)
+    b_mesh.loop_triangles.foreach_get('polygon_index', tri_polys)
+
+    # Only the faces of material slot `mat_nr` are exported -- mitsuba supports a
+    # single BSDF per shape, so the mesh is split into one part per slot.
+    poly_count = len(b_mesh.polygons)
+    if len(b_mesh.materials) > 0 and poly_count > 0:
+        mat_indices = np.empty(poly_count, dtype=np.int32)
+        b_mesh.polygons.foreach_get('material_index', mat_indices)
+        keep = mat_indices[tri_polys] == mat_nr
+        if not keep.all():
+            tri_loops = np.ascontiguousarray(
+                tri_loops.reshape(-1, 3)[keep].reshape(-1))
+            tri_polys = tri_polys[keep]
+    if tri_loops.size == 0:
+        # No face carries this material: nothing to export for this part.
+        return None
+
+    positions = np.empty(vert_count * 3, dtype=np.float32)
+    b_mesh.vertices.foreach_get('co', positions)
+    positions = positions.reshape(vert_count, 3)
+
+    corner_vertex = np.empty(loop_count, dtype=np.int32)
+    b_mesh.loops.foreach_get('vertex_index', corner_vertex)
+
+    # Determine whether the mesh is globally flat shaded. Like the retired plugin,
+    # this is decided over the WHOLE mesh, not the material subset: a globally flat
+    # mesh carries no normals at all (`face_normals=True`), a mixed one carries
+    # corner normals, which equal the face normal on its flat faces.
+    smooth = np.zeros(poly_count, dtype=bool)
+    if poly_count > 0:
+        b_mesh.polygons.foreach_get('use_smooth', smooth)
+    mesh_flat = not bool(smooth.any())
+
+    corner_normals = None
+    if not mesh_flat:
+        # CORNER (split) normals -- the normals Blender and Cycles actually SHADE with.
+        # One per LOOP; they differ from the per-vertex average wherever an edge is
+        # marked sharp, a custom split-normal layer exists, or a Smooth-by-Angle
+        # modifier has split a crease -- and they equal the face normal on flat faces,
+        # so one array carries the mixed flat/smooth case too. `corner_normals` exists
+        # from Blender 4.1; it is verified to have per-loop length rather than assumed.
+        b_corner_normals = getattr(b_mesh, 'corner_normals', None)
+        if b_corner_normals is not None and len(b_corner_normals) == loop_count:
+            corner_normals = np.empty(loop_count * 3, dtype=np.float32)
+            b_corner_normals.foreach_get('vector', corner_normals)
+            corner_normals = corner_normals.reshape(loop_count, 3)
+        else:
+            # Pre-4.1 fallback: expand the per-vertex normals per loop, and give the
+            # loops of flat-shaded faces their polygon's normal (what the retired
+            # plugin's flat branch stored). Custom split normals cannot be carried
+            # this way, so that loss is reported rather than silent.
+            if _has_split_normals(b_mesh):
+                export_ctx.log(
+                    "Mesh '%s': %d edge(s) are marked sharp (or the mesh carries custom "
+                    "split normals) and this Blender build exposes no `corner_normals` "
+                    "array to export them. Cycles shades the crease split; Mitsuba will "
+                    "shade it smooth, which shows up as a specular band along the crease "
+                    "on glossy materials."
+                    % (name, _sharp_edge_count(b_mesh)), 'WARN',
+                    key='split_normals_dropped')
+            vertex_normals = np.empty(vert_count * 3, dtype=np.float32)
+            b_mesh.vertex_normals.foreach_get('vector', vertex_normals)
+            corner_normals = np.ascontiguousarray(
+                vertex_normals.reshape(vert_count, 3)[corner_vertex])
+            if not smooth.all():
+                poly_normals = np.empty(poly_count * 3, dtype=np.float32)
+                b_mesh.polygons.foreach_get('normal', poly_normals)
+                loop_totals = np.empty(poly_count, dtype=np.int32)
+                b_mesh.polygons.foreach_get('loop_total', loop_totals)
+                loop_poly = np.repeat(np.arange(poly_count), loop_totals)
+                flat_loops = ~smooth[loop_poly]
+                corner_normals[flat_loops] = \
+                    poly_normals.reshape(poly_count, 3)[loop_poly[flat_loops]]
+
+    # The UV layer that gets exported: the one active for render. Blender's V axis
+    # points up, mitsuba's texture space starts at the top, hence the flip.
+    uvs = None
     for uv_layer in b_mesh.uv_layers:
         if uv_layer.active_render: # If there is only 1 UV layer, it is always active
+            uvs = np.empty(loop_count * 2, dtype=np.float32)
             if uv_layer.name in b_mesh.attributes:
-                props['uvs'] = b_mesh.attributes[uv_layer.name].data[0].as_pointer()
+                b_mesh.attributes[uv_layer.name].data.foreach_get('vector', uvs)
             else:
-                props['uvs'] = uv_layer.data[0].as_pointer()
+                uv_layer.data.foreach_get('uv', uvs)
+            uvs = uvs.reshape(loop_count, 2)
+            uvs[:, 1] = 1.0 - uvs[:, 1]
             break
 
-    for color_layer in b_mesh.vertex_colors:
+    attrs = {}
+    for color_layer in getattr(b_mesh, 'vertex_colors', []):
+        col = np.empty(loop_count * 4, dtype=np.float32)
         if color_layer.name in b_mesh.attributes:
-            props[f'vertex_{color_layer.name}'] = b_mesh.attributes[color_layer.name].data[0].as_pointer()
+            # Attribute route: `color` is scene-linear by contract, so it is what
+            # the mesh stores (the retired plugin linearized the raw sRGB bytes to
+            # the same end).
+            b_mesh.attributes[color_layer.name].data.foreach_get('color', col)
+            col = col.reshape(loop_count, 4)[:, :3]
         else:
-            props[f'vertex_{color_layer.name}'] = color_layer.data[0].as_pointer()
+            # Legacy MeshLoopColor route: raw sRGB-encoded values.
+            color_layer.data.foreach_get('color', col)
+            col = _srgb_to_linear(col.reshape(loop_count, 4)[:, :3])
+        attrs[f'vertex_{color_layer.name}'] = np.ascontiguousarray(col)
 
-    props['loop_tris'] = b_mesh.loop_triangles[0].as_pointer()
-
-    if '.corner_vert' in b_mesh.attributes:
-        # Blender 3.6+ layout
-        props['loops'] = b_mesh.attributes['.corner_vert'].data[0].as_pointer()
-    else:
-        props['loops'] = b_mesh.loops[0].as_pointer()
-
-    if 'sharp_face' in b_mesh.attributes:
-        props['sharp_face'] = b_mesh.attributes['sharp_face'].data[0].as_pointer()
-
-    if bpy.app.version >= (3, 6, 0):
-        props['polys'] = b_mesh.loop_triangle_polygons[0].as_pointer()
-    else:
-        props['polys'] = b_mesh.polygons[0].as_pointer()
-
-    if 'position' in b_mesh.attributes:
-        # Blender 3.5+ layout
-        props['verts'] = b_mesh.attributes['position'].data[0].as_pointer()
-    else:
-        props['verts'] = b_mesh.vertices[0].as_pointer()
-
-    if bpy.app.version > (3, 0, 0):
-        props['normals'] = b_mesh.vertex_normals[0].as_pointer()
-
-    # HSR: CORNER (split) normals, which are the normals Blender and Cycles actually SHADE
-    # with. `vertex_normals` above is one normal per vertex; a corner normal is one per LOOP,
-    # and the two differ wherever an edge is marked sharp, a custom split-normal layer exists,
-    # or a Smooth-by-Angle modifier has split a crease. Only `sharp_face` was being carried,
-    # and that flag covers the FLAT-shaded case alone -- a smooth face bounded by a sharp EDGE
-    # was exported smooth across the crease, which is a wrong shading normal rather than a
-    # missing feature. Measured on Blender's 4.1 splash scene: 40 of 148 meshes and 149042 of
-    # 15105612 corners (0.99%) shaded from a normal Blender does not use, `sharp_face`
-    # accounting for none of them.
-    #
-    # `corner_normals` exists from Blender 4.1. It is verified here to be the contiguous
-    # float3-per-loop array the shape plugin expects, rather than assumed: a length mismatch
-    # would read as plausible garbage instead of failing.
-    b_corner_normals = getattr(b_mesh, 'corner_normals', None)
-    if b_corner_normals is not None and len(b_corner_normals) == len(b_mesh.loops):
-        props['loop_normals'] = b_corner_normals[0].as_pointer()
-    elif _has_split_normals(b_mesh):
-        # No silent fallback: this mesh is shaded with normals the export cannot carry.
-        export_ctx.log(
-            "Mesh '%s': %d edge(s) are marked sharp (or the mesh carries custom split "
-            "normals) and this Blender build exposes no `corner_normals` array to export "
-            "them. Cycles shades the crease split; Mitsuba will shade it smooth, which "
-            "shows up as a specular band along the crease on glossy materials."
-            % (name, _sharp_edge_count(b_mesh)), 'WARN', key='split_normals_dropped')
-
-    props['vert_count'] = len(b_mesh.vertices)
     if generated is not None:
-        # A per-VERTEX float3 attribute, registered by the `blender` shape plugin as the
-        # mesh attribute `vertex_generated`. `generated` is kept alive by the caller's
-        # reference for as long as `load_dict` needs the pointer.
-        props['vert_attr3_generated'] = generated.ctypes.data
-    # Apply coordinate change
+        # Blender's Generated texture coordinate: a per-VERTEX float3, expanded to
+        # the per-loop record layout `from_corners` takes. All corners of a vertex
+        # agree on it, so the weld fuses them back and the mesh stores one value
+        # per vertex, as the `vertex_generated` attribute. Deliberately NOT
+        # transformed by `to_world`: it is an object-space quantity by construction.
+        attrs['vertex_generated'] = np.ascontiguousarray(
+            np.asarray(generated, dtype=np.float32)[corner_vertex])
+
+    props = Properties()
+    props.set_id(name)
+    props['face_normals'] = mesh_flat
+    # Apply coordinate change. `from_corners` bakes it into positions and normals,
+    # reversing the triangle winding when the determinant is negative.
     if matrix_world:
         props['to_world'] = export_ctx.transform_matrix(matrix_world)
 
-    # material index to export, as only a single material per mesh is suported in mitsuba
-    props['mat_nr'] = mat_nr
-    if 'material_index' in b_mesh.attributes:
-        # Blender 3.4+ layout
-        props['mat_indices'] = b_mesh.attributes['material_index'].data[0].as_pointer()
-    else:
-        props['mat_indices'] = 0
-
-    # Return the mitsuba mesh
-    return load_dict(props)
+    mts_mesh = Mesh(props)
+    mts_mesh.from_corners(positions=positions,
+                          corner_vertex=corner_vertex,
+                          corner_index=tri_loops,
+                          normals=corner_normals,
+                          texcoords=uvs,
+                          attrs=attrs)
+    return mts_mesh
 
 
 # HSR: Blender's per-object RAY VISIBILITY (Object > Visibility > Ray Visibility). Cycles
@@ -489,7 +566,7 @@ def export_object(deg_instance, export_ctx, is_particle):
             }
 
             # Add flat shading flag if needed
-            if not mts_mesh.has_vertex_normals():
+            if not mts_mesh.has_normals():
                 params["face_normals"] = True
 
             # Add material info
