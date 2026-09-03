@@ -22,6 +22,27 @@ import subprocess
 
 from . import io, engine
 
+
+def _apply_mitsuba_compat(mitsuba):
+    # COMPAT SHIM, and it papers over a mitsuba3 bug rather than an exporter one: the
+    # master port's own textures/noise_texture.py and textures/white_noise.py still call
+    # `props.property_names()`, an API that port removed in favour of `props.keys()`
+    # (every other plugin already uses `keys()`). The call is unconditional, so ANY
+    # scene using those plugins dies in `load_dict` no matter what the exporter emits.
+    # This checkout is the only writable layer in the render stack (the devshell's
+    # mitsuba is a read-only Nix store build), so the alias lives here until mitsuba3
+    # itself is fixed and rebuilt. It is applied from TWO sites because there are two
+    # ways this package gets a live mitsuba: `init_mitsuba()` (the real addon flow), and
+    # this module's import when mitsuba is ALREADY in `sys.modules` -- the shape of the
+    # HSR e2e harness, which imports `mitsuba_blender.io.exporter` directly, never
+    # enables the addon, and then load_dicts the exported scene in the same process.
+    if not hasattr(mitsuba.Properties, 'property_names'):
+        mitsuba.Properties.property_names = mitsuba.Properties.keys
+
+
+if 'mitsuba' in sys.modules:
+    _apply_mitsuba_compat(sys.modules['mitsuba'])
+
 # This add-on now REQUIRES a Mitsuba carrying mitsuba3#1732 + #1822 + the four extra
 # Blender shader-node plugins (see the HSR mitsuba3 `hsr/blender-parity` branch): the
 # exporter emits `blender_principled`, `color_ramp`, `mix_color`, `math`, `refraction`
@@ -44,6 +65,7 @@ def init_mitsuba(context):
             import importlib
             importlib.reload(mitsuba)
         mitsuba.set_variant('scalar_rgb')
+        _apply_mitsuba_compat(mitsuba)
         # mitsuba-blender#153 imported a VENDORED `.plugins` package here. Dropped: the
         # plugins live in Mitsuba itself on this branch, and Mitsuba's `alias.cpp`
         # re-imports and re-registers them on every `set_variant` -- whereas the vendored
