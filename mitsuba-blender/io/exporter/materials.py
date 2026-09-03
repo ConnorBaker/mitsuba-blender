@@ -428,7 +428,7 @@ def convert_shader_node(export_ctx, node, from_socket=None):
         return convert_mix_texture_node(export_ctx, node)
 
     if node_type == 'MATH':
-        params = {'type': 'math', 'mode': node.operation, 'clamp': bool(node.use_clamp)}
+        params = {'type': 'blender_math', 'mode': node.operation, 'clamp': bool(node.use_clamp)}
         for i in range(min(3, len(node.inputs))):
             params['input_%d' % i] = convert_socket(export_ctx, node.inputs[i])
         return params
@@ -757,7 +757,7 @@ def square_roughness(export_ctx, roughness):
     '''
     if isinstance(roughness, dict):
         return {
-            'type': 'math',
+            'type': 'blender_math',
             'mode': 'POWER',
             'input_0': roughness,
             'input_1': 2.0,
@@ -792,7 +792,7 @@ def scale_texture(export_ctx, texture, scale):
             return [c * scale for c in texture]
         except TypeError:
             return texture * scale
-    return {'type': 'math', 'mode': 'MULTIPLY', 'input_0': texture, 'input_1': scale}
+    return {'type': 'blender_math', 'mode': 'MULTIPLY', 'input_0': texture, 'input_1': scale}
 
 
 def convert_mix_texture_node(export_ctx, current_node):
@@ -1129,7 +1129,7 @@ def _one_minus(export_ctx, weight):
     """`1 - weight`, constant-folded when the weight is one."""
     if not isinstance(weight, dict):
         return 1.0 - float(weight)
-    return {'type': 'math', 'mode': 'SUBTRACT', 'input_0': 1.0, 'input_1': weight}
+    return {'type': 'blender_math', 'mode': 'SUBTRACT', 'input_0': 1.0, 'input_1': weight}
 
 
 # HSR: the "X for these ray types, ABSENT for the rest" idiom, as per-shape ray visibility.
