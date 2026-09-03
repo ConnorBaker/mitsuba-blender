@@ -1050,7 +1050,8 @@ def convert_emitter_materials_cycles(export_ctx, current_node):
         if np.sum(radiance) == 0:
             export_ctx.log("Emitter has zero emission, this will case mitsuba to fail! Ignoring it.", 'WARN', key='zero_emission')
             return {'type':'diffuse', 'reflectance': export_ctx.spectrum(0)}
-        # HSR: `two_sided` because Cycles' emission IS two-sided --
+        # HSR: `twosided` (the `area` plugin's spelling; the underscored
+        # `two_sided` belongs to `blender_principled`) because Cycles' emission IS two-sided --
         # `intern/cycles/kernel/closure/emissive.h` evaluates
         # `cosNI = fabsf(dot(Ng, wi))` and emits wherever `cosNI > 0`, so a face emits on
         # whichever side a ray arrives on. Mitsuba's `area` light masks on
@@ -1058,13 +1059,13 @@ def convert_emitter_materials_cycles(export_ctx, current_node):
         # is a light there and an unlit surface here. Nothing in Blender's UI asks an
         # author to check their normals before using a mesh as a lamp, and its own 4.1
         # splash scene ships one that fails: `LED strip`, 100% back-facing to the camera.
-        return {'type': 'area', 'two_sided': True,
+        return {'type': 'area', 'twosided': True,
                 'radiance': export_ctx.spectrum(radiance)}
 
     color = convert_color_texture_node(export_ctx, color_socket)
     strength = convert_float_texture_node(export_ctx, strength_socket)
     return {'type': 'area',
-            'two_sided': True,
+            'twosided': True,
             'radiance': scale_texture(export_ctx, color, strength)}
 
 # HSR: `convert_emitter_materials_cycles` does NOT always return an emitter. When the
@@ -1113,7 +1114,7 @@ def convert_add_materials_cycles(export_ctx, current_node):
         sum_radiance = [radiance_I[i] + radiance_II[i] for i in range(3)]
         params = {
             'type': 'area',
-            'two_sided': True,
+            'twosided': True,
             'radiance': export_ctx.spectrum(sum_radiance),
         }
         return params
@@ -1300,7 +1301,7 @@ def convert_mix_materials_cycles(export_ctx, current_node):#TODO: test and fix t
             if radiance is None:
                 return emitter  # zero emission, loss accepted: a black BSDF, not a light
             return {'type': 'area',
-                    'two_sided': True,
+                    'twosided': True,
                     'radiance': scale_texture(export_ctx, radiance, weight)}
         return {'type': 'blendbsdf',
                 'weight': weight,
@@ -1318,7 +1319,7 @@ def convert_mix_materials_cycles(export_ctx, current_node):#TODO: test and fix t
         weighted_radiance = [(1.0-w)*radiance_I[i] + w*radiance_II[i] for i in range(3)]
         params = {
             'type': 'area',
-            'two_sided': True,
+            'twosided': True,
             'radiance': export_ctx.spectrum(weighted_radiance),
         }
         return params
@@ -1372,13 +1373,13 @@ def convert_mix_materials_cycles(export_ctx, current_node):#TODO: test and fix t
         radiance = _emitter_radiance_or_none(emitter)
         if radiance is None:
             return bsdf  # zero emission, loss accepted: the mix is just the BSDF side
-        # HSR: `two_sided` for the same reason as every other emitter site -- Cycles'
+        # HSR: `twosided` for the same reason as every other emitter site -- Cycles'
         # emission closure is two-sided. This branch was the ONE emitter site that did not
         # carry it, which made a Mix(Emission, BSDF) lamp one-sided while an otherwise
         # identical bare Emission lamp was two-sided. Nothing in the render says which
         # branch a material took, so the inconsistency was invisible.
         return [bsdf, {'type': 'area',
-                       'two_sided': True,
+                       'twosided': True,
                        'radiance': scale_texture(export_ctx, radiance,
                                                  emitter_weight)}]
 
@@ -1567,7 +1568,7 @@ def convert_principled_materials_cycles(export_ctx, current_node):
         # (bsdf, emitter) -- `export_material` splits the list, references the BSDF by id and
         # attaches the emitter to the shape.
         return [params, {'type': 'area',
-                         'two_sided': True,
+                         'twosided': True,
                          'radiance': (emission_radiance
                                       if isinstance(emission_radiance, dict)
                                       else export_ctx.spectrum(emission_radiance))}]
