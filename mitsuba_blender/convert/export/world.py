@@ -42,6 +42,20 @@ def _envmap_world_transform(export_ctx, vector_socket, stack=()):
         raise ConversionError('the Mapping node must be driven by the '
                               '"Generated" output of a Texture Coordinate '
                               'node')
+    # HSR (ports the world half of 5e74b37): the MODE CHECK MUST COME FIRST.
+    # `node.inputs[name]` is not total over the sockets you can SEE: a
+    # Mapping node in Vector or Normal mode still LISTS `Location` (measured
+    # on Blender 5.2.0 -- listed, `enabled=False`) and raises
+    # `KeyError: 'bpy_prop_collection[key]: key "Location" not found'` on
+    # subscript. Subscripting before dispatching meant the refusal below was
+    # UNREACHABLE for exactly the two modes it names, and `export_world`'s
+    # blanket handler turned the KeyError into
+    # `Failed to export the world: 'Location'. Skipping it.` -- the world
+    # silently dropped, and the message naming a socket where the reason is
+    # a mode.
+    if node.vector_type not in ('TEXTURE', 'POINT'):
+        raise ConversionError(f'mapping type {node.vector_type} is not '
+                              'supported; use "Point" or "Texture"')
     ref = _resolve.NodeRef(node, stack)
     matrix = Matrix.LocRotScale(
         _resolve.vector_from_socket(export_ctx, ref, node.inputs['Location']),
@@ -91,6 +105,15 @@ def convert_world(export_ctx, b_world, ignore_background=True):
     output = b_world.node_tree.get_output_node('CYCLES')
     if output is None:
         raise ConversionError('cannot find the world output node')
+    # HSR (ports 140a009): see the same guard in materials/__init__.py. A
+    # world volume is how a scene describes fog, and dropping it silently
+    # changes every pixel.
+    volume = output.inputs.get('Volume')
+    if volume is not None and volume.is_linked:
+        raise ConversionError(
+            'the World Output "Volume" socket is linked. A world volume '
+            'needs a volumetric integrator (volpath); the `path` integrator '
+            'this exporter emits would drop it and render a clear sky.')
     node, _, stack = _resolve.trace_source(output.inputs['Surface'])
     if node is None:
         return None

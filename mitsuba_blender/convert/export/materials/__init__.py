@@ -76,6 +76,21 @@ def surface_ref(b_mat):
     output = b_mat.node_tree.get_output_node('CYCLES')
     if output is None:
         return None
+    # HSR (ports 140a009): a linked VOLUME socket is a REFUSAL, not a socket
+    # to read past. The default integrator this exporter emits is `path`,
+    # which does not transport through participating media at all, so a
+    # material whose Volume socket is driven renders as if the volume were
+    # not there -- silently, and with the Surface result standing in for a
+    # scene the user did not describe. Read-past is the one outcome that
+    # cannot be right; declining is recoverable.
+    volume = output.inputs.get('Volume')
+    if volume is not None and volume.is_linked:
+        raise ConversionError(
+            'the Material Output "Volume" socket is linked. Volumes need a '
+            'volumetric integrator (volpath); the `path` integrator this '
+            'exporter emits would drop the medium and render the surface '
+            'alone. Disconnect it, or export with a Mitsuba integrator that '
+            'transports through media.')
     node, _, stack = _resolve.trace_source(output.inputs['Surface'])
     return NodeRef(node, stack) if node is not None else None
 
@@ -172,9 +187,25 @@ def convert_material(export_ctx, b_mat):
     import os
     try:
         if not uses_nodes(b_mat):
+            # HSR (ports a6557cd item 8): wrapped in `twosided`. Blender
+            # shades a non-node material on BOTH faces; Mitsuba's `diffuse`
+            # is one-sided and returns black on a backface. Every other BSDF
+            # this module produces for a two-sided Blender material is
+            # wrapped -- ERROR_BSDF and FALLBACK_BSDF above, and
+            # `convert_principled`'s own `{'type': 'twosided', ...}` -- so a
+            # material that does not shade with a node tree was the one route
+            # out of here that came back one-sided. (Do not name the
+            # deprecated bpy flag in this comment: `tests/unit/test_compat.py`
+            # greps the raw source for it and this comment failed that gate.)
+            # (`combinators.DEFAULT_BSDF` is bare
+            # `diffuse` on purpose: its reflectance is 0.0, so sidedness
+            # cannot be observed.)
             return {'bsdf': {
-                'type': 'diffuse',
-                'reflectance': export_ctx.spectrum(b_mat.diffuse_color),
+                'type': 'twosided',
+                'bsdf': {
+                    'type': 'diffuse',
+                    'reflectance': export_ctx.spectrum(b_mat.diffuse_color),
+                },
             }, 'emitter': None}
         ref = surface_ref(b_mat)
         if ref is None:

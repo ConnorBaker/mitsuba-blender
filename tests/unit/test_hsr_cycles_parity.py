@@ -41,8 +41,18 @@ def _of_type(data, t):
 def test_max_depth_is_cycles_max_bounces_plus_two(mi_addon, fresh_scene,
                                                   tmp_path, bounces):
     """Cycles' counters EXCLUDE the first scattering event, Mitsuba's INCLUDE
-    it, so D = B + 2. Measured against Cycles on a closed grey furnace at
-    exactly these five values (0.9998-0.9999 agreement); see f6a23d5."""
+    it, so D = B + 2.
+
+    WHAT THIS TEST DOES AND DOES NOT CERTIFY. It pins the MAPPING, which is
+    all a dict-level test can reach. The 0.9998-0.9999 furnace agreement in
+    f6a23d5 was measured at these same five values but with the per-lobe
+    budgets ALSO emitted, and f6a23d5's own message insists the two halves are
+    jointly load-bearing. `0cb0dbf` then removed the per-lobe half and
+    re-argued in PROSE that `+2` stands alone in an all-diffuse furnace --
+    without re-measuring. So `max_depth + 2` ALONE reproducing Cycles is
+    currently unverified, and the furnace figures must not be carried over to
+    this configuration. It is still strictly better than the 1:1 mapping
+    upstream ships, which has no offset at all."""
     scene = fresh_scene
     scene.render.engine = 'CYCLES'
     scene.cycles.max_bounces = bounces

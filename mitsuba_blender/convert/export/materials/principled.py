@@ -23,11 +23,30 @@ def _spec_tint(export_ctx, ref):
 
 
 def _emitter(export_ctx, ref):
-    '''Build an area emitter dict from the emission inputs, or None.'''
+    '''Build an area emitter dict from the emission inputs, or None.
+
+    HSR (ports the second half of 41c0f71): the emission lobe is ATTENUATED
+    BY ALPHA. Cycles multiplies the Principled emission by the Alpha input,
+    so an alpha-cutout billboard emits only where it is opaque. Mitsuba's
+    `area` emitter emits from the WHOLE shape regardless of what the BSDF
+    does, and the `mask` wrapper `convert_principled` builds from Alpha
+    covers only the BSDF -- so without this the cut-away part of the
+    billboard goes on emitting. Measured on the fork branch at 1.2772 ->
+    1.0373 against Cycles.
+
+    The first half of 41c0f71 -- reading Alpha from the image texture's
+    OUTPUT SOCKET rather than treating every read as a colour read -- is not
+    ported: upstream already threads the output socket to every converter
+    (`_resolve.resolve` -> `converter(export_ctx, ref, source)`) and
+    `convert_image_texture` bakes an alpha-only image for it.
+    '''
     node = ref.node
     strength = scalar_from_socket(export_ctx, node.inputs['Emission Strength'],
                                ref.stack)
     if strength <= 0.0:
+        return None
+    alpha = eval_float(export_ctx, node.inputs['Alpha'], stack=ref.stack)
+    if not isinstance(alpha, dict) and alpha <= 0.0:
         return None
     result = resolve(export_ctx, node.inputs['Emission Color'],
                      stack=ref.stack)
@@ -35,6 +54,7 @@ def _emitter(export_ctx, ref):
         params = result.params
         if strength != 1.0:
             params = _math('in[0] * in[1]', params, strength)
+        params = _attenuate_by_alpha(params, alpha)
         return {
                 'type': 'area',
                 'radiance': params,
@@ -47,11 +67,30 @@ def _emitter(export_ctx, ref):
     radiance = [c * strength for c in result.value[:3]]
     if max(radiance) == 0.0:
         return None
+    if isinstance(alpha, dict):
+        return {
+                'type': 'area',
+                'radiance': _attenuate_by_alpha(
+                    {'type': 'rgb', 'value': radiance}, alpha),
+                'twosided': True,
+                'visible' : False
+                }
+    if alpha != 1.0:
+        radiance = [c * alpha for c in radiance]
+        if max(radiance) == 0.0:
+            return None
     return {
             'type': 'area',
             'radiance': export_ctx.spectrum(radiance),
             'twosided': True,
             }
+
+
+def _attenuate_by_alpha(radiance, alpha):
+    '''`radiance * alpha`, where either may be a texture dict.'''
+    if not isinstance(alpha, dict) and alpha == 1.0:
+        return radiance
+    return _math('in[0] * in[1]', radiance, alpha)
 
 
 @node_converter('BSDF_PRINCIPLED')
