@@ -29,11 +29,14 @@ FALLBACK_STEP = 1.0 / 1024.0
 
 
 def register(mi, dr):
-    class BlenderBumpMap(mi.Texture):
+    from ._compat import texture_api
+    base, texture_type = texture_api(mi)
+
+    class BlenderBumpMap(base):
         def __init__(self, props):
             super().__init__(props)
             self.texture = props.get('texture')
-            if not isinstance(self.texture, mi.Texture):
+            if not isinstance(self.texture, texture_type):
                 raise Exception('blender_bumpmap: the "texture" parameter '
                                 'must be a height texture')
             self.scale = mi.Float(props.get('scale', 1.0))
@@ -92,8 +95,9 @@ def register(mi, dr):
 
             return mi.Color3f(si.to_local(m)) * 0.5 + 0.5
 
-        def eval(self, si, active=True):
-            return mi.UnpolarizedSpectrum(self.eval_3(si, active))
+        if hasattr(mi, 'Texture'):
+            def eval(self, si, active=True):
+                return mi.UnpolarizedSpectrum(self.eval_3(si, active))
 
         def eval_1(self, si, active=True):
             c = self.eval_3(si, active)
@@ -123,4 +127,7 @@ def register(mi, dr):
                     f' scale = {self.scale},\n strength = {self.strength},\n'
                     f' filter_width = {self.filter_width}\n]')
 
-    mi.register_texture('blender_bumpmap', BlenderBumpMap)
+    if hasattr(mi, 'Texture'):
+        mi.register_texture('blender_bumpmap', BlenderBumpMap)
+    else:
+        mi.register_field('blender_bumpmap', BlenderBumpMap)

@@ -9,7 +9,7 @@ if TYPE_CHECKING:
 def register(mi, dr):
     '''Define and register the plugin for the active variant.
 
-    mi.Texture is a different class per variant, so a class defined at
+    The texture base is a different class per variant, so a class defined at
     module scope would bind to whichever variant was active on first
     import and never rebind. Defining it inside this factory means
     register_plugins() can be called again after every set_variant.
@@ -125,7 +125,10 @@ def register(mi, dr):
 
         return 0.5 * total / maxamp + 0.5 if normalize else total
 
-    class TexNoise(mi.Texture):
+    from ._compat import texture_api
+    base, texture_type = texture_api(mi)
+
+    class TexNoise(base):
         '''Blender's Noise Texture node, 3D fractal Brownian motion.
 
         Follows Cycles' noise.h. Two divergences from Blender:
@@ -146,7 +149,7 @@ def register(mi, dr):
 
             # The coordinate is a texture, a constant 3-vector, or absent
             self.vector = props.get('vector') if 'vector' in props else None
-            if self.vector is not None and not isinstance(self.vector, mi.Texture):
+            if self.vector is not None and not isinstance(self.vector, texture_type):
                 x, y, z = (float(v) for v in self.vector)
                 self.vector = mi.load_dict({'type': 'math',
                                             'expr': f'rgb({x!r}, {y!r}, {z!r})'})
@@ -157,8 +160,9 @@ def register(mi, dr):
             self.lacunarity = float(props.get('lacunarity', 2.0))
             self.normalize = bool(props.get('normalize', True))
 
-        def eval(self, si, active=True):
-            return mi.UnpolarizedSpectrum(self.eval_1(si, active))
+        if hasattr(mi, 'Texture'):
+            def eval(self, si, active=True):
+                return mi.UnpolarizedSpectrum(self.eval_1(si, active))
 
         def eval_1(self, si, active=True):
             p = si.p if self.vector is None else self.vector.eval_3(si, active)
@@ -194,4 +198,7 @@ def register(mi, dr):
                     f'  vector = {self.vector},\n'
                     f'  scale = {self.scale}\n]')
 
-    mi.register_texture('tex_noise', TexNoise)
+    if hasattr(mi, 'Texture'):
+        mi.register_texture('tex_noise', TexNoise)
+    else:
+        mi.register_field('tex_noise', TexNoise)
