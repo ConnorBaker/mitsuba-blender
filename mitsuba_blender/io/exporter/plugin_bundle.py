@@ -11,7 +11,6 @@ plugins change.
 
 import ast
 import os
-import re
 import shutil
 
 from ... import plugins
@@ -19,18 +18,13 @@ from ... import plugins
 # Subfolder of the export directory receiving the plugins
 FOLDER = 'plugins'
 
-_REGISTER = re.compile(r'''\bmi\.register_\w+\(\s*['"]([^'"]+)['"]''')
-
-
 def _read(path):
     with open(path, encoding='utf-8') as f:
         return f.read()
 
 
 def plugin_files():
-    '''Map the name of every plugin that the addon registers to its file.'''
-    return {name: path for path in plugins.module_files()
-            for name in _REGISTER.findall(_read(path))}
+    return plugins.plugin_files()
 
 
 def _add_with_imports(path, files):
