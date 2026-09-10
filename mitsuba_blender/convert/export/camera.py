@@ -194,16 +194,19 @@ def _convert_pixel_filter(cycles):
 
     Cycles' Gaussian of width w is exp(-8 v^2 / w^2), a normal distribution
     with standard deviation w / 4. Its Blackman-Harris window spans [-w, w]
-    and has a standard deviation of 0.277 w; Mitsuba has no such filter, so
-    a Gaussian of the same standard deviation stands in for it. Both are
-    much narrower than Mitsuba's default Gaussian (stddev 0.5), which would
-    otherwise blur bump maps and other pixel-scale detail.
+    and has a standard deviation of 0.277 w. Use the exact filter when
+    installed, or the upstream Gaussian approximation on stock builds.
     '''
     width = cycles.filter_width
     if cycles.pixel_filter_type == 'BOX':
         return {'type': 'box'}
     if cycles.pixel_filter_type == 'GAUSSIAN':
         return {'type': 'gaussian', 'stddev': width / 4}
+    if cycles.pixel_filter_type != 'BLACKMAN_HARRIS':
+        raise NotImplementedError(f'Unknown Cycles pixel filter {cycles.pixel_filter_type!r}')
+    import mitsuba as mi
+    if mi.PluginManager.instance().plugin_type('blackman_harris') == mi.ObjectType.ReconstructionFilter:
+        return {'type': 'blackman_harris', 'radius': width}
     return {'type': 'gaussian', 'stddev': 0.277 * width}
 
 

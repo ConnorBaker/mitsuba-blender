@@ -1,6 +1,27 @@
 from . import export_context, plugin_bundle
 from ...convert.export import camera, hair, lights, mesh, world
 
+
+def _render_visible_objects(b_scene):
+    '''The set of objects reachable from the scene collection without crossing
+    a collection whose `hide_render` is set.
+
+    An object linked into two collections is rendered if EITHER route is open,
+    which is what Blender does, so this is a union over paths rather than a
+    per-object flag.'''
+    visible = set()
+
+    def walk(collection, hidden):
+        hidden = hidden or collection.hide_render
+        if not hidden:
+            for ob in collection.objects:
+                visible.add(ob)
+        for child in collection.children:
+            walk(child, hidden)
+
+    walk(b_scene.collection, False)
+    return visible
+
 class SceneConverter:
     '''
     Converts a blender scene to a Mitsuba-compatible dict.
@@ -11,6 +32,11 @@ class SceneConverter:
         self.export_ctx.render = render
         # Blender applies the display transform itself to render results
         self.export_ctx.bake_display_transform = not render
+        # Objects Blender would actually RENDER, by COLLECTION visibility.
+        # Filled in by scene_to_dict; None means "not computed", which
+        # `_skip_instance` treats as "do not filter" so a caller driving the
+        # converter piecemeal is not silently emptied.
+        self.render_visible_objects = None
 
     def scene_to_dict(self, depsgraph, window_manager=None, use_selection=False, ignore_background=True):
         """
@@ -37,9 +63,32 @@ class SceneConverter:
         else:
             # scene.cycles only exists while the Cycles addon is enabled
             cycles = getattr(b_scene, 'cycles', None)
+            # HSR (ports 42384ee..f6a23d5): Cycles' bounce counters EXCLUDE the
+            # first scattering event and Mitsuba's INCLUDE it, so the two do not
+            # cross 1:1. Cycles at `max_bounces = B` permits the first hit with
+            # its direct lighting plus B further scatters -- B+1 events -- while
+            # Mitsuba at `max_depth = D` permits D-1. Hence D = B + 2.
+            #
+            # MEASURED, five matched pairs, in a closed grey box holding one
+            # Lambertian and one area lamp, so nothing but the bounce budget CAN
+            # differ (see fork commit f6a23d5 for the full record):
+            #
+            #   cy B=0 -> 0.081123   mi max_depth=2 -> 0.081112   (0.9999)
+            #   cy B=1 -> 0.121094   mi max_depth=3 -> 0.121070   (0.9998)
+            #   cy B=2 -> 0.141609   mi max_depth=4 -> 0.141582   (0.9998)
+            #   cy B=3 -> 0.151914   mi max_depth=5 -> 0.151886   (0.9998)
+            #   cy B=7 -> 0.161562   mi max_depth=9 -> 0.161534   (0.9998)
+            #
+            # The `+ 1` an earlier pass used is the half-fix: it measures the
+            # same as no fix at all whenever a per-lobe counter is the binding
+            # one. Only the pair moves the number. The per-lobe half of the
+            # original commit is deliberately NOT ported -- it emitted
+            # `diffuse_max_depth` / `glossy_max_depth` / `transmission_max_depth`,
+            # which our own fork commit 0cb0dbf later removed again because the
+            # fork's `path` integrator now refuses them by name.
             integrator = {
                 'type': 'path',
-                'max_depth': cycles.max_bounces if cycles else 12,
+                'max_depth': cycles.max_bounces + 2 if cycles else 12,
             }
             # Cycles' per-contribution clamps have the same semantics in
             # Mitsuba, a value of 0 disables them in both
@@ -49,6 +98,26 @@ class SceneConverter:
                     if value > 0:
                         integrator[f'clamp_{key}'] = float(value)
         self.export_ctx.data_add(integrator)
+
+        # HSR (ports 9e5bd4a): `hide_render` on the OBJECT is only HALF of
+        # Blender's render visibility. A COLLECTION carries its own
+        # `hide_render`, it applies to everything beneath it, and the depsgraph
+        # walked below is the VIEWPORT one -- which still contains those
+        # objects, because collection `hide_render` is a render-only switch. So
+        # every render-hidden collection was exported as ordinary geometry.
+        #
+        # Not a corner case. Blender's own 4.1 splash scene keeps its boolean
+        # MODIFIER OPERANDS -- solid boxes exactly filling every window and door
+        # opening -- in a `Wall Booleans` collection with `hide_render = True`
+        # while their own `hide_render` reads False. Cycles skips them; this
+        # exporter shipped them and sealed the building. Measured on that scene
+        # with materials flattened to one grey Lambertian so nothing else could
+        # differ: mi/cy went 0.0002 -> 0.9897, with Cycles bit-identical at
+        # 0.099593 either way. At `max_depth = 1` Mitsuba had been returning
+        # EXACTLY 0.0 -- of ~8.3M camera rays, not one escaped to the sky.
+        #
+        # An object visible through ANY path is visible, matching Blender.
+        self.render_visible_objects = _render_visible_objects(b_scene)
 
         world.export_world(self.export_ctx, b_scene.world, ignore_background)
 
@@ -108,6 +177,21 @@ class SceneConverter:
             #ignore it since we don't want it rendered (TODO: hide_viewport)
             if log:
                 self.export_ctx.log("Object: {} is hidden for render. Ignoring it.".format(evaluated_obj.name), 'INFO')
+            return True
+
+        # INSTANCES are deliberately exempt from the collection check. Hiding a
+        # source collection and showing only its instances is the normal way to
+        # use a collection instance, so applying the source's visibility to the
+        # instances would drop exactly the geometry the user meant to see. Their
+        # visibility comes from the instancer, checked just above via
+        # `parent.original.hide_render`.
+        if (self.render_visible_objects is not None
+                and not object_instance.is_instance
+                and evaluated_obj.original not in self.render_visible_objects):
+            if log:
+                self.export_ctx.log(
+                    "Object: {} is in a collection hidden for render. Ignoring "
+                    "it.".format(evaluated_obj.name), 'INFO')
             return True
         return False
 

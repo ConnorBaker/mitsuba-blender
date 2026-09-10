@@ -239,6 +239,11 @@ def test_cycles_pixel_filter(mi_addon, fresh_scene, filter_type, width, expected
     cycles.filter_width = width
     rfilter = _sensor_dict(_export_scene_dict(engine='CYCLES'))['film']['rfilter']
 
+    if filter_type == 'BLACKMAN_HARRIS':
+        import mitsuba as mi
+        if mi.PluginManager.instance().plugin_type('blackman_harris') == mi.ObjectType.ReconstructionFilter:
+            assert rfilter == {'type': 'blackman_harris', 'radius': width}
+            return
     assert rfilter['type'] == expected['type']
     if 'stddev' in expected:
         assert rfilter['stddev'] == pytest.approx(expected['stddev'], rel=1e-3)
