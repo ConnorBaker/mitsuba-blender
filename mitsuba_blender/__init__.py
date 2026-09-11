@@ -28,6 +28,10 @@ def unregister():
     from . import preferences
     if preferences.mitsuba_version is not None:
         from . import properties, engine, ui, io
+        from .plugins import unregister_plugins
+        # Mitsuba holds our variant callback; `sys.modules` losing this package
+        # does not take it back. See `plugins._on_variant_change`.
+        unregister_plugins()
         io.unregister()
         ui.unregister()
         engine.unregister()
