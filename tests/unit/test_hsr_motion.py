@@ -76,15 +76,24 @@ def test_shutter_curve_and_rolling_rows(hsr_cuda_scene, tmp_path):
     mapping = scene.render.motion_blur_shutter_curve
     mapping.initialize()
     points = mapping.curves[0].points
+    # Factory startup files can include intermediate points. Define the
+    # entire linear exposure ramp before testing its inverse CDF.
+    while len(points) > 2:
+        points.remove(points[1])
     points[0].location = (0, 0)
-    points[-1].location = (1, 1)
+    points[1].location = (1, 1)
+    for point in points:
+        point.handle_type = 'VECTOR'
     mapping.update()
+    for x in (0, 0.25, 0.5, 0.75, 1):
+        assert mapping.evaluate(mapping.curves[0], x) == pytest.approx(x, abs=1e-4)
     params = _sensor(_export(exporter, tmp_path))
     assert params['rolling_shutter_discrete'] is True
     table = np.fromstring(params['shutter_table'], sep=',')
     assert table.shape == (256,) and np.all(np.diff(table) > 0)
-    # Increasing exposure weights bias the median toward the end.
-    assert table[128] > 0.65
+    # The continuous CDF of the ramp is x^2. The discretization and
+    # Cycles' first-bin fallback introduce an error of a few bins.
+    assert table[128] == pytest.approx(np.sqrt(0.5), abs=0.01)
     sensor = mi.load_dict(params)
     dt = scene.render.fps_base / scene.render.fps
     for y in (0.05, 0.75):
