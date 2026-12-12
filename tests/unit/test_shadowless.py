@@ -149,8 +149,11 @@ def test_sampling_and_evaluation_follow_the_nested_bsdf(plugins, variant):
     assert np.allclose(np.array(pdf), np.array(nested.pdf(ctx, si, wo)))
     assert dr.all(bsdf.eval_null(si) == 1.0)
     features, ref_features = bsdf.eval_features(si), nested.eval_features(si)
-    assert np.allclose(np.array(features.albedo), np.array(ref_features.albedo))
-    assert np.allclose(np.array(features.roughness), np.array(ref_features.roughness))
+    channels = ('albedo', 'roughness') if hasattr(ref_features, 'albedo') else (
+        'diffuse_albedo', 'specular_reflectance', 'specular_transmittance', 'roughness')
+    for channel in channels:
+        assert np.allclose(np.array(getattr(features, channel)),
+                           np.array(getattr(ref_features, channel))), channel
 
     # A request for the null component alone yields nothing
     ctx.component = 1
@@ -214,8 +217,21 @@ def exporter(mi_addon, jit_variant):
 
 
 def shapes_of(converter):
-    return [v for v in converter.export_ctx.scene_data.values()
-            if isinstance(v, dict) and v.get('type') == 'packed']
+    # Identical geometry and visibility can be instanced. Count occurrences
+    # and resolve each one to its material, including on a shared prototype.
+    data = converter.export_ctx.scene_data
+    shapes = []
+    for item in data.values():
+        if not isinstance(item, dict):
+            continue
+        if item.get('type') == 'packed':
+            shapes.append(item)
+        elif item.get('type') == 'instance':
+            group = data[item['shape']['id']]
+            assert group['type'] == 'shapegroup'
+            shapes.extend(s for s in group.values()
+                          if isinstance(s, dict) and s.get('type') == 'packed')
+    return shapes
 
 
 def make_emissive_material(name='Glow'):

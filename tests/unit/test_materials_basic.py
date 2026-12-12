@@ -237,7 +237,9 @@ def test_eta_scale_single_pane(mi_addon):
                 'to_world': mi.ScalarTransform4f().look_at(
                     origin=[0, 0, 5], target=[0, 0, 0], up=[0, 1, 0]),
                 'film': {'type': 'hdrfilm', 'width': 4, 'height': 4},
-                'sampler': {'type': 'independent', 'sample_count': 4},
+                # Estimate the low-probability reflection lobe accurately
+                # even with a changed independent-sampler sequence.
+                'sampler': {'type': 'independent', 'sample_count': 1024},
             },
             'pane': {'type': 'rectangle', 'bsdf': bsdf,
                      'to_world': mi.ScalarTransform4f().rotate([1, 0, 0], 30)},

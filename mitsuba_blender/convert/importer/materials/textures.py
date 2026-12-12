@@ -19,12 +19,17 @@ _FLIP = Matrix.Translation((0.0, 1.0, 0.0)) \
 
 def _references(builder, mi_props, target_type):
     '''Indices of the referenced scene nodes of the given ObjectType.'''
-    from mitsuba import Properties
+    from mitsuba import Properties, ObjectType
+    # On Field builds the legacy Texture enum can still be present while
+    # the parser classifies bitmap and procedural plugins as Field.
+    types = (target_type,)
+    if target_type == ObjectType.Texture and hasattr(ObjectType, 'Field'):
+        types += (ObjectType.Field,)
     refs = []
     for _, value in mi_props.items():
         if isinstance(value, Properties.ResolvedReference):
             node = builder.mi_context.mi_state.nodes[value.index()]
-            if node.type == target_type:
+            if node.type in types:
                 refs.append(value.index())
     return refs
 

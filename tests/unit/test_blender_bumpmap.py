@@ -102,11 +102,15 @@ def test_footprint_matches_smooth_gradient(mi):
 def test_position_dependent_height(mi):
     # Procedural textures such as tex_noise read the position instead of
     # the UV coordinates
-    class PositionRamp(mi.Texture):
+    from bl_ext.user_default.mitsuba_blender.plugins.textures._compat import texture_api
+    base, _ = texture_api(mi)
+
+    class PositionRamp(base):
         def eval_1(self, si, active=True):
             return 0.3 * si.p.x
 
-    mi.register_texture('test_position_ramp', PositionRamp)
+    register = mi.register_texture if hasattr(mi, 'Texture') else mi.register_field
+    register('test_position_ramp', PositionRamp)
     tex = mi.load_dict({'type': 'blender_bumpmap', 'scale': 0.5,
                         'texture': {'type': 'test_position_ramp'}})
     m = np.array([-0.15, 0, 1]) / np.linalg.norm([-0.15, 0, 1])
