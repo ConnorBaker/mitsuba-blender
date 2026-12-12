@@ -1,5 +1,5 @@
 from . import export_context, plugin_bundle
-from ...convert.export import camera, hair, lights, mesh, world
+from ...convert.export import camera, hair, lights, media, mesh, world
 from ...convert.export.region import RenderRegion
 from ...convert.export.integrator import convert_integrator
 from ...convert.export.motion import sample_motion
@@ -129,7 +129,9 @@ class SceneConverter:
         override = layer.material_override
         if override is not None:
             ctx.material_override = override.evaluated_get(depsgraph)
-        ctx.data_add(convert_integrator(ctx, b_scene))
+        integrator = convert_integrator(ctx, b_scene)
+        media.begin(ctx, integrator, b_scene, layer)
+        ctx.data_add(integrator)
 
         # HSR (ports 9e5bd4a): `hide_render` on the OBJECT is only HALF of
         # Blender's render visibility. A COLLECTION carries its own
@@ -151,11 +153,13 @@ class SceneConverter:
         # An object visible through ANY path is visible, matching Blender.
         self.render_visible_objects = _render_visible_objects(b_scene)
 
-        if layer.use_sky:
-            world_override = getattr(layer, 'world_override', None)
-            background = world_override or b_scene.world
-            if background is not None:
-                world.export_world(ctx, background.evaluated_get(depsgraph),
+        world_override = getattr(layer, 'world_override', None)
+        background = world_override or b_scene.world
+        if background is not None:
+            evaluated_world = background.evaluated_get(depsgraph)
+            media.world(ctx, evaluated_world)
+            if layer.use_sky:
+                world.export_world(ctx, evaluated_world,
                                    ignore_background and world_override is None)
 
         geometry = mesh.GeometryExporter(self.export_ctx)
@@ -185,6 +189,9 @@ class SceneConverter:
                     camera_exported = True
             elif object_type == 'LIGHT':
                 lights.export_light(self.export_ctx, object_instance)
+            elif object_type == 'VOLUME':
+                # Camera endpoints are known in the second pass.
+                pass
             else:
                 self.export_ctx.log("Object: %s of type '%s' is not supported!" % (evaluated_obj.name_full, object_type), 'WARN')
 
@@ -198,7 +205,10 @@ class SceneConverter:
         for object_instance in depsgraph.object_instances:
             if self._skip_instance(object_instance, use_selection, log=False):
                 continue
-            if object_instance.object.type in {'MESH', 'FONT', 'SURFACE', 'META'}:
+            if object_instance.object.type == 'VOLUME':
+                if ctx.use_volumes:
+                    media.export_grid(ctx, object_instance)
+            elif object_instance.object.type in {'MESH', 'FONT', 'SURFACE', 'META'}:
                 if layer.use_solid:
                     geometry.export_instance(object_instance)
                 # Hair belongs to the object rather than to its mesh data, so

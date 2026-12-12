@@ -69,7 +69,7 @@ def convert_shader_node(export_ctx, ref):
     return {'bsdf': result.get('bsdf'), 'emitter': result.get('emitter')}
 
 
-def surface_ref(b_mat):
+def surface_ref(b_mat, *, medium_handled=False):
     '''A NodeRef for the node feeding the Surface input of the material
     output, or None. The Surface node may live inside a node group, so the
     group instance path the trace ended with is kept alongside it.'''
@@ -84,7 +84,7 @@ def surface_ref(b_mat):
     # scene the user did not describe. Read-past is the one outcome that
     # cannot be right; declining is recoverable.
     volume = output.inputs.get('Volume')
-    if volume is not None and volume.is_linked:
+    if volume is not None and volume.is_linked and not medium_handled:
         raise ConversionError(
             'the Material Output "Volume" socket is linked. Volumes need a '
             'volumetric integrator (volpath); the `path` integrator this '
@@ -207,8 +207,13 @@ def convert_material(export_ctx, b_mat):
                     'reflectance': export_ctx.spectrum(b_mat.diffuse_color),
                 },
             }, 'emitter': None}
-        ref = surface_ref(b_mat)
+        medium_handled = f'mat-{b_mat.name}' in getattr(export_ctx, 'volume_materials', {})
+        ref = surface_ref(b_mat, medium_handled=medium_handled)
         if ref is None:
+            if medium_handled:
+                # A volume-only material is an index-matched boundary, even
+                # at zero density. A black diffuse would block the camera.
+                return {'bsdf': {'type': 'null'}, 'emitter': None}
             export_ctx.log(f'Material "{b_mat.name}" has no output node with '
                            'a linked Surface input. Exporting a black BSDF, '
                            'which is what Cycles renders.', 'WARN')

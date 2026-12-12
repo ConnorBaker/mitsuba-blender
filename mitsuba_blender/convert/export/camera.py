@@ -292,6 +292,9 @@ def export_camera(export_ctx, camera_instance, b_scene):
         export_ctx.log(f'Failed to export camera "{b_camera.name_full}": '
                        f'{e}. Skipping it.', 'WARN')
         return
+    if hasattr(export_ctx, 'medium_integrator'):
+        from . import media
+        media.sensor(export_ctx, params, camera_instance)
     if export_ctx.export_ids:
         export_ctx.data_add(params, name=b_camera.name_full)
     else:

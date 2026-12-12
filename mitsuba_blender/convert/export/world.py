@@ -109,7 +109,7 @@ def convert_world(export_ctx, b_world, ignore_background=True):
     # world volume is how a scene describes fog, and dropping it silently
     # changes every pixel.
     volume = output.inputs.get('Volume')
-    if volume is not None and volume.is_linked:
+    if volume is not None and volume.is_linked and not hasattr(export_ctx, 'medium_integrator'):
         raise ConversionError(
             'the World Output "Volume" socket is linked. A world volume '
             'needs a volumetric integrator (volpath); the `path` integrator '

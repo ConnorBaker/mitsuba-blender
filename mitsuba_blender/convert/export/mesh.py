@@ -9,6 +9,7 @@ import bpy
 import numpy as np
 
 from . import ray_visibility, sanitize_attribute_name
+from . import media
 
 
 def read_attribute(b_mesh, name, prop, dtype, size, legacy=None):
@@ -297,7 +298,19 @@ class GeometryExporter:
             return
         ctx = self.export_ctx
         animation = ctx.motion.transform(ctx, deg_instance) if ctx.motion else None
-        if count == 1 and animation is None:
+        if hasattr(ctx, 'medium_integrator') and any(
+                media.volume_socket(m) is not None for m in self.materials(deg_instance.object)):
+            if self.is_prototype(deg_instance):
+                return
+            if ctx.use_volumes:
+                media.check_visibility(deg_instance.object)
+                if animation is not None:
+                    raise ValueError('Moving medium boundaries are unsupported.')
+            # Each occurrence owns a separate world-space boundary, including
+            # its sensor containment test. Never cache it in a shapegroup.
+            name = bpy.path.clean_name(deg_instance.object.name_full)
+            self.export_plain(deg_instance, f'{name}-{ctx.counter}' if count > 1 else name)
+        elif count == 1 and animation is None:
             # A single static shape can have its transform baked in.
             if not self.is_prototype(deg_instance):
                 self.export_single(deg_instance)
@@ -317,7 +330,7 @@ class GeometryExporter:
         object-to-world transform.'''
         export_ctx = self.export_ctx
         to_world = export_ctx.transform_matrix(deg_instance.matrix_world)
-        converted = self.convert_parts(deg_instance.object, name_clean)
+        converted = self.convert_parts(deg_instance.object, name_clean, deg_instance.matrix_world)
         for name, bsdf_id, emitter, visibility, mi_mesh, disp in converted:
             entry = self.make_entry(name, bsdf_id, emitter, visibility,
                                     mi_mesh, disp, to_world)
@@ -382,7 +395,7 @@ class GeometryExporter:
                     export_ctx.transform_matrix(deg_instance.matrix_world)
             })
 
-    def convert_parts(self, b_object, name_clean):
+    def convert_parts(self, b_object, name_clean, matrix=None):
         '''Convert the object into one (name, bsdf_id, emitter, visibility,
         mesh) tuple per non-empty material slot. Parts that no ray type can
         see are left out.'''
@@ -392,12 +405,12 @@ class GeometryExporter:
             b_mesh = b_object.to_mesh()
 
         try:
-            return self._convert_mesh(b_object, b_mesh, name_clean)
+            return self._convert_mesh(b_object, b_mesh, name_clean, matrix)
         finally:
             if b_object.type != 'MESH':
                 b_object.to_mesh_clear()
 
-    def _convert_mesh(self, b_object, b_mesh, name_clean):
+    def _convert_mesh(self, b_object, b_mesh, name_clean, matrix=None):
         export_ctx = self.export_ctx
         mesh_data = MeshData(export_ctx, b_mesh, name_clean)
         if mesh_data.prim_count == 0:
@@ -456,6 +469,8 @@ class GeometryExporter:
                     f'{name_clean}-{material.name}')
                 if n_refs >= 1:
                     name += f'-{n_refs:03d}'
+                if hasattr(export_ctx, 'medium_integrator'):
+                    media.material(export_ctx, material)
                 bsdf_id, emitter = material_refs(export_ctx, material)
                 part_visibility = visibility[emitter is not None]
                 from .materials.shadowless import is_shadowless
@@ -503,6 +518,8 @@ class GeometryExporter:
         check_displacements(export_ctx, b_object, b_mesh, name_clean,
                             mesh_data.uvs is not None, displacements)
 
+        if getattr(export_ctx, 'volume_materials', None):
+            media.check_boundary(export_ctx, b_mesh, parts, matrix, displacements)
         converted = [(name, bsdf_id, emitter, part_visibility,
                       make_mesh(mesh_data, name, prim_mask, None),
                       displacements.get(name))
@@ -527,6 +544,8 @@ class GeometryExporter:
             entry = displaced_entry(export_ctx, entry, displacement, to_world,
                                     name)
         entry['bsdf'] = export_ctx.create_ref(bsdf_id)
+        if getattr(export_ctx, 'volume_materials', None):
+            media.bind_boundary(export_ctx, entry, bsdf_id)
         if to_world is not None:
             entry['to_world'] = to_world
         if emitter is not None:
