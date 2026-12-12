@@ -3,6 +3,22 @@ from collections import OrderedDict
 
 from mathutils import Matrix
 
+
+class ExportLoss(RuntimeError):
+    """A scene setting would change during conversion."""
+
+    def __init__(self, key, message):
+        self.key = key
+        super().__init__(f"{message}\n  loss key: {key!r}\n"
+                         f"  To accept this change set MITSUBA_BLENDER_ALLOW_LOSS={key}.")
+
+
+def ALLOWED_LOSSES():
+    """Read concrete scene-loss keys at export time, as in the HSR runner."""
+    keys = os.environ.get('MITSUBA_BLENDER_ALLOW_LOSS', '').split(',')
+    return {key.strip() for key in keys if key.strip()}
+
+
 class ExportContext:
     '''
     Export Context
@@ -20,6 +36,7 @@ class ExportContext:
     def __init__(self):
         self.scene_data = OrderedDict([('type','scene')])
         self.warnings = [] # Messages of WARN or ERROR level, for reporting after the export
+        self.accepted_losses = {}
         self.counter = 0 # Counter to create unique IDs.
         # Materials with both a BSDF and an emitter, as
         # {mat_id: {'bsdf': bsdf_id, 'emitter': emitter_dict}}; shapes
@@ -198,6 +215,14 @@ class ExportContext:
 
     def data_get(self, name):
         return self.scene_data.get(self.sanitize(name))
+
+    def report_scene_loss(self, key, message, fail_on_loss):
+        """Keep the material conversion policy separate from scene settings."""
+        if key in ALLOWED_LOSSES():
+            self.accepted_losses[key] = self.accepted_losses.get(key, 0) + 1
+        elif fail_on_loss:
+            raise ExportLoss(key, message)
+        self.log(f'[{key}] {message}', 'WARN')
 
     def log(self, message, level='INFO'):
         '''

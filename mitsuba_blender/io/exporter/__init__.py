@@ -22,13 +22,46 @@ def _render_visible_objects(b_scene):
     walk(b_scene.collection, False)
     return visible
 
+
+def _scene_losses(depsgraph):
+    """Settings with measured effects in Cycles that have no exported equivalent."""
+    scene = depsgraph.scene
+    render = scene.render
+    if render.use_motion_blur:
+        yield ('motion_blur_dropped',
+               f'Scene {scene.name!r} uses motion blur. The export freezes the current frame.')
+    if render.use_border:
+        yield ('render_border',
+               f'Scene {scene.name!r} uses a render border. The export uses the full frame.')
+    if render.film_transparent:
+        yield ('film_transparent',
+               f'Scene {scene.name!r} requests transparency. The export renders the background.')
+    layer = getattr(depsgraph, 'view_layer', None)
+    override = getattr(layer, 'material_override', None)
+    if override is not None:
+        yield ('material_override_dropped',
+               f'View layer {layer.name!r} overrides the object materials with {override.name!r}. '
+               'The export uses the object materials.')
+    cycles = getattr(scene, 'cycles', None)
+    if render.engine == 'CYCLES' and cycles is not None:
+        limited = {name: getattr(cycles, name)
+                   for name in ('diffuse_bounces', 'glossy_bounces', 'transmission_bounces')
+                   if getattr(cycles, name) < cycles.max_bounces}
+        if limited:
+            yield ('per_lobe_bounces',
+                   f'Cycles limits {limited} below its global budget of {cycles.max_bounces}. '
+                   'The exported integrator uses only the global budget.')
+
+
 class SceneConverter:
     '''
     Converts a blender scene to a Mitsuba-compatible dict.
     Either save it as an XML or load it as a scene.
     '''
-    def __init__(self, render=False):
+    def __init__(self, render=False, *, fail_on_scene_loss=False):
+        """Report known scene differences, optionally refusing them before conversion."""
         self.export_ctx = export_context.ExportContext()
+        self.fail_on_scene_loss = fail_on_scene_loss
         self.export_ctx.render = render
         # Blender applies the display transform itself to render results
         self.export_ctx.bake_display_transform = not render
@@ -55,6 +88,8 @@ class SceneConverter:
         ignore_background : bool, optional
             Ignore the default background in Blender's world settings. Defaults to True.
         """
+        for key, message in _scene_losses(depsgraph):
+            self.export_ctx.report_scene_loss(key, message, self.fail_on_scene_loss)
         self.export_ctx.deg = depsgraph
 
         b_scene = depsgraph.scene #TODO: what if there are multiple scenes?
