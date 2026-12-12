@@ -44,8 +44,14 @@ class SceneConverter:
     Converts a blender scene to a Mitsuba-compatible dict.
     Either save it as an XML or load it as a scene.
     '''
-    def __init__(self, render=False, *, fail_on_scene_loss=False):
-        """Report known scene differences, optionally refusing them before conversion."""
+    def __init__(self, render=False, *, fail_on_scene_loss=False, use_cycles_surface=None):
+        """Report known scene differences, optionally refusing them before conversion.
+
+        Source-only callers can select the paired surface shader without
+        registering Blender UI settings. None reads the scene's setting,
+        defaulting to the generic exporter when the UI is absent.
+        """
+        self.use_cycles_surface = use_cycles_surface
         self.export_ctx = export_context.ExportContext()
         self.fail_on_scene_loss = fail_on_scene_loss
         self.export_ctx.render = render
@@ -126,7 +132,10 @@ class SceneConverter:
         ctx = self.export_ctx
         b_scene = depsgraph.scene
         layer = depsgraph.view_layer
-        ctx.use_cycles_surface = b_scene.mitsuba.use_cycles_surface
+        settings = getattr(b_scene, 'mitsuba', None)
+        ctx.use_cycles_surface = (getattr(settings, 'use_cycles_surface', False)
+                                  if self.use_cycles_surface is None
+                                  else self.use_cycles_surface)
         override = layer.material_override
         if override is not None:
             ctx.material_override = override.evaluated_get(depsgraph)

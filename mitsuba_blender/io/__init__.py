@@ -177,19 +177,19 @@ class ExportMitsuba(bpy.types.Operator, ExportHelper):
         total_progress = len(deps_graph.object_instances)
         window_manager.progress_begin(0, total_progress)
 
-        self.converter.scene_to_dict(deps_graph, window_manager, use_selection=self.use_selection, ignore_background=self.ignore_background)
-        self.converter.dict_to_xml(self.filepath)
-
-        window_manager.progress_end()
-
-        warnings = self.converter.export_ctx.warnings
-        if warnings:
-            self.report({'WARNING'}, f"Scene exported with {len(warnings)} warnings (see console).")
-        else:
-            self.report({'INFO'}, "Scene exported successfully!")
-
-        # Reset the exporter
-        self.reset()
+        try:
+            self.converter.scene_to_dict(deps_graph, window_manager,
+                                         use_selection=self.use_selection,
+                                         ignore_background=self.ignore_background)
+            self.converter.dict_to_xml(self.filepath)
+            warnings = self.converter.export_ctx.warnings
+            if warnings:
+                self.report({'WARNING'}, f"Scene exported with {len(warnings)} warnings (see console).")
+            else:
+                self.report({'INFO'}, "Scene exported successfully!")
+        finally:
+            window_manager.progress_end()
+            self.reset()
 
         return {'FINISHED'}
 
