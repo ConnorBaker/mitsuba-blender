@@ -293,6 +293,13 @@ def socket_default(socket):
     return tuple(value)
 
 
+_LIGHT_EVALUATION = {
+    'ShaderNodeLightAccumulation', 'ShaderNodeLightEvaluation', 'ShaderNodeLightInfo',
+    'ShaderNodeLightIterInternalInput', 'ShaderNodeLightIterInternalOutput',
+    'ShaderNodeShadowRaycast',
+}
+
+
 def resolve(export_ctx, socket, stack=()):
     '''Classify the input of a socket as Constant, Texture or Unsupported.'''
     try:
@@ -303,6 +310,15 @@ def resolve(export_ctx, socket, stack=()):
     if node is None:
         return Constant(socket_default(source), source.type)
 
+    if node.bl_idname in _LIGHT_EVALUATION or (
+            node.bl_idname in ('ShaderNodeAttribute', 'ShaderNodeVectorTransform') and
+            (getattr(node, 'attribute_type', None) == 'LIGHT' or
+             getattr(node, 'convert_from', None) == 'LIGHT' or
+             getattr(node, 'convert_to', None) == 'LIGHT' or
+             ('LightIndex' in node.inputs and node.inputs['LightIndex'].is_linked))):
+        export_ctx.scene_loss('shader_light_evaluation',
+            f'Node "{node.name}" requires per-light evaluation or shadow queries. '
+            'A static texture cannot reproduce its interaction with scene lights.')
     ref = NodeRef(node, stack)
     converter = _texture_converters.get(node.type)
     if converter is not None:

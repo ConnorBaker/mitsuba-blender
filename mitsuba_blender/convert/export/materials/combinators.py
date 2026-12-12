@@ -80,8 +80,11 @@ def convert_emission(export_ctx, ref):
 
 @node_converter('HOLDOUT')
 def convert_holdout(export_ctx, ref):
-    export_ctx.log(f'Holdout node "{ref.node.name}" is approximated by a '
-                   'null BSDF.', 'WARN')
+    message = f'Holdout node "{ref.node.name}" is approximated by a null BSDF.'
+    if export_ctx.transparent_film:
+        export_ctx.scene_loss('holdout', message)
+    else:
+        export_ctx.log(message, 'WARN')
     return {'type': 'null'}
 
 

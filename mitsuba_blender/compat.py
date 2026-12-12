@@ -19,3 +19,25 @@ def ensure_node_tree(data):
     if hasattr(data, 'use_nodes'):
         data.use_nodes = True
     return data.node_tree
+
+
+def image_colorspace(image):
+    """Canonical names across OCIO configurations, including Blender 5.3 IDs."""
+    settings = image.colorspace_settings
+    interop_id = getattr(settings, 'interop_id', None)
+    if interop_id in {'srgb_rec709_scene', 'srgb_rec709_display'}:
+        return 'sRGB'
+    if interop_id in {'lin_rec709_scene', 'lin_rec709_display'}:
+        return 'Linear Rec.709'
+    if interop_id == 'data':
+        return 'Non-Color'
+    return settings.name
+
+
+def set_image_data(image):
+    """Read scalar, vector and normal data without a color-space transform."""
+    settings = image.colorspace_settings
+    if hasattr(settings, 'interop_id'):
+        settings.interop_id = 'data'
+    else:
+        settings.name = 'Non-Color'

@@ -8,6 +8,7 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 
+from ....compat import set_image_data
 from ... import ConversionError
 from . import material_converter, texture_converter
 
@@ -126,8 +127,7 @@ def _load_image(mi_context, path, raw):
         mi_context.log(f'Failed to load image "{path}".', 'WARN')
         return None
     if raw:
-        image.colorspace_settings.is_data = True
-        image.colorspace_settings.name = 'Non-Color'
+        set_image_data(image)
     mi_context.bl_texture_cache[key] = image
     return image
 

@@ -88,6 +88,8 @@ class ExportContext:
         self.material_override = None
         self.transparent_film = False
         self.motion = None
+        self.use_cycles_surface = False
+        self.bump_map_correction = True
 
     def begin_conversion(self, depsgraph, blender_result, fail_on_scene_loss):
         """Reset per-export state without invalidating the caller's context."""

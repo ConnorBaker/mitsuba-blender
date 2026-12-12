@@ -5,7 +5,7 @@ separate area emitter dict, an Alpha below one wraps the BSDF in a mask,
 and the Normal input wraps it in normalmap/bumpmap adapters.
 '''
 
-from . import node_converter
+from . import node_converter, openpbr
 from ._resolve import Constant, Texture, Unsupported, eval_color, eval_float, resolve, scalar_from_socket, vector_from_socket
 from .textures import convert_normal_input, _math
 
@@ -73,7 +73,6 @@ def _emitter(export_ctx, ref):
                 'radiance': _attenuate_by_alpha(
                     {'type': 'rgb', 'value': radiance}, alpha),
                 'twosided': True,
-                'visible' : False
                 }
     if alpha != 1.0:
         radiance = [c * alpha for c in radiance]
@@ -95,6 +94,8 @@ def _attenuate_by_alpha(radiance, alpha):
 
 @node_converter('BSDF_PRINCIPLED')
 def convert_principled(export_ctx, ref):
+    if export_ctx.use_cycles_surface:
+        return openpbr.convert_cycles_principled(export_ctx, ref)
     node = ref.node
     stack = ref.stack
     params = {
@@ -123,6 +124,7 @@ def convert_principled(export_ctx, ref):
     }
 
     spec_trans = params['spec_trans']
+    openpbr.check_transmission(export_ctx, ref, spec_trans, params['metallic'])
     if isinstance(spec_trans, dict) or spec_trans > 0.0:
         # Blender drives transmission with the IOR input; Mitsuba shares a
         # single eta between reflection and refraction. Transmissive

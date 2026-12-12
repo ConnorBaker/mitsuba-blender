@@ -91,6 +91,42 @@ def convert_glossy(export_ctx, ref):
                                 {'type': 'twosided', 'bsdf': params}, stack=ref.stack)
 
 
+def _glass_axes(ctx, ref, params):
+    """Cycles 5.3 uses signed anisotropy for Glass, unlike Principled."""
+    inputs = ref.node.inputs
+    if 'Thin Film Thickness' in inputs:
+        thickness = eval_float(ctx, inputs['Thin Film Thickness'], stack=ref.stack)
+        if isinstance(thickness, dict) or thickness > 0:
+            ctx.scene_loss('glass_thin_film', f'Glass "{ref.node.name}" requires '
+                           'thin-film interference.')
+    if 'Anisotropy' not in inputs or 'alpha' not in params:
+        return
+    a = eval_float(ctx, inputs['Anisotropy'], stack=ref.stack)
+    if not isinstance(a, dict) and abs(a) <= 1e-4:
+        return
+    rotation = eval_float(ctx, inputs['Rotation'], stack=ref.stack)
+    if (inputs['Tangent'].is_linked or isinstance(rotation, dict) or
+            abs(4 * rotation - round(4 * rotation)) > 1e-6):
+        ctx.scene_loss('glass_tangent', f'Glass "{ref.node.name}" requires a '
+                       'custom tangent or a rotation outside quarter turns.')
+        rotation = 0
+    rough = params.pop('alpha')
+    if isinstance(a, dict):
+        scale = _math('tmp[0] = clip(in[0], -0.99, 0.99); '
+                      'tmp[0] < 0 ? 1 / (1 + tmp[0]) : 1 - tmp[0]', a)
+    else:
+        a = min(max(a, -0.99), 0.99)
+        scale = 1 / (1 + a) if a < 0 else 1 - a
+    if isinstance(rough, dict) or isinstance(scale, dict):
+        u = _math('in[0] * in[1]', rough, scale)
+        v = _math('in[0] / in[1]', rough, scale)
+    else:
+        u, v = rough * scale, rough / scale
+    if round(4 * rotation) % 2:
+        u, v = v, u
+    params.update(alpha_u=u, alpha_v=v)
+
+
 def _convert_dielectric(export_ctx, ref, transmission_only=False):
     node = ref.node
     ior = scalar_from_socket(export_ctx, node.inputs['IOR'], stack=ref.stack)
@@ -115,6 +151,12 @@ def _convert_dielectric(export_ctx, ref, transmission_only=False):
         # Cycles does not scale transmitted radiance by 1 / eta^2, which
         # matters for single-sided panes that are crossed only once
         params['eta_scale'] = False
+    if not transmission_only:
+        _glass_axes(export_ctx, ref, params)
+        if export_ctx.use_cycles_surface:
+            # Cycles tints both lobes and interprets IOR relative to air.
+            params['specular_reflectance'] = params['specular_transmittance']
+            params['ext_ior'] = 1.0
     if transmission_only:
         # Blender's Refraction BSDF has no reflection lobe and no Fresnel
         # weight; the transmission keeps its (1 - F) factor here

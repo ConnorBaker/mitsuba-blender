@@ -3,7 +3,7 @@
 Image data is referenced without side effects on the .blend file: images
 that already exist on disk are copied verbatim, everything else (packed,
 generated or edited images) is saved through a temporary copy of the
-datablock.
+datablock or a read-only snapshot during render callbacks.
 
 Besides the registered texture converters, this module provides two helpers
 for other converters: BSDF converters call `convert_normal_input` on their
@@ -17,6 +17,7 @@ import shutil
 import bpy
 from mathutils import Euler, Matrix
 
+from ....compat import image_colorspace, set_image_data
 from ....io.exporter.export_context import ExportContext
 
 from ... import ConversionError
@@ -78,6 +79,45 @@ def _lazy_load(image):
         pass
 
 
+def _snapshot(ctx, image, alpha=False):
+    """Never create, edit or delete Blender datablocks in RenderEngine.render."""
+    import mitsuba as mi
+    import numpy as np
+
+    cache = ctx.__dict__.setdefault('exported_images', {})
+    key = (image.name_full, 'Alpha') if alpha else image.name_full
+    if key in cache:
+        return cache[key][:2]
+    if not image.has_data:
+        _lazy_load(image)
+    if not image.has_data or image.channels not in (1, 3, 4):
+        raise ImageDataError(f'No usable image data for "{image.name}"')
+    folder = os.path.join(ctx.directory, ctx.TEXTURES_FOLDER)
+    os.makedirs(folder, exist_ok=True)
+    pixels = np.empty(len(image.pixels), dtype=np.float32)
+    image.pixels.foreach_get(pixels)
+    w, h = image.size
+    pixels = pixels.reshape(h, w, image.channels)[::-1]
+    suffix = ''
+    if alpha:
+        pixels = pixels[..., 3] if image.channels == 4 else np.ones((h, w), np.float32)
+        suffix = '_alpha'
+    if image.is_float or alpha:
+        ext = '.exr'
+        raw = True
+    else:
+        # RNA exposes encoded byte channels divided by 255. Restore the
+        # original bytes and let the field decode only sRGB color data.
+        pixels = np.rint(np.clip(pixels, 0, 1) * 255).astype(np.uint8)
+        ext = '.png'
+        raw = False
+    name = _unique_name(cache, bpy.path.clean_name(image.name) + suffix + ext)
+    path = f'{ctx.TEXTURES_FOLDER}/{name}'
+    mi.Bitmap(np.ascontiguousarray(pixels)).write(os.path.join(ctx.directory, path))
+    cache[key] = (path, raw, image.is_dirty)
+    return path, raw
+
+
 def export_image(export_ctx, image):
     '''Copy or save an image into the textures subfolder of the export
     directory and return its path relative to the scene file. The Blender
@@ -95,7 +135,7 @@ def export_image(export_ctx, image):
 
     source = ''
     raw = False
-    if image.filepath_raw:
+    if image.filepath_raw and not image.packed_file:
         source = bpy.path.abspath(image.filepath_raw, library=image.library)
     # Fallback: resolve by basename when the full path doesn't exist
     # (common with scenes authored on Windows and opened on Linux)
@@ -118,6 +158,8 @@ def export_image(export_ctx, image):
             if os.path.exists(target):
                 os.chmod(target, 0o644)
             shutil.copyfile(source, target)
+    elif export_ctx.blender_result or export_ctx.use_cycles_surface:
+        return _snapshot(export_ctx, image)
     else:
 
         if not image.has_data:
@@ -135,7 +177,7 @@ def export_image(export_ctx, image):
                 elif (sibling.name.split('.')[0] == image.name.split('.')[0]
                     and sibling.size[:] == image.size[:]
                     and sibling.size[0] > 0
-                    and sibling.colorspace_settings.name == image.colorspace_settings.name):
+                    and image_colorspace(sibling) == image_colorspace(image)):
                     pass
                 else:
                     continue
@@ -166,7 +208,7 @@ def export_image(export_ctx, image):
         copy = image.copy()
         try:
             if image.is_float:
-                copy.colorspace_settings.name = 'Non-Color'
+                set_image_data(copy)
                 raw = True
             pixels = np.empty(len(image.pixels), dtype=np.float32)
             image.pixels.foreach_get(pixels)
@@ -260,6 +302,8 @@ def _vector_to_uv(export_ctx, ref):
     try:
         matrix = _uv_chain_matrix(export_ctx, node.inputs['Vector'], ref.stack)
     except ConversionError as e:
+        if export_ctx.use_cycles_surface:
+            export_ctx.scene_loss('image_mapping', str(e))
         export_ctx.log(f'{e}; ignoring the texture mapping of node '
                        f'"{node.name}"', 'WARN')
         matrix = Matrix.Identity(4)
@@ -382,7 +426,32 @@ def _convert_image_texture(export_ctx, ref, out_socket):
 
     params: dict[str, object] = {'type': 'bitmap'}
 
-    if out_socket.name == 'Alpha':
+    if export_ctx.use_cycles_surface:
+        if node.projection != 'FLAT':
+            export_ctx.scene_loss('image_projection', f'Image "{node.name}" uses '
+                                  f'{node.projection} projection instead of UV coordinates.')
+        if image.source in ('TILED', 'MOVIE', 'SEQUENCE'):
+            export_ctx.scene_loss('image_source', f'Image "{image.name}" uses '
+                                  f'{image.source}, which needs per-tile or per-frame export.')
+        if node.interpolation == 'Cubic' or node.extension == 'CLIP' or out_socket.name == 'Alpha':
+            if node.interpolation not in ('Closest', 'Linear', 'Cubic'):
+                raise ConversionError(f'Unknown interpolation {node.interpolation!r}.')
+            filename, raw = export_image(export_ctx, image)
+            colorspace = image_colorspace(image)
+            if colorspace not in _DATA_COLORSPACES and colorspace != 'sRGB':
+                export_ctx.scene_loss('image_colorspace', f'Unsupported color space {colorspace!r}.')
+            return {
+                'type': 'blender_image',
+                'filename': filename,
+                'raw': raw or colorspace in _DATA_COLORSPACES,
+                'output': out_socket.name,
+                'extension': node.extension,
+                'interpolation': node.interpolation,
+                'to_uv': _vector_to_uv(export_ctx, ref),
+            }
+    if out_socket.name == 'Alpha' and export_ctx.blender_result:
+        params['filename'], params['raw'] = _snapshot(export_ctx, image, alpha=True)
+    elif out_socket.name == 'Alpha':
         if image.channels < 4:
             raise ImageDataError(f'image "{image.name}" has no alpha channel')
 
@@ -401,7 +470,7 @@ def _convert_image_texture(export_ctx, ref, out_socket):
         try:
             # Changing the color space frees the pixel buffer of a generated
             # image, so it has to be set before the values are written.
-            alpha_img.colorspace_settings.name = 'Non-Color'
+            set_image_data(alpha_img)
             rgba = np.zeros((len(alpha), 4), dtype=np.float32)
             rgba[:, :3] = alpha[:, np.newaxis]
             rgba[:, 3] = 1.0
@@ -412,7 +481,7 @@ def _convert_image_texture(export_ctx, ref, out_socket):
         params['raw'] = True
 
     else:
-        colorspace = image.colorspace_settings.name
+        colorspace = image_colorspace(image)
         params['filename'], raw = export_image(export_ctx, image)
 
         if raw or colorspace in _DATA_COLORSPACES:
@@ -473,6 +542,8 @@ def convert_checker_texture(export_ctx, ref, out_socket):
     try:
         matrix = _uv_chain_matrix(export_ctx, node.inputs['Vector'], ref.stack)
     except ConversionError as e:
+        if export_ctx.use_cycles_surface:
+            export_ctx.scene_loss('image_mapping', str(e))
         export_ctx.log(f'{e}; ignoring the texture mapping of node '
                        f'"{node.name}"', 'WARN')
         matrix = Matrix.Identity(4)
@@ -1070,7 +1141,7 @@ def convert_environment_texture(export_ctx, ref):
     params = {'type': 'envmap'}
     params['filename'], _ = export_image(export_ctx, image)
 
-    colorspace = image.colorspace_settings.name
+    colorspace = image_colorspace(image)
     if colorspace != 'sRGB' and colorspace not in _DATA_COLORSPACES:
         export_ctx.log(
             f'Color space "{colorspace}" of image "{image.name}" is not '
