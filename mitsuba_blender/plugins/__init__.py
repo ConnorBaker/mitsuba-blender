@@ -13,7 +13,7 @@ def module_files():
     package next to a scene (see io/exporter/plugin_bundle.py).
     '''
     return [path for path in sorted(glob.glob(os.path.join(PLUGINS_DIR, '*', '*.py')))
-            if os.path.basename(path) != '__init__.py']
+            if not os.path.basename(path).startswith('_')]
 
 
 _REGISTER = re.compile(r'''\bmi\.register_\w+\(\s*['"]([^'"]+)['"]''')

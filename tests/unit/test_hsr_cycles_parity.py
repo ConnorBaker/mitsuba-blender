@@ -1,9 +1,7 @@
 """Cycles-parity behaviour ported from the HSR fork branch.
 
-Each test here pins ONE ported fix. Upstream's suite covers none of these
-four -- a grep over `tests/` for max_bounces, filter_width, hide_render
-and is_portal returned only `assert integrator['max_depth'] > 0`
--- so without them the ports are merely "no regression", not verified.
+Exercise the scene export path, including evaluated objects and the current
+packed mesh format.
 
 Provenance of the four, on the fork branch `hsr/blender52-mitsuba39`:
   f6a23d5  max_depth = max_bounces + 2
@@ -98,7 +96,7 @@ def test_collection_hide_render_is_honoured(mi_addon, fresh_scene, tmp_path):
 
     data = _export(mi_addon, tmp_path)
     names = ' '.join(str(k) for k in data.keys())
-    shapes = _of_type(data, 'serialized') + _of_type(data, 'ply')
+    shapes = _of_type(data, 'packed')
     # only the factory Cube survives
     assert len(shapes) == 1, f'{len(shapes)} shapes exported: {names}'
 
@@ -110,7 +108,7 @@ def test_visible_collection_is_still_exported(mi_addon, fresh_scene, tmp_path):
     _cube_in_collection('Shown', hide_render=False)
 
     data = _export(mi_addon, tmp_path)
-    shapes = _of_type(data, 'serialized') + _of_type(data, 'ply')
+    shapes = _of_type(data, 'packed')
     assert len(shapes) == 2
 
 

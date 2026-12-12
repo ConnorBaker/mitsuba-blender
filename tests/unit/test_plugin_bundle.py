@@ -34,7 +34,8 @@ def test_bundle_copies_used_plugins(bundle, plugins, tmp_path):
     assert state.imports == ['plugins/__init__.py']
     files = sorted(os.path.relpath(os.path.join(root, name), tmp_path / 'plugins')
                    for root, _, names in os.walk(tmp_path / 'plugins') for name in names)
-    assert files == ['__init__.py', os.path.join('textures', 'tex_noise.py')]
+    assert set(files) == {'__init__.py', os.path.join('textures', '_compat.py'),
+                          os.path.join('textures', 'tex_noise.py')}
 
     # The bundled package registers the plugin
     try:

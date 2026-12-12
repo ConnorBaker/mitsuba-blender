@@ -21,27 +21,30 @@ def register(mi, dr):
     # gradients come from a hash of the integer coordinates, so nothing is
     # stored and the same point always yields the same value.
 
-    def _rot(x, k):
-        return (x << k) | (x >> (32 - k))
+    def word(x):
+        # Scalar variants use Python integers, which do not wrap at 32 bits.
+        # The JIT's UInt32 already wraps after each operation.
+        return x & 0xffffffff if isinstance(x, int) else x
+
+    def mix(x, y, k):
+        return word((x ^ y) - ((y << k) | (y >> (32 - k))))
 
     def _hash_uint3(kx, ky, kz):
         '''Bob Jenkins' lookup3 finalisation, as Cycles uses it. The
         rotation constants are load bearing: a different mixing function
         gives structurally similar but visibly different noise.'''
         init = 0xdeadbeef + (3 << 2) + 13
-        a = mi.UInt32(init) + mi.UInt32(kx)
-        b = mi.UInt32(init) + mi.UInt32(ky)
-        c = mi.UInt32(init) + mi.UInt32(kz)
+        a = word(mi.UInt32(init) + mi.UInt32(kx))
+        b = word(mi.UInt32(init) + mi.UInt32(ky))
+        c = word(mi.UInt32(init) + mi.UInt32(kz))
 
-        c ^= b; c -= _rot(b, 14)
-        a ^= c; a -= _rot(c, 11)
-        b ^= a; b -= _rot(a, 25)
-        c ^= b; c -= _rot(b, 16)
-        a ^= c; a -= _rot(c, 4)
-        b ^= a; b -= _rot(a, 14)
-        c ^= b; c -= _rot(b, 24)
-
-        return c
+        c = mix(c, b, 14)
+        a = mix(a, c, 11)
+        b = mix(b, a, 25)
+        c = mix(c, b, 16)
+        a = mix(a, c, 4)
+        b = mix(b, a, 14)
+        return mix(c, b, 24)
 
     def _fade(t):
         '''6t^5 - 15t^4 + 10t^3: flat at both ends, so the interpolation

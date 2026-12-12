@@ -209,3 +209,15 @@ def test_unregister_takes_the_callback_back(mi_addon):
     finally:
         plugins._install_variant_callback()
     assert len(ours()) == 1
+
+
+def test_noise_wraps_at_32_bits(mi_addon):
+    """Scalar integers must give the same result as the UInt32 JIT program."""
+    import mitsuba as mi
+    import drjit as dr
+
+    assert mi.variant() == 'scalar_rgb'
+    noise = mi.load_dict({'type': 'tex_noise'})
+    si = dr.zeros(mi.SurfaceInteraction3f)
+    si.p = mi.Point3f(.12, .36, .51)
+    assert noise.eval_1(si) == pytest.approx(0.58324938, abs=2e-6)

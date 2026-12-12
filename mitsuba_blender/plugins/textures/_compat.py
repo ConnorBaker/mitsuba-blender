@@ -36,7 +36,3 @@ def texture_api(mi):
             return self.eval_3(si, active)
 
     return SurfaceColor, mi.Field
-
-
-def register(mi, dr):
-    """Module discovery also visits this shared helper."""

@@ -400,7 +400,11 @@ def _convert_area(export_ctx, b_light, matrix_world, color):
 def is_portal(b_light):
     '''Whether a Blender light is a Cycles light portal: an area light that
     emits nothing and only guides the sampling of the world background.'''
-    cycles = getattr(b_light.data, 'cycles', None)
+    # In a viewport depsgraph the evaluated Light can retain the default
+    # even after the original has been marked as a portal. Use the original
+    # switch and keep the evaluated geometry for animated transforms.
+    data = getattr(b_light.data, 'original', b_light.data)
+    cycles = getattr(data, 'cycles', None)
     return b_light.data.type == 'AREA' and \
         bool(getattr(cycles, 'is_portal', False))
 
