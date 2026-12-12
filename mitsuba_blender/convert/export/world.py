@@ -174,8 +174,11 @@ def world_visibility(b_world):
 
 def export_world(export_ctx, b_world, ignore_background=True):
     """Convert the world, including illumination under transparent film."""
+    from ...io.exporter.export_context import ExportLoss
     try:
         params = convert_world(export_ctx, b_world, ignore_background)
+    except ExportLoss:
+        raise
     except Exception as e:
         export_ctx.scene_loss('world',
             f'Failed to export the world: {e}. Skipping it.')

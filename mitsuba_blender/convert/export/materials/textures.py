@@ -186,9 +186,9 @@ def export_image(export_ctx, image):
                     sibling.buffers_free()
                     _lazy_load(sibling)
                 if sibling.has_data:
-                    export_ctx.log(f'Image "{image.name}" has no data; using'
-                        f'sibling "{sibling.name}" instead',
-                        'WARN')
+                    export_ctx.scene_loss('image_substitution',
+                        f'Image "{image.name}" has no data; using'
+                        f'sibling "{sibling.name}" instead')
                     image = sibling
                     break
 
@@ -277,9 +277,9 @@ def _uv_chain_matrix(export_ctx, socket, stack):
         return Matrix.Identity(4)
     if node.type == 'UVMAP':
         if node.uv_map:
-            export_ctx.log(
+            export_ctx.scene_loss('image_uv_layer',
                 f'UV map node "{node.name}" selects layer "{node.uv_map}", '
-                'but only the active render UV layer is exported.', 'WARN')
+                'but only the active render UV layer is exported.')
         return Matrix.Identity(4)
     if node.type == 'MAPPING':
         if node.vector_type == 'TEXTURE' or node.vector_type == 'POINT':
@@ -302,10 +302,9 @@ def _vector_to_uv(export_ctx, ref):
     try:
         matrix = _uv_chain_matrix(export_ctx, node.inputs['Vector'], ref.stack)
     except ConversionError as e:
-        if export_ctx.use_cycles_surface:
-            export_ctx.scene_loss('image_mapping', str(e))
-        export_ctx.log(f'{e}; ignoring the texture mapping of node '
-                       f'"{node.name}"', 'WARN')
+        export_ctx.scene_loss('image_mapping',
+            f'{e}; ignoring the texture mapping of node '
+            f'"{node.name}"')
         matrix = Matrix.Identity(4)
     return _to_uv_param(_FLIP @ matrix)
 
@@ -411,8 +410,9 @@ def convert_image_texture(export_ctx, ref, out_socket):
     try:
         return _convert_image_texture(export_ctx, ref, out_socket)
     except ImageDataError as e:
-        export_ctx.log(f'Image texture node "{ref.node.name}": {e}. Using the '
-                       'constant Cycles samples for a missing image.', 'WARN')
+        export_ctx.scene_loss('image_missing',
+            f'Image texture node "{ref.node.name}": {e}. Using the '
+            'constant Cycles samples for a missing image.')
         if out_socket.name == 'Alpha':
             return export_ctx.spectrum(_MISSING_ALPHA)
         return export_ctx.spectrum(_MISSING_IMAGE)
@@ -426,13 +426,13 @@ def _convert_image_texture(export_ctx, ref, out_socket):
 
     params: dict[str, object] = {'type': 'bitmap'}
 
+    if node.projection != 'FLAT':
+        export_ctx.scene_loss('image_projection', f'Image "{node.name}" uses '
+                              f'{node.projection} projection instead of UV coordinates.')
+    if image.source in ('TILED', 'MOVIE', 'SEQUENCE'):
+        export_ctx.scene_loss('image_source', f'Image "{image.name}" uses '
+                              f'{image.source}, which needs per-tile or per-frame export.')
     if export_ctx.use_cycles_surface:
-        if node.projection != 'FLAT':
-            export_ctx.scene_loss('image_projection', f'Image "{node.name}" uses '
-                                  f'{node.projection} projection instead of UV coordinates.')
-        if image.source in ('TILED', 'MOVIE', 'SEQUENCE'):
-            export_ctx.scene_loss('image_source', f'Image "{image.name}" uses '
-                                  f'{image.source}, which needs per-tile or per-frame export.')
         if node.interpolation == 'Cubic' or node.extension == 'CLIP' or out_socket.name == 'Alpha':
             if node.interpolation not in ('Closest', 'Linear', 'Cubic'):
                 raise ConversionError(f'Unknown interpolation {node.interpolation!r}.')
@@ -487,23 +487,25 @@ def _convert_image_texture(export_ctx, ref, out_socket):
         if raw or colorspace in _DATA_COLORSPACES:
             params['raw'] = True
         elif colorspace != 'sRGB':
-            export_ctx.log(
+            export_ctx.scene_loss('image_colorspace',
                 f'Color space "{colorspace}" of image "{image.name}" '
                 'is not supported; Mitsuba will interpret the file '
-                'as sRGB.', 'WARN')
+                'as sRGB.')
 
     if node.interpolation == 'Closest':
         params['filter_type'] = 'nearest'
     elif node.interpolation != 'Linear':
-        export_ctx.log(f'Interpolation {node.interpolation} of node '
-                       f'"{node.name}" is approximated by bilinear '
-                       'filtering.', 'WARN')
+        export_ctx.scene_loss('image_interpolation',
+            f'Interpolation {node.interpolation} of node '
+            f'"{node.name}" is approximated by bilinear '
+            'filtering.')
 
     if node.extension in ('EXTEND', 'CLIP'):
         params['wrap_mode'] = 'clamp'
         if node.extension == 'CLIP':
-            export_ctx.log(f'Extension mode CLIP of node "{node.name}" '
-                           'is approximated by clamping.', 'WARN')
+            export_ctx.scene_loss('image_extension',
+                f'Extension mode CLIP of node "{node.name}" '
+                'is approximated by clamping.')
 
     elif node.extension == 'MIRROR':
         params['wrap_mode'] = 'mirror'
@@ -532,20 +534,21 @@ def convert_checker_texture(export_ctx, ref, out_socket):
         scale = float(scale_input.value)
     else:
         scale = node.inputs['Scale'].default_value
-        export_ctx.log(f'The scale of checker texture node "{node.name}" '
-                       'must be a constant; using the socket value.', 'WARN')
+        export_ctx.scene_loss('checker_scale',
+            f'The scale of checker texture node "{node.name}" '
+            'must be a constant; using the socket value.')
 
     if not node.inputs['Vector'].is_linked:
-        export_ctx.log(f'Checker texture node "{node.name}" uses generated '
-                       'coordinates, which are approximated by UV '
-                       'coordinates.', 'WARN')
+        export_ctx.scene_loss('checker_coordinates',
+            f'Checker texture node "{node.name}" uses generated '
+            'coordinates, which are approximated by UV '
+            'coordinates.')
     try:
         matrix = _uv_chain_matrix(export_ctx, node.inputs['Vector'], ref.stack)
     except ConversionError as e:
-        if export_ctx.use_cycles_surface:
-            export_ctx.scene_loss('image_mapping', str(e))
-        export_ctx.log(f'{e}; ignoring the texture mapping of node '
-                       f'"{node.name}"', 'WARN')
+        export_ctx.scene_loss('image_mapping',
+            f'{e}; ignoring the texture mapping of node '
+            f'"{node.name}"')
         matrix = Matrix.Identity(4)
 
     # A Mitsuba checkerboard has 2x2 cells per to_uv period, a Blender one
@@ -965,8 +968,9 @@ def convert_tex_noise(export_ctx: ExportContext, ref: NodeRef, out_socket):
     node, stack = ref.node, ref.stack
 
     if node.noise_dimensions != '3D':
-        export_ctx.log(f'Noise node "{node.name}" is {node.noise_dimensions}; '
-                       'approximating it with 3D noise.', 'WARN')
+        export_ctx.scene_loss('noise_dimensions',
+            f'Noise node "{node.name}" is {node.noise_dimensions}; '
+            'approximating it with 3D noise.')
     if out_socket.identifier != 'Fac':
         raise ConversionError(f'the {out_socket.name} output of noise node '
                               f'"{node.name}" is not supported')
@@ -985,8 +989,9 @@ def convert_tex_noise(export_ctx: ExportContext, ref: NodeRef, out_socket):
 
     distortion = scalar_from_socket(export_ctx, node.inputs['Distortion'], stack=stack)
     if distortion != 0.0:
-        export_ctx.log(f'Noise node "{node.name}": distortion is not '
-                       'supported; ignoring it.', 'WARN')
+        export_ctx.scene_loss('noise_distortion',
+            f'Noise node "{node.name}": distortion is not '
+            'supported; ignoring it.')
 
     return params
 
@@ -1012,12 +1017,13 @@ def _wrap_normalmap(export_ctx, ref, bsdf):
                               f'{node.space} space; only tangent space is '
                               'supported')
 
-    texture = _texture_input(export_ctx, node.inputs['Color'], ref.stack)
-    if texture is None:
-        export_ctx.log(f'The color of normal map node "{node.name}" is '
-                       'constant and has no effect; ignoring it.', 'WARN')
+    if node.uv_map:
+        export_ctx.scene_loss('normal_uv_layer',
+            f'Normal Map "{node.name}" requests UV layer "{node.uv_map}". '
+            'The tangent frame uses the active render UV layer.')
+    texture = eval_color(export_ctx, node.inputs['Color'], stack=ref.stack)
+    if texture['type'] == 'rgb' and tuple(texture['value']) == (0.5, 0.5, 1.0):
         return bsdf
-
 
     if texture.get('type') == 'bitmap' and texture.get('filename'):
         img_path = texture['filename']
@@ -1033,13 +1039,14 @@ def _wrap_normalmap(export_ctx, ref, bsdf):
                         'a normal map requires an RGB image')
         except ConversionError:
             raise
-        except Exception:
-            pass
+        except (OSError, RuntimeError) as exc:
+            raise ConversionError(f'Cannot read normal map "{img_path}": {exc}') from exc
 
     if texture.get('type') == 'bitmap' and not texture.get('raw'):
-        export_ctx.log(f'The image of normal map node "{node.name}" should '
-                       'use a Non-Color space; interpreting it as raw '
-                       'data.', 'WARN')
+        export_ctx.scene_loss('normal_colorspace',
+            f'The image of normal map node "{node.name}" should '
+            'use a Non-Color space; interpreting it as raw '
+            'data.')
         texture['raw'] = True
 
     params = texture
@@ -1069,9 +1076,6 @@ def _wrap_bumpmap(export_ctx, ref, bsdf):
     texture = _texture_input(export_ctx, node.inputs['Height'], ref.stack)
     if texture is not None:
         bsdf = _bump_bsdf(export_ctx, ref, texture, bsdf)
-    else:
-        export_ctx.log(f'The height of bump node "{node.name}" is constant '
-                       'and has no effect; ignoring it.', 'WARN')
     return convert_normal_input(export_ctx, node.inputs['Normal'], bsdf,
                                 ref.stack)
 
@@ -1103,8 +1107,8 @@ def _bump_bsdf(export_ctx, ref, texture, bsdf):
 
 def convert_normal_input(export_ctx, socket, bsdf, stack=()):
     '''Wrap a converted BSDF dict in Mitsuba normalmap/bumpmap plugins
-    according to what feeds the given Normal input socket. Never raises:
-    unsupported input produces a warning and the unwrapped BSDF.'''
+    according to what feeds the given Normal input socket. An unsupported
+    normal requires explicit acceptance when guarding scene losses.'''
     try:
         node, _, node_stack = trace_source(socket, stack)
         if node is None:
@@ -1117,8 +1121,9 @@ def convert_normal_input(export_ctx, socket, bsdf, stack=()):
         raise ConversionError(f'node "{node.name}" of type {node.type} is '
                               'not supported as a normal input')
     except ConversionError as e:
-        export_ctx.log(f'{e}; ignoring the normal input of node '
-                       f'"{socket.node.name}"', 'WARN')
+        export_ctx.scene_loss('normal_input',
+            f'{e}; ignoring the normal input of node '
+            f'"{socket.node.name}"')
         return bsdf
 
 
@@ -1143,7 +1148,7 @@ def convert_environment_texture(export_ctx, ref):
 
     colorspace = image_colorspace(image)
     if colorspace != 'sRGB' and colorspace not in _DATA_COLORSPACES:
-        export_ctx.log(
+        export_ctx.scene_loss('image_colorspace',
             f'Color space "{colorspace}" of image "{image.name}" is not '
-            'supported; Mitsuba will interpret the file as sRGB.', 'WARN')
+            'supported; Mitsuba will interpret the file as sRGB.')
     return params

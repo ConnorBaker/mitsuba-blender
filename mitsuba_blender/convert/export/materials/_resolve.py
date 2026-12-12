@@ -13,6 +13,7 @@ import mitsuba as mi
 import drjit as dr
 
 from typing import NamedTuple
+from urllib.parse import quote
 from ....io.exporter.export_context import ExportContext
 from ... import ConversionError
 
@@ -89,10 +90,7 @@ def _average(texture):
     x, y = dr.meshgrid(x, x)
     si = dr.zeros(mi.SurfaceInteraction3f, dr.width(x))
     si.uv = mi.Point2f(x, y)
-    colors = texture.eval(si)
-
-    avg_color = dr.slice(dr.mean(colors, axis=None), 0)
-    return avg_color
+    return float(dr.slice(dr.mean(texture.eval_1(si)), 0))
 
 
 def _average_vector(texture):
@@ -115,8 +113,7 @@ def _average_vector(texture):
     si.uv = mi.Point2f(x, y)
 
     colors = texture.eval_3(si)
-    avg_vector = dr.slice(dr.mean(colors, axis=1), 0)
-    return avg_vector
+    return [float(dr.slice(dr.mean(c), 0)) for c in colors]
 
 def _absolutify_filenames(params, directory):
     import os
@@ -129,19 +126,32 @@ def _absolutify_filenames(params, directory):
     return params
 
 
+def _unsupported_input(export_ctx, socket, stack, result):
+    """Use an explicit socket fallback in relaxed mode only."""
+    if export_ctx.strict:
+        raise ConversionError(result.reason)
+    owner = getattr(export_ctx, 'current_material_name', None) or _owner_name(
+        NodeRef(socket.node, stack))
+    path = (owner, *(node.name for node in stack), socket.node.name, socket.identifier)
+    key = 'shader_input/' + '/'.join(quote(item, safe='') for item in path)
+    export_ctx.scene_loss(key, f'{result.reason}. Using the socket default.')
+
+
+def _host_scalar(value):
+    """Read one value on scalar and JIT variants."""
+    return float(value if isinstance(value, (float, int)) else dr.slice(value, 0))
+
+
 def scalar_from_socket(export_ctx: ExportContext, socket, stack=()) -> float:
     '''
     Average a subgraph down to a scalar for parameters Mitsuba reads as floats.
     '''
-    import numpy as np
     result = resolve(export_ctx, socket, stack=stack)
     if isinstance(result, Constant):
-        v = result.value
-        return float(v) if np.isscalar(v) else float(np.mean(v))
+        return _constant_float(result)
     if isinstance(result, Unsupported):
-        if export_ctx.strict:
-            raise ConversionError(result.reason)
-        return socket_default(socket)
+        _unsupported_input(export_ctx, socket, stack, result)
+        return _to_float(socket_default(socket))
     # Texture: build it once and average over a UV grid
     params = _absolutify_filenames(result.params, export_ctx.directory)
 
@@ -149,7 +159,11 @@ def scalar_from_socket(export_ctx: ExportContext, socket, stack=()) -> float:
 
     if not texture.is_spatially_varying():
         si = dr.zeros(mi.SurfaceInteraction3f)
-        return float(texture.eval_1(si))
+        # float() does not unwrap a size-one CUDA array.
+        return _host_scalar(texture.eval_1(si))
+    export_ctx.scene_loss('scalar_texture_average',
+        f'Approximating the spatially varying input "{socket.name}" of '
+        f'"{socket.node.name}" by its mean over a UV grid.')
     return _average(texture)
 
 
@@ -157,14 +171,12 @@ def vector_from_socket(export_ctx: ExportContext, ref, socket):
     '''
     Average a subgraph down to a vector for parameters Mitsuba reads as vector
     '''
-    import os
     result = resolve(export_ctx, socket, stack=ref.stack)
     if isinstance(result, Constant):
         return _to_vector(result.value)
     if isinstance(result, Unsupported):
-        if export_ctx.strict:
-            raise ConversionError(result.reason)
-        return socket_default(socket)
+        _unsupported_input(export_ctx, socket, ref.stack, result)
+        return _to_vector(socket_default(socket))
     params = _absolutify_filenames(result.params, export_ctx.directory)
 
     texture = mi.load_dict(params)
@@ -172,7 +184,10 @@ def vector_from_socket(export_ctx: ExportContext, ref, socket):
     if not texture.is_spatially_varying():
         si = dr.zeros(mi.SurfaceInteraction3f)
         c = texture.eval_3(si)
-        return [float(c.x), float(c.y), float(c.z)]
+        return [_host_scalar(v) for v in c]
+    export_ctx.scene_loss('vector_texture_average',
+        f'Approximating the spatially varying input "{socket.name}" of '
+        f'"{socket.node.name}" by its mean over a UV grid.')
     return _average_vector(texture)
 
 
@@ -236,8 +251,10 @@ def trace_source(socket, stack=()):
         visited.add(key)
 
         link = socket.links[0]
-        if link.is_muted or not link.is_valid:
+        if link.is_muted:
             return None, socket, stack
+        if not link.is_valid:
+            raise ConversionError(f'invalid link to "{socket.node.name}.{socket.name}"')
 
         node, source = link.from_node, link.from_socket
         # pass through
@@ -254,16 +271,16 @@ def trace_source(socket, stack=()):
         elif node.type == 'GROUP':
             tree = node.node_tree
             if tree is None:
-                return None, socket, stack
+                raise ConversionError(f'group "{node.name}" has no node tree')
 
             active = _active_output(tree)
             if active is None:
-                return None, socket, stack
+                raise ConversionError(f'group "{node.name}" has no output node')
 
             stack = stack + (node,)
             i = _index_of(node.outputs, source)
             if i is None or i >= len(active.inputs):
-                return None, socket, stack
+                raise ConversionError(f'group "{node.name}" has no matching output')
 
             socket = active.inputs[i]
 
@@ -271,13 +288,13 @@ def trace_source(socket, stack=()):
         # Group input node's output to the same position input on the group node
         elif node.type == 'GROUP_INPUT':
             if not stack:
-                return None, socket, stack
+                raise ConversionError(f'group input "{node.name}" has no parent')
             # Equivalent to stack = list(stack); outer = stack.pop()
             outer, stack = stack[-1], stack[:-1]
 
             i = _index_of(node.outputs, source)
             if i is None or i >= len(outer.inputs):
-                return None, socket, stack
+                raise ConversionError(f'group "{outer.name}" has no matching input')
 
             # outer group input socket for the node.outputs -> source link
             socket = outer.inputs[i]
@@ -336,21 +353,32 @@ def resolve(export_ctx, socket, stack=()):
         getter = _GETTERS[ref.node.type]
     else:
         fallback = _CONSTANT_FALLBACKS.get(node.bl_idname)
-        if fallback is not None:
-            export_ctx.log(f'Node "{node.name}" of type {node.bl_idname} has no Mitsuba '
-                           'equivalent; substituting a constant.', 'WARN')
-            return Constant(fallback[source.name])
+        if fallback is not None and source.name in fallback:
+            export_ctx.scene_loss('shader_constant',
+                f'Node "{node.name}" of type {node.bl_idname} has no Mitsuba '
+                'equivalent; substituting a constant.')
+            return Constant(_convert(fallback[source.name], socket.type))
 
         return Unsupported(f'node "{node.name}" of type {node.type} is not '
                        f'supported (feeding socket "{socket.name}" of node '
                        f'"{socket.node.name}")')
     if node.type == 'LIGHT_PATH':
         _warn_light_path(export_ctx, ref, source)
+    elif node.type == 'OBJECT_INFO':
+        export_ctx.scene_loss('object_info',
+            f'Object Info output "{source.name}" of "{node.name}" is '
+            'replaced by a constant across instances.')
     try:
         return Constant(_convert(getter(ref, source), socket.type))
     except _Uncastable as e:
         return Unsupported(f'{e} (feeding socket "{socket.name}" of node '
                            f'"{socket.node.name}")')
+
+
+def _constant_float(result):
+    if result.source_type == 'VECTOR' and not isinstance(result.value, (int, float)):
+        return sum(result.value[:3]) / 3.0
+    return _to_float(result.value)
 
 
 def eval_float(export_ctx, socket, default=None, stack=()):
@@ -364,17 +392,13 @@ def eval_float(export_ctx, socket, default=None, stack=()):
     source is wrapped in a mean() expression.'''
     result = resolve(export_ctx, socket, stack=stack)
     if isinstance(result, Constant):
-        if result.source_type == 'VECTOR' and not isinstance(result.value, (int, float)):
-            return sum(result.value[:3]) / 3.0
-        return _to_float(result.value)
+        return _constant_float(result)
     if isinstance(result, Texture):
         if result.source_type == 'VECTOR':
             return {'type': 'math', 'expr': 'mean(in[0])', 'in0': result.params}
         return result.params
 
-    if export_ctx.strict:
-        raise ConversionError(result.reason)
-    export_ctx.log(f'{result.reason}; using the default value', 'WARN')
+    _unsupported_input(export_ctx, socket, stack, result)
     return _to_float(default if default is not None else socket_default(socket))
 
 
@@ -388,10 +412,7 @@ def eval_color(export_ctx, socket, default=None, stack=()):
     if isinstance(result, Texture):
         return result.params
 
-    if export_ctx.strict:
-        raise ConversionError(result.reason)
-
-    export_ctx.log(f'{result.reason}; using the default color', 'WARN')
+    _unsupported_input(export_ctx, socket, stack, result)
 
     return _color_constant(export_ctx, default if default is not None
                            else socket_default(socket))
@@ -418,10 +439,7 @@ def eval_vector(export_ctx, socket, default=None, stack=()):
     if isinstance(result, Texture):
         return result.params
 
-    if export_ctx.strict:
-        raise ConversionError(result.reason)
-
-    export_ctx.log(f'{result.reason}; using the default value', 'WARN')
+    _unsupported_input(export_ctx, socket, stack, result)
     return _to_vector(default if default is not None else socket_default(socket))
 
 
@@ -556,9 +574,10 @@ def _warn_light_path(export_ctx, ref, out_socket):
         return
     export_ctx.light_path_warnings.add(key)
     value = _LIGHT_PATH_DEFAULTS.get(out_socket.name, 0.0)
-    export_ctx.log(f'"{owner}": Light Path output "{out_socket.name}" is '
-                   f'exported as {value:g}, its value for a camera ray at '
-                   'depth zero, for every ray.', 'WARN')
+    export_ctx.scene_loss('light_path',
+        f'"{owner}": Light Path output "{out_socket.name}" is '
+        f'exported as {value:g}, its value for a camera ray at '
+        'depth zero, for every ray.')
 
 _GETTERS = {
     'RGB': _get_rgb,

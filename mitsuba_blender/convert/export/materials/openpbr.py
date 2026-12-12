@@ -50,6 +50,9 @@ def _normal(ctx, ref, socket):
         return None
     marker = {}
     wrapped = convert_normal_input(ctx, socket, marker, ref.stack)
+    if wrapped is marker:
+        # A neutral normal, a constant bump or an already reported loss.
+        return None
     if wrapped.get('type') == 'normalmap' and wrapped.get('bsdf') is marker:
         return wrapped['normalmap']
     ctx.scene_loss('principled_normal', f'Could not represent "{socket.name}" of '

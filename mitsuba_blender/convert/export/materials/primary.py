@@ -115,7 +115,7 @@ def primary_material(export_ctx, mat_id):
     else:
         cache[mat_id] = mat_id
     for msg in messages:
-        export_ctx.log(f'Material "{mat_id}" on a camera-only object: {msg}, '
-                       'so the camera ray becomes a secondary ray behind it.',
-                       'WARN')
+        export_ctx.scene_loss('primary_refraction',
+            f'Material "{mat_id}" on a camera-only object: {msg}, '
+            'so the camera ray becomes a secondary ray behind it.')
     return cache[mat_id]

@@ -16,6 +16,7 @@ instead and are picked up by the socket resolver in resolve.
 import copy
 import importlib
 import pkgutil
+from urllib.parse import quote
 
 from ... import ConversionError
 from ....compat import uses_nodes
@@ -164,18 +165,19 @@ def _convert_sides(export_ctx, b_mat, ref):
     finally:
         export_ctx.backfacing = None
     if front['emitter'] != back['emitter']:
-        export_ctx.log(f'Material "{b_mat.name}": the emission differs '
-                       'between the front and the back side; exporting '
-                       'that of the front side.', 'WARN')
+        export_ctx.scene_loss('two_sided_emission',
+            f'Material "{b_mat.name}": the emission differs '
+            'between the front and the back side; exporting '
+            'that of the front side.')
     if front['bsdf'] is None or back['bsdf'] is None:
-        bsdf = front['bsdf']
+        bsdf = None
     else:
         bsdf = _front_back(front['bsdf'], back['bsdf'])
     if bsdf is None:
-        export_ctx.log(f'Material "{b_mat.name}" differs between the front '
-                       'and the back side, which can only be exported for '
-                       'opaque reflective BSDFs; exporting the front side.',
-                       'WARN')
+        export_ctx.scene_loss('two_sided_material',
+            f'Material "{b_mat.name}" differs between the front '
+            'and the back side, which can only be exported for '
+            'opaque reflective BSDFs; exporting the front side.')
         bsdf = front['bsdf']
     return {'bsdf': bsdf, 'emitter': front['emitter']}
 
@@ -187,15 +189,18 @@ def convert_material(export_ctx, b_mat):
     import os
     from ....io.exporter.export_context import ExportLoss
 
-    settings = getattr(b_mat, 'mitsuba', None)
+    original = b_mat.original
+    settings = getattr(original, 'mitsuba', None)
     external = settings and settings.materialx_file
+    previous = getattr(export_ctx, 'current_material_name', None)
+    export_ctx.current_material_name = b_mat.name_full
     try:
         if external:
             from .materialx import convert_materialx
             return convert_materialx(export_ctx, b_mat)
 
         export_ctx.bump_map_correction = getattr(
-            getattr(b_mat, 'cycles', None), 'use_bump_map_correction', True)
+            getattr(original, 'cycles', None), 'use_bump_map_correction', True)
         if not uses_nodes(b_mat):
             # HSR (ports a6557cd item 8): wrapped in `twosided`. Blender
             # shades a non-node material on BOTH faces; Mitsuba's `diffuse`
@@ -229,26 +234,28 @@ def convert_material(export_ctx, b_mat):
     except ExportLoss:
         raise
     except Exception as e:
+        if os.environ.get('MITSUBA_BLENDER_DEBUG'):
+            import traceback
+            traceback.print_exc()
+        # The UI policy selects a diagnostic or neutral fallback. The
+        # scene guard independently controls whether substitution is
+        # allowed at all. Escape arbitrary names for the comma-separated
+        # list so accepting one broken material cannot hide a second one.
         if b_mat == export_ctx.material_override:
-            export_ctx.scene_loss('material_override_dropped',
-                f'Failed to convert view-layer override "{b_mat.name}": {e}. '
-                'Exporting a fallback BSDF for the layer.')
-        elif external or export_ctx.use_cycles_surface:
-            key = 'materialx_surface' if external else 'cycles_surface'
-            export_ctx.scene_loss(key, f'Failed to convert material "{b_mat.name}": {e}. '
-                                  'A fallback BSDF changes its appearance.')
-        if export_ctx.strict:
-            if os.environ.get('MITSUBA_BLENDER_DEBUG'):
-                import traceback
-                traceback.print_exc()
-
-            export_ctx.log(f'Failed to convert material "{b_mat.name}": {e}. '
-                           'Exporting an ERROR diffuse fallback.', 'WARN')
-            return {'bsdf': copy.deepcopy(ERROR_BSDF), 'emitter': None}
+            key = 'material_override_dropped'
+        elif external:
+            key = 'materialx_surface'
         else:
-            export_ctx.log(f'Failed to convert material "{b_mat.name}": {e}. '
-                           'Exporting a diffuse fallback.', 'WARN')
-            return {'bsdf': copy.deepcopy(FALLBACK_BSDF), 'emitter': None}
+            reason = 'material_fallback' if isinstance(e, ConversionError) else 'material_error'
+            key = f'{reason}/{quote(b_mat.name_full, safe="")}'
+        kind = 'an ERROR' if export_ctx.strict else 'a neutral'
+        export_ctx.scene_loss(key,
+            f'Failed to convert material "{b_mat.name}": {e}. '
+            f'Exporting {kind} diffuse fallback.')
+        fallback = ERROR_BSDF if export_ctx.strict else FALLBACK_BSDF
+        return {'bsdf': copy.deepcopy(fallback), 'emitter': None}
+    finally:
+        export_ctx.current_material_name = previous
 
 def add_material_to_dict(export_ctx, mat_id, bsdf, emitter):
     '''Store a converted BSDF/emitter pair in the scene dict, in the layout

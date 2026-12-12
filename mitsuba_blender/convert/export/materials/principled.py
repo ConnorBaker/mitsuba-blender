@@ -61,8 +61,9 @@ def _emitter(export_ctx, ref):
                 'twosided' : True,
                 }
     if isinstance(result, Unsupported):
-        export_ctx.log(f'{result.reason}; ignoring the emission of node '
-                       f'"{node.name}"', 'WARN')
+        export_ctx.scene_loss('principled_emission',
+            f'{result.reason}; ignoring the emission of node '
+            f'"{node.name}"')
         return None
     radiance = [c * strength for c in result.value[:3]]
     if max(radiance) == 0.0:

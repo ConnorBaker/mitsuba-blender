@@ -33,8 +33,9 @@ def convert_diffuse(export_ctx, ref):
     node = ref.node
     roughness = node.inputs['Roughness']
     if roughness.is_linked or roughness.default_value > 0.0:
-        export_ctx.log(f'Mitsuba has no rough diffuse BSDF; ignoring the '
-                       f'roughness of node "{node.name}".', 'WARN')
+        export_ctx.scene_loss('diffuse_roughness',
+            f'Mitsuba has no rough diffuse BSDF; ignoring the '
+            f'roughness of node "{node.name}".')
     bsdf = {
         'type': 'twosided',
         'bsdf': {
@@ -53,16 +54,16 @@ def convert_glossy(export_ctx, ref):
     anisotropy = min(max(anisotropy, -0.99), 0.99)
     rotation = node.inputs['Rotation']
     if rotation.is_linked or rotation.default_value != 0.0:
-        export_ctx.log(f'Glossy node "{node.name}": anisotropy rotation is '
-                       'not supported; ignoring it.', 'WARN')
+        export_ctx.scene_loss('glossy_rotation',
+            f'Glossy node "{node.name}": anisotropy rotation is '
+            'not supported; ignoring it.')
 
     if isinstance(alpha, float) and alpha == 0.0:
         params = {'type': 'conductor'}
     else:
         if node.distribution not in _HANDLED_DISTRIBUTION:
-            export_ctx.log(
-                f'Approximating distribution "{node.distribution}" with "{_DISTRIBUTIONS[node.distribution]}".',
-                'WARN')
+            export_ctx.scene_loss('glossy_distribution',
+                f'Approximating distribution "{node.distribution}" with "{_DISTRIBUTIONS[node.distribution]}".')
 
         params = {
             'type': 'roughconductor',
@@ -71,9 +72,10 @@ def convert_glossy(export_ctx, ref):
         if abs(anisotropy) < 1e-4:
             params['alpha'] = alpha
         elif not isinstance(alpha, float):
-            export_ctx.log(f'Glossy node "{node.name}": anisotropy is not '
-                           'supported with a textured roughness; ignoring '
-                           'it.', 'WARN')
+            export_ctx.scene_loss('glossy_anisotropy',
+                f'Glossy node "{node.name}": anisotropy is not '
+                'supported with a textured roughness; ignoring '
+                'it.')
             params['alpha'] = alpha
         else:
             # Cycles' anisotropy mapping: the aspect ratio stretches alpha
@@ -135,9 +137,8 @@ def _convert_dielectric(export_ctx, ref, transmission_only=False):
         params = {'type': 'thindielectric' if ior == 1.0 else 'dielectric'}
     else:
         if node.distribution not in _HANDLED_DISTRIBUTION:
-            export_ctx.log(
-                f'Approximating distribution "{node.distribution}" with "{_DISTRIBUTIONS[node.distribution]}".',
-                'WARN')
+            export_ctx.scene_loss('glass_distribution',
+                f'Approximating distribution "{node.distribution}" with "{_DISTRIBUTIONS[node.distribution]}".')
 
         params = {
             'type': 'roughdielectric',
@@ -171,9 +172,10 @@ def convert_glass(export_ctx, ref):
 
 @node_converter('BSDF_REFRACTION')
 def convert_refraction(export_ctx, ref):
-    export_ctx.log(f'Refraction node "{ref.node.name}": Mitsuba has no '
-                   'Fresnel-free refraction; the transmission keeps its '
-                   '(1 - F) factor.', 'WARN')
+    export_ctx.scene_loss('refraction_fresnel',
+        f'Refraction node "{ref.node.name}": Mitsuba has no '
+        'Fresnel-free refraction; the transmission keeps its '
+        '(1 - F) factor.')
     return _convert_dielectric(export_ctx, ref, transmission_only=True)
 
 
@@ -184,9 +186,10 @@ def convert_transparent(export_ctx, ref):
     if isinstance(result, Constant):
         color = result.value[:3]
     else:
-        export_ctx.log(f'Transparent node "{node.name}": only constant '
-                       'colors are supported; using the socket value. '
-                       'Consider using a Mix Shader instead.', 'WARN')
+        export_ctx.scene_loss('transparent_color',
+            f'Transparent node "{node.name}": only constant '
+            'colors are supported; using the socket value. '
+            'Consider using a Mix Shader instead.')
         color = tuple(node.inputs['Color'].default_value)[:3]
     if min(color) == 1.0:
         return {'type': 'null'}
@@ -207,8 +210,9 @@ def convert_translucent(export_ctx, ref):
     # Mitsuba has no standalone diffuse transmitter; principledthin with
     # full diffuse transmission is the closest match
     node = ref.node
-    export_ctx.log(f'Approximating Translucent node "{node.name}" with a '
-                   'thin principled BSDF.', 'WARN')
+    export_ctx.scene_loss('translucent_bsdf',
+        f'Approximating Translucent node "{node.name}" with a '
+        'thin principled BSDF.')
     bsdf = {
         'type': 'principledthin',
         'base_color': eval_color(export_ctx, node.inputs['Color'], stack=ref.stack),
