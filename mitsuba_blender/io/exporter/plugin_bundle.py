@@ -2,7 +2,7 @@
 Copies the Python plugins that an exported scene uses next to the scene.
 
 The export directory receives a partial copy of the ``mitsuba_blender.plugins``
-package in ``plugins/``: its ``__init__.py``, the modules providing the plugins
+package in ``plugins/`` with a one-shot registrar, the plugin modules
 of the scene, and the modules these import. The scene imports the package via
 ``<import filename="plugins/__init__.py"/>``, which registers the plugins of
 all copied modules. Exported scenes thereby keep working when the addon's
@@ -56,8 +56,16 @@ def bundle_plugins(state, directory):
     if not files:
         return
 
-    for path in files | {os.path.join(plugins.PLUGINS_DIR, '__init__.py')}:
+    for path in files:
         target = os.path.join(folder, os.path.relpath(path, plugins.PLUGINS_DIR))
         os.makedirs(os.path.dirname(target), exist_ok=True)
         shutil.copyfile(path, target)
+    # Scene imports are transient packages. Mitsuba removes their modules
+    # after loading, so they must never install a variant callback. Generate
+    # a one-shot registrar for the selected plugins and their dependencies.
+    with open(os.path.join(folder, '__init__.py'), 'w', encoding='utf-8') as f:
+        f.write('import importlib\nimport drjit as dr\nimport mitsuba as mi\n')
+        for path in sorted(files.intersection(plugins.module_files())):
+            name = os.path.relpath(path, plugins.PLUGINS_DIR)[:-3].replace(os.sep, '.')
+            f.write(f"importlib.import_module('.{name}', __name__).register(mi, dr)\n")
     state.imports += [f'{FOLDER}/__init__.py']

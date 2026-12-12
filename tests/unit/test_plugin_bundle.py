@@ -37,10 +37,12 @@ def test_bundle_copies_used_plugins(bundle, plugins, tmp_path):
     assert set(files) == {'__init__.py', os.path.join('textures', '_compat.py'),
                           os.path.join('textures', 'tex_noise.py')}
 
-    # The bundled package registers the plugin
+    # The scene's transient package must not survive as a variant callback.
+    before = set(mi.detail._variant_callbacks)
     try:
         mi.load_dict({'type': 'scene', 'ext': {'type': 'import', 'filename':
                       str(tmp_path / 'plugins' / '__init__.py')}})
+        assert set(mi.detail._variant_callbacks) == before
         texture = mi.load_dict({'type': 'tex_noise'})
         assert type(texture).__module__.startswith('_mitsuba_import_')
     finally:
