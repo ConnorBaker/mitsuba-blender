@@ -176,6 +176,8 @@ def _emission(name, color):
 
 def test_effective_materials_and_layer_reuse(hsr_cuda_scene, tmp_path):
     exporter, scene = hsr_cuda_scene
+    # The startup light has a radius and contributes its own shape.
+    bpy.data.objects['Light'].hide_render = True
     cube = bpy.data.objects['Cube']
     cube.data.materials.clear()
     emissive = _emission('Emitter', (1, 0, 0))

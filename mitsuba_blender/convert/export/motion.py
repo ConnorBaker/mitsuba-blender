@@ -70,9 +70,12 @@ def _key(instance):
 
 
 def _steps(instance):
-    owners = [instance.object]
+    # Cycles' RNA properties can be changed without tagging the object
+    # for evaluation. Read those switches from the source datablocks.
+    # The shutter poses and deformation signatures still use the graph.
+    owners = [instance.object.original]
     if instance.is_instance:
-        owners.append(instance.parent)
+        owners.append(instance.parent.original)
     settings = [getattr(obj, 'cycles', None) for obj in owners]
     if not all(getattr(s, 'use_motion_blur', True) for s in settings):
         return 0, False
