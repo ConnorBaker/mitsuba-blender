@@ -65,7 +65,8 @@ spends samples on directions that a profile darkens.
 The ``visibility`` property of the shape applies to all of its lights. The
 emitter's sampling weight defaults to the number of lights, so that the
 scene chooses the shape as often as it would choose that many separate
-emitters. RGB variants only. Fireflies from these lights are handled by the
+emitters. Spectral variants upsample each light's linear RGB radiance
+as a Mitsuba D65 emitter. Fireflies from these lights are handled by the
 ``clamp_direct`` / ``clamp_indirect`` properties of the integrator, which
 the exporter takes from the scene's Cycles settings.
 
@@ -305,9 +306,6 @@ def register(mi, dr):
 
     class CyclesLights(mi.Shape):
         def __init__(self, props):
-            if mi.is_spectral:
-                raise RuntimeError('cycles_lights: only RGB variants are '
-                                   'supported')
             records, frames = [], []
             i = 0
             while f'p{i}' in props:
@@ -357,6 +355,17 @@ def register(mi, dr):
                 first, count = int(nodes[c, 12]), int(nodes[c, 13])
                 data[first:first + count, 13] = c
             data = data.astype(np.float32)
+
+            if mi.is_spectral:
+                # Match Mitsuba's D65Spectrum normalization. Keep the sorted
+                # order and leave RGB power in the importance sampling tree.
+                # Fetch the spectral model once per light, outside JIT loops.
+                model = np.empty((self.n, 4), dtype=np.float32)
+                for j, rgb in enumerate(data[:, 4:7]):
+                    factor = float(2.0 * max(rgb)) or 1.0
+                    coeff = mi.srgb_model_fetch(mi.ScalarColor3f(rgb / factor))
+                    model[j] = [*coeff, factor]
+                self.spectra = model if scalar else mi.Float(model.ravel())
 
             self.count = dr.opaque(mi.UInt32, self.n)
             self.cluster_count = dr.opaque(mi.UInt32, len(clusters))
@@ -478,13 +487,27 @@ def register(mi, dr):
             return dr.select(rec[7] > 0.5, smoothstep((z - rec[11]) * rec[12]),
                              1.0)
 
-        def emission(self, index, w, active=True):
+        def emission(self, index, w, active=True, wavelengths=None):
             '''Radiance of light ``index`` towards the direction ``w``
             (from the light to the receiver)'''
             rec = self._load(index, active)
-            value = mi.Color3f(rec[4], rec[5], rec[6]) * self._falloff(rec, w)
+            if mi.is_spectral:
+                if scalar:
+                    model = self.spectra[min(int(index), self.n - 1)]
+                else:
+                    model = dr.gather(mi.ArrayXf, self.spectra, index, active,
+                                      shape=(4, self.n))
+                coeff = mi.Color3f(model[0], model[1], model[2])
+                d65 = mi.UnpolarizedSpectrum([mi.cie_d65(l)
+                                              for l in wavelengths])
+                value = mi.srgb_model_eval(coeff, wavelengths) * model[3] * d65
+            else:
+                value = mi.Color3f(rec[4], rec[5], rec[6])
+            value *= self._falloff(rec, w)
             if self.use_profiles:
                 value *= self._ies_factor(index, rec, w, active)
+            if mi.is_polarized:
+                return mi.mueller.depolarizer(value)
             return value
 
         # Light selection
@@ -717,13 +740,14 @@ def register(mi, dr):
             # The direction from the light to the receiver is the one the
             # ray came from
             return self.get_shape().emission(
-                si.prim_index, si.to_world(si.wi), active)
+                si.prim_index, si.to_world(si.wi), active, si.wavelengths)
 
         def sample_direction(self, it, sample, active=True):
             shape = self.get_shape()
             ds = shape.sample_direction(it, sample, active)
             active = active & (ds.pdf > 0.0)
-            spec = shape.emission(mi.UInt32(ds.uv.x), -ds.d, active)
+            spec = shape.emission(mi.UInt32(ds.uv.x), -ds.d, active,
+                                  it.wavelengths)
             ds.emitter = emitter_ptr(self)
             return ds, dr.select(active, spec / ds.pdf, 0.0)
 
@@ -731,10 +755,21 @@ def register(mi, dr):
             return self.get_shape().pdf_direction(it, ds, active)
 
         def eval_direction(self, it, ds, active=True):
-            return self.get_shape().emission(mi.UInt32(ds.uv.x), -ds.d, active)
+            return self.get_shape().emission(
+                mi.UInt32(ds.uv.x), -ds.d, active, it.wavelengths)
 
         def sample_wavelengths(self, si, sample, active=True):
-            return dr.zeros(mi.Wavelength), mi.Spectrum(1.0)
+            if mi.is_spectral:
+                wavelengths, weight = mi.sample_rgb_spectrum(
+                    mi.sample_shifted(sample))
+                local = mi.SurfaceInteraction3f(si)
+                local.wavelengths = wavelengths
+                spec = self.eval(local, active)
+                if mi.is_polarized:
+                    return wavelengths, mi.mueller.depolarizer(
+                        mi.unpolarized_spectrum(spec) * weight)
+                return wavelengths, spec * weight
+            return dr.zeros(type(si.wavelengths)), self.eval(si, active)
 
         def bbox(self):
             return self.get_shape().bbox()

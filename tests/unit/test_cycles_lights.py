@@ -467,3 +467,63 @@ def test_ies_profile(plugins, mi_addon, variant):
         pdf = float(ds.pdf if variant == 'scalar_rgb' else ds.pdf[0])
         value = weight[0] if variant == 'scalar_rgb' else weight[0][0]
         assert float(value) * pdf == pytest.approx(expected, rel=2e-3, abs=1e-3)
+
+
+@pytest.mark.parametrize('variant', [
+    'scalar_spectral', 'scalar_spectral_polarized',
+    'cuda_ad_spectral', 'cuda_ad_spectral_polarized',
+])
+def test_finite_radius_emission_matches_d65(plugins, variant):
+    """Direct, directional and sampled estimates must use the same spectrum."""
+    import drjit as dr
+    import mitsuba as mi
+    if variant not in mi.variants():
+        pytest.skip(f'{variant} unavailable')
+    if variant.startswith('cuda') and not dr.has_backend(dr.JitBackend.CUDA):
+        pytest.skip('No CUDA device')
+    previous = mi.variant()
+    try:
+        mi.set_variant(variant)
+        plugins.register_plugins()
+        radius = 0.21
+        for power in ((80.0, 5.0, 2.5), (0.1, 4.0, 1.0), (0.0, 0.0, 0.0)):
+            shape = mi.load_dict({
+                'type': 'cycles_lights', 'p0': [0, 0, 0], 'r0': radius,
+                'power0': {'type': 'rgb', 'value': list(power)},
+            })
+            emitter = shape.emitter()
+            si = dr.zeros(mi.SurfaceInteraction3f)
+            si.sh_frame = mi.Frame3f(mi.Vector3f(0, 0, 1))
+            si.wi = mi.Vector3f(0, 0, 1)
+            si.wavelengths = mi.UnpolarizedSpectrum(389, 456, 572, 711)
+            color = mi.ScalarColor3f(*power) / (4 * math.pi**2 * radius**2)
+            reference = mi.load_dict({'type': 'd65', 'color': color})
+
+            def check(spec, scale=1.0):
+                result = np.array(mi.unpolarized_spectrum(spec) * scale)
+                truth = np.array(reference.eval(si))
+                assert np.isfinite(result).all()
+                assert np.allclose(result, truth, rtol=3e-5, atol=1e-6)
+                if mi.is_polarized:
+                    extra = np.array(spec).copy()
+                    extra[0, 0] = 0
+                    assert not extra.any()
+
+            check(emitter.eval(si))
+            wav, spec = emitter.sample_wavelengths(si, mi.Float(0.4))
+            si.wavelengths = wav
+            check(spec, mi.pdf_rgb_spectrum(wav))
+            receiver = dr.zeros(mi.Interaction3f)
+            receiver.p = mi.Point3f(0, 0, 3)
+            receiver.wavelengths = wav
+            ds, weight = emitter.sample_direction(
+                receiver, mi.Point2f(0.45, 0.39))
+            if any(power):
+                assert np.array(ds.pdf).min() > 0
+                check(weight, ds.pdf)
+                check(emitter.eval_direction(receiver, ds))
+            else:
+                assert not np.array(weight).any()
+                assert not np.array(ds.pdf).any()
+    finally:
+        mi.set_variant(previous)

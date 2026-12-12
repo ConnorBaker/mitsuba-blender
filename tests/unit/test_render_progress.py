@@ -113,7 +113,7 @@ def test_f12_cancel_does_not_deadlock(mi_addon, fresh_scene):
     assert elapsed < 45.0, f'canceled F12 render took {elapsed:.1f}s'
 
 
-def test_f12_spectral_light_error_and_recovery(mi_addon, fresh_scene):
+def test_f12_spectral_lights_with_and_without_radius(mi_addon, fresh_scene):
     import mitsuba as mi
     variant = next((v for v in mi.variants()
                     if v.startswith('scalar_spectral')), None)
@@ -128,8 +128,7 @@ def test_f12_spectral_light_error_and_recovery(mi_addon, fresh_scene):
     light = next(obj.data for obj in scene.objects if obj.type == 'LIGHT')
     light.shadow_soft_size = 0.25
     try:
-        with pytest.raises(RuntimeError, match='require an RGB Mitsuba variant'):
-            bpy.ops.render.render()
+        assert bpy.ops.render.render() == {'FINISHED'}
         assert light.shadow_soft_size == 0.25
         assert scene.mitsuba.variant == variant
         light.shadow_soft_size = 0

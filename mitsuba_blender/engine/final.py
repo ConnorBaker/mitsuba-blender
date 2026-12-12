@@ -107,10 +107,10 @@ class MitsubaRenderEngine(bpy.types.RenderEngine):
     # This is the method called by Blender for both final renders (F12) and
     # small preview for materials, world and lights.
     def render(self, depsgraph):
-        import mitsuba as mi
+        from mitsuba import set_variant
         from bpy_extras.io_utils import axis_conversion
         b_scene = depsgraph.scene
-        mi.set_variant(b_scene.mitsuba.variant)
+        set_variant(b_scene.mitsuba.variant)
         from ..plugins import register_plugins
         register_plugins()
 
@@ -127,15 +127,6 @@ class MitsubaRenderEngine(bpy.types.RenderEngine):
         self.converter.export_ctx.axis_mat = axis_conversion(to_forward='-Z', to_up='Y').to_4x4()
         self.converter.export_ctx.strict = b_scene.mitsuba.export_mode == 'strict'
         self.converter.scene_to_dict(depsgraph)
-        # A finite-radius point/spot light or an IES profile requires
-        # cycles_lights. Fail before constructing the RGB-only Python
-        # shape inside the renderer, without altering the exported light.
-        if mi.is_spectral and self.converter.export_ctx.cycles_lights:
-            self.report({'ERROR'},
-                        'Point and spot lights with a radius or an IES profile '
-                        'require an RGB Mitsuba variant. Select RGB or use '
-                        'zero-radius lights without IES profiles.')
-            return
         mts_scene = self.converter.dict_to_scene()
 
         sensor = mts_scene.sensors()[0]
