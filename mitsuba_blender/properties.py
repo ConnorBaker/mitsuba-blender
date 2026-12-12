@@ -1,4 +1,5 @@
 import ast
+import inspect
 
 import bpy
 from bpy.props import (
@@ -18,7 +19,10 @@ class MitsubaPluginProps:
 
     @classmethod
     def prop_names(cls):
-        return tuple(cls.__dict__.get('__annotations__', ()))
+        # Python 3.14 can defer annotations and store only an annotation
+        # function in the class mapping. Read the class's own declarations
+        # through the public API even after Blender has registered the type.
+        return tuple(inspect.get_annotations(cls))
 
     def draw(self, layout):
         for name in self.prop_names():
