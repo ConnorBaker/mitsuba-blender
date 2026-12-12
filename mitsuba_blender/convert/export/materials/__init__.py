@@ -6,8 +6,8 @@ where `ref` is a resolve.NodeRef pairing the shader node with the group
 instance path it was reached through, and returns either a Mitsuba BSDF
 dict, or a {'bsdf': dict, 'emitter': dict|None} pair when the node
 (also) emits light. Converters signal failure by raising ConversionError;
-convert_material catches everything and substitutes an error BSDF, so a
-broken material never aborts an export.
+convert_material substitutes an error BSDF unless a scene-loss guard
+requests an explicit refusal.
 
 Texture-producing nodes register with @texture_converter('<node.type>')
 instead and are picked up by the socket resolver in resolve.
@@ -185,7 +185,17 @@ def convert_material(export_ctx, b_mat):
     'emitter': dict|None}. An unlinked Surface is a black BSDF. A failing
     view-layer override would change the entire scene and can be fatal.'''
     import os
+    from ....io.exporter.export_context import ExportLoss
+
+    settings = getattr(b_mat, 'mitsuba', None)
+    external = settings and settings.materialx_file
     try:
+        if external:
+            from .materialx import convert_materialx
+            return convert_materialx(export_ctx, b_mat)
+
+        export_ctx.bump_map_correction = getattr(
+            getattr(b_mat, 'cycles', None), 'use_bump_map_correction', True)
         if not uses_nodes(b_mat):
             # HSR (ports a6557cd item 8): wrapped in `twosided`. Blender
             # shades a non-node material on BOTH faces; Mitsuba's `diffuse`
@@ -216,11 +226,17 @@ def convert_material(export_ctx, b_mat):
         if _uses_backfacing(b_mat.node_tree):
             return _convert_sides(export_ctx, b_mat, ref)
         return convert_shader_node(export_ctx, ref)
+    except ExportLoss:
+        raise
     except Exception as e:
         if b_mat == export_ctx.material_override:
             export_ctx.scene_loss('material_override_dropped',
                 f'Failed to convert view-layer override "{b_mat.name}": {e}. '
                 'Exporting a fallback BSDF for the layer.')
+        elif external or export_ctx.use_cycles_surface:
+            key = 'materialx_surface' if external else 'cycles_surface'
+            export_ctx.scene_loss(key, f'Failed to convert material "{b_mat.name}": {e}. '
+                                  'A fallback BSDF changes its appearance.')
         if export_ctx.strict:
             if os.environ.get('MITSUBA_BLENDER_DEBUG'):
                 import traceback

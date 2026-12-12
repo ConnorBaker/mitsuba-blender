@@ -126,6 +126,7 @@ class SceneConverter:
         ctx = self.export_ctx
         b_scene = depsgraph.scene
         layer = depsgraph.view_layer
+        ctx.use_cycles_surface = b_scene.mitsuba.use_cycles_surface
         override = layer.material_override
         if override is not None:
             ctx.material_override = override.evaluated_get(depsgraph)
@@ -175,6 +176,14 @@ class SceneConverter:
             evaluated_obj = object_instance.object
             object_type = evaluated_obj.type
             if object_type in {'MESH', 'FONT', 'SURFACE', 'META'}:
+                if (evaluated_obj.is_holdout or
+                    (not object_instance.is_instance and
+                     evaluated_obj.original.holdout_get(view_layer=layer))):
+                    ctx.scene_loss('holdout', f'Holdout on "{evaluated_obj.name}" '
+                                   'requires a matte in the camera alpha channel.')
+                if evaluated_obj.is_shadow_catcher:
+                    ctx.scene_loss('shadow_catcher', f'Shadow catcher "{evaluated_obj.name}" '
+                                   'cannot be rendered as ordinary geometry.')
                 geometry.count_instance(object_instance)
             elif object_type == 'CAMERA':
                 # When rendering inside blender, export only the active camera

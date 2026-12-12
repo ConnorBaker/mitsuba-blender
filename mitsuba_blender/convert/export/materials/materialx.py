@@ -1,0 +1,55 @@
+"""MaterialX surface substitution without editing Blender node trees."""
+
+import hashlib
+from pathlib import Path
+import shutil
+
+import bpy
+
+from ... import ConversionError
+from .openpbr import require_rgb
+
+
+def _copy_images(params, root, subfolder, copied, visited):
+    """Resolve a self-contained resource set for XML and direct loading."""
+    if id(params) in visited:
+        return
+    visited.add(id(params))
+    for name, value in params.items():
+        if isinstance(value, dict):
+            _copy_images(value, root, subfolder, copied, visited)
+        elif name == 'filename':
+            path = Path(value).resolve(strict=True)
+            if path not in copied:
+                with path.open('rb') as source:
+                    digest = hashlib.file_digest(source, 'sha256').hexdigest()
+                relative = Path(subfolder) / ('mx-' + digest + path.suffix.lower())
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target != path:
+                    shutil.copyfile(path, target)
+                copied[path] = relative.as_posix()
+            params[name] = copied[path]
+
+
+def convert_materialx(ctx, material):
+    require_rgb('open_pbr_surface')
+    from mitsuba.python.materialx import load_materialx
+
+    settings = material.mitsuba
+    medium_handled = f'mat-{material.name}' in getattr(ctx, 'volume_materials', {})
+    if material.node_tree is not None and not medium_handled:
+        output = material.node_tree.get_output_node('CYCLES')
+        if output is not None and output.inputs['Volume'].is_linked:
+            raise ConversionError('A Blender Volume connection cannot be replaced by a '
+                                  'MaterialX surface. Keep the volume conversion explicit.')
+    path = bpy.path.abspath(settings.materialx_file, library=material.library)
+    result = load_materialx(
+        path, material=settings.materialx_material or None,
+        translate_standard_surface=settings.translate_standard_surface,
+        layer_model='cycles' if settings.use_cycles_layers else 'openpbr',
+        luminance_scale=settings.luminance_scale or None,
+    )
+    _copy_images(result, Path(ctx.directory), ctx.TEXTURES_FOLDER, {}, set())
+    result.setdefault('emitter', None)
+    return result

@@ -387,6 +387,12 @@ class MitsubaRenderSettings(PropertyGroup):
                     'on Mitsuba path tracers. Requires the paired renderer',
         default=False)
 
+    use_cycles_surface: BoolProperty(
+        name='Use Cycles Surface Model',
+        description='Use the paired RGB Blender Principled shader including '
+                    'colored specular, sheen, diffuse roughness and independent coat normals',
+        default=False)
+
     custom_integrator: StringProperty(
         name='Custom Integrator (dict)',
         description='Python dict literal used verbatim as the integrator, '
@@ -415,6 +421,42 @@ class MitsubaRenderSettings(PropertyGroup):
     @classmethod
     def unregister(cls):
         del bpy.types.Scene.mitsuba
+
+
+class MitsubaMaterialSettings(PropertyGroup):
+    materialx_file: StringProperty(
+        name='MaterialX File',
+        description='Use a MaterialX surface for this material in Mitsuba. '
+                    'Leave empty to convert the Blender surface',
+        subtype='FILE_PATH')
+
+    materialx_material: StringProperty(
+        name='Material Name',
+        description='Material to select in a multi-material document')
+
+    translate_standard_surface: BoolProperty(
+        name='Translate Standard Surface',
+        description='Allow the MaterialX library’s approximate conversion to OpenPBR',
+        default=False)
+
+    use_cycles_layers: BoolProperty(
+        name='Use Cycles Coat and Fuzz',
+        description='Allow the Cycles approximation for coat and fuzz attenuation',
+        default=False)
+
+    luminance_scale: FloatProperty(
+        name='Radiance per Nit',
+        description='Scene radiance of one nit for emission. Zero refuses emissive materials',
+        min=0.0, default=0.0)
+
+    @classmethod
+    def register(cls):
+        bpy.types.Material.mitsuba = PointerProperty(
+            name='Mitsuba Material Settings', type=cls)
+
+    @classmethod
+    def unregister(cls):
+        del bpy.types.Material.mitsuba
 
 
 class MitsubaCameraSettings(PropertyGroup):
@@ -473,6 +515,7 @@ classes = (
     MitsubaLanczosProps,
     MitsubaAvailableRfilters,
     MitsubaRenderSettings,
+    MitsubaMaterialSettings,
     MitsubaCameraSettings,
 )
 

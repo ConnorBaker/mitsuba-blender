@@ -58,6 +58,27 @@ class MITSUBA_RENDER_PT_film(MitsubaPanel, bpy.types.Panel):
             layout.prop(context.view_layer, 'world_override')
 
 
+class MITSUBA_MATERIAL_PT_materialx(MitsubaPanel, bpy.types.Panel):
+    bl_idname = 'MITSUBA_MATERIAL_PT_materialx'
+    bl_label = 'MaterialX Surface'
+    bl_context = 'material'
+
+    @classmethod
+    def poll(cls, context):
+        return super().poll(context) and context.material is not None
+
+    def draw(self, context):
+        layout = self.layout
+        settings = context.material.mitsuba
+        layout.prop(settings, 'materialx_file')
+        if settings.materialx_file:
+            layout.label(text='Replaces the Blender surface in Mitsuba', icon='INFO')
+            layout.prop(settings, 'materialx_material')
+            layout.prop(settings, 'translate_standard_surface')
+            layout.prop(settings, 'use_cycles_layers')
+            layout.prop(settings, 'luminance_scale')
+
+
 class MITSUBA_CAMERA_PT_sampler(MitsubaPanel, bpy.types.Panel):
     bl_idname = 'MITSUBA_CAMERA_PT_sampler'
     bl_label = 'Sampler'
@@ -99,6 +120,7 @@ def draw_device(self, context):
     layout.column().prop(context.scene.mitsuba, 'variant')
     layout.column().prop(context.scene.mitsuba, 'export_mode')
     layout.column().prop(context.scene.mitsuba, 'blender_triangulation')
+    layout.column().prop(context.scene.mitsuba, 'use_cycles_surface')
 
 
 def get_compatible_panels():
@@ -119,6 +141,7 @@ def get_compatible_panels():
 classes = (
     MITSUBA_RENDER_PT_integrator,
     MITSUBA_RENDER_PT_film,
+    MITSUBA_MATERIAL_PT_materialx,
     MITSUBA_CAMERA_PT_sampler,
     MITSUBA_CAMERA_PT_rfilter,
 )
