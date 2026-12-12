@@ -13,8 +13,11 @@ class MitsubaSceneRenderer:
 
     def _bitmap_extract(self, bmp, require_variance=True):
         """Extract mean and variance images from moment integrator AOVs."""
+        mean, variance, _ = self._moments(bmp, require_variance)
+        return mean, variance
+
+    def _moments(self, bmp, require_variance=True):
         from mitsuba import Bitmap, Struct
-        # AOVs from the moment integrator are in XYZ (float32)
         split = bmp.split()
         if len(split) == 1:
             if require_variance:
@@ -24,14 +27,33 @@ class MitsubaSceneRenderer:
             b_root = split[0][1]
             if b_root.channel_count() >= 3 and b_root.pixel_format() != Bitmap.PixelFormat.XYZ:
                 b_root = b_root.convert(Bitmap.PixelFormat.XYZ, Struct.Type.Float32, False)
-            return np.array(b_root, copy=True), None
+            return np.array(b_root, copy=True), None, b_root.pixel_format()
+        layers = dict(split)
+        if 'm2' in layers and '<root>' in layers:
+            # Current films write moments in the film's native channels.
+            first, second = layers['<root>'], layers['m2']
         else:
-            # Check which split contains moments - it may not be the first one after root
-            m2_index = 1 if split[1][0].startswith('m2_') else 2
-            mean_index = 2 if m2_index == 1 else 1
-            img = np.array(split[mean_index][1], copy=False)
-            img_m2 = np.array(split[m2_index][1], copy=False)
-            return img, img_m2 - img * img
+            # Earlier moment integrators used a named XYZ pair.
+            pairs = [(layers[name[3:]], value) for name, value in split
+                     if name.startswith('m2_') and name[3:] in layers]
+            if len(pairs) != 1:
+                raise ValueError(f'Expected one moment pair in {list(layers)}')
+            first, second = pairs[0]
+
+        # A linear color transform of the second moment would also need
+        # cross moments. Run the statistical test in the original basis.
+        if first.pixel_format() != second.pixel_format():
+            raise ValueError('First and second moments use different channels')
+        fmt = first.pixel_format()
+        if fmt in (Bitmap.PixelFormat.RGB, Bitmap.PixelFormat.RGBA):
+            basis = Bitmap.PixelFormat.RGB
+        elif fmt in (Bitmap.PixelFormat.XYZ, Bitmap.PixelFormat.XYZA):
+            basis = Bitmap.PixelFormat.XYZ
+        else:
+            raise ValueError(f'Unsupported moment format {fmt}')
+        img = np.array(first, copy=True)[..., :3]
+        img_m2 = np.array(second, copy=False)[..., :3]
+        return img, img_m2 - img * img, basis
 
     def render_scene(self, scene_file, **kwargs):
         from mitsuba import load_file
@@ -40,9 +62,7 @@ class MitsubaSceneRenderer:
         scene.integrator().render(scene, seed=0, develop=False)
 
         bmp = scene.sensors()[0].film().bitmap()
-        img, var_img = self._bitmap_extract(bmp)
-
-        return img, var_img
+        return self._moments(bmp)
 
 
 class MitsubaRenderTester:
@@ -70,19 +90,21 @@ class MitsubaRenderTester:
 
         return p_value
 
-    def xyz_to_rgb_bmp(self, arr):
-        """Convert an XYZ image to RGB"""
+    def to_rgb_bmp(self, arr, pixel_format):
+        """Convert the mean image to RGB for the diagnostic output"""
         from mitsuba import Bitmap, Struct
-        xyz_bmp = Bitmap(arr, Bitmap.PixelFormat.XYZ)
-        return xyz_bmp.convert(Bitmap.PixelFormat.RGB, Struct.Type.Float32, False)
+        bmp = Bitmap(np.ascontiguousarray(arr), pixel_format)
+        return bmp.convert(Bitmap.PixelFormat.RGB, Struct.Type.Float32, False)
 
     def compare_scenes(self, xml_ref, xml_out, spp, resolution, output_dir, significance_level=0.01):
         from mitsuba import Bitmap
 
         pixel_count = resolution[0] * resolution[1]
-        ref_img, ref_img_var = self.scene_renderer.render_scene(xml_ref, spp=spp, resx=resolution[0], resy=resolution[1])
-        img, _ = self.scene_renderer.render_scene(xml_out, spp=spp, resx=resolution[0], resy=resolution[1])
+        ref_img, ref_img_var, ref_fmt = self.scene_renderer.render_scene(xml_ref, spp=spp, resx=resolution[0], resy=resolution[1])
+        img, _, fmt = self.scene_renderer.render_scene(xml_out, spp=spp, resx=resolution[0], resy=resolution[1])
 
+        if fmt != ref_fmt:
+            raise ValueError(f'Incompatible moment formats {ref_fmt} and {fmt}')
         p_value = self.z_test(img, spp, ref_img, ref_img_var)
 
         # Apply the Sidak correction term, since we'll be conducting multiple independent
@@ -92,8 +114,8 @@ class MitsubaRenderTester:
 
         success = (p_value > alpha)
 
-        ref_img_bmp = self.xyz_to_rgb_bmp(ref_img)
-        img_bmp = self.xyz_to_rgb_bmp(img)
+        ref_img_bmp = self.to_rgb_bmp(ref_img, ref_fmt)
+        img_bmp = self.to_rgb_bmp(img, fmt)
         err_bmp = 0.02 * np.array(img_bmp)
         err_bmp[~success] = 1.0
         err_bmp = Bitmap(err_bmp)

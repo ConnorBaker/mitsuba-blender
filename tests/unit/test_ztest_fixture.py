@@ -37,8 +37,8 @@ def test_bitmap_extract_moment_splits():
 
     img, var_img = MitsubaSceneRenderer()._bitmap_extract(bmp)
 
-    # The mean image is in XYZ; luminance (Y) of linear rgb (0.5, 0.5, 0.5)
-    # is exactly 0.5. The buggy version returned the second moment (0.25).
+    # Both linear green and XYZ luminance are 0.5 here. Swapping the
+    # first and second moments would instead give 0.25.
     assert np.allclose(img[:, :, 1], 0.5, atol=1e-3)
     # A constant image has zero sample variance.
     assert np.allclose(var_img, 0.0, atol=1e-3)
