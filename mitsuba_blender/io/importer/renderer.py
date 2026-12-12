@@ -153,17 +153,20 @@ def apply_mi_hdrfilm_properties(mi_context, mi_props):
 
     crop_keys = ['crop_offset_x', 'crop_offset_y', 'crop_width', 'crop_height']
     if any(key in mi_props for key in crop_keys):
-        mi_context.bl_scene.render.use_border = True
-        # FIXME: Do we want to crop the resulting image ?
-        mi_context.bl_scene.render.use_crop_to_border = True
+        from ...convert.export.region import border_value
+        render = mi_context.bl_scene.render
+        render.use_border = True
+        render.use_crop_to_border = not mi_props.get('pad_crop', False)
         offset_x = mi_props.get('crop_offset_x', 0)
         offset_y = mi_props.get('crop_offset_y', 0)
         width = mi_props.get('crop_width', render_dims[0])
         height = mi_props.get('crop_height', render_dims[1])
-        mi_context.bl_scene.render.border_min_x = offset_x / render_dims[0]
-        mi_context.bl_scene.render.border_max_x = (offset_x + width) / render_dims[0]
-        mi_context.bl_scene.render.border_min_y = offset_y / render_dims[1]
-        mi_context.bl_scene.render.border_max_y = (offset_y + height) / render_dims[1]
+        render.border_min_x = border_value(offset_x, render_dims[0])
+        render.border_max_x = border_value(offset_x + width, render_dims[0])
+        # Mitsuba measures down from the top. Blender measures up from the bottom.
+        top = render_dims[1] - offset_y
+        render.border_min_y = border_value(top - height, render_dims[1])
+        render.border_max_y = border_value(top, render_dims[1])
     return True
 
 _mi_film_properties_converters = {

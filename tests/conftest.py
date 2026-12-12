@@ -116,3 +116,32 @@ def export_ctx(mi_addon, tmp_path):
     converter = sys.modules[mi_addon].io.exporter.SceneConverter(render=False)
     converter.export_ctx.directory = str(tmp_path)
     return converter.export_ctx
+
+
+@pytest.fixture
+def hsr_cuda_scene(mi_addon, fresh_scene, monkeypatch):
+    """Small paired-renderer scene shared by the direct and F12 checks."""
+    import mitsuba as mi
+    monkeypatch.delenv('MITSUBA_BLENDER_ALLOW_LOSS', raising=False)
+    mi.set_variant('cuda_ad_rgb')
+    assert mi.variant() == 'cuda_ad_rgb'
+    addon = sys.modules[mi_addon]
+    addon.plugins.register_plugins()
+    scene = fresh_scene
+    scene.render.engine = 'CYCLES'
+    scene.render.resolution_x, scene.render.resolution_y = 64, 48
+    scene.render.resolution_percentage = 100
+    scene.render.use_border = scene.render.use_motion_blur = False
+    scene.render.film_transparent = False
+    scene.cycles.film_transparent_glass = False
+    scene.cycles.samples = 4
+    scene.cycles.max_bounces = 2
+    scene.cycles.pixel_filter_type = 'BOX'
+    scene.mitsuba.variant = 'cuda_ad_rgb'
+    scene.mitsuba.available_integrators.path.max_depth = 4
+    scene.camera.data.mitsuba.samplers.independent.sample_count = 4
+    scene.camera.data.mitsuba.active_rfilter = 'box'
+    scene.camera.location = (0, 0, 6)
+    scene.camera.rotation_euler = (0, 0, 0)
+    bpy.context.view_layer.update()
+    return addon.io.exporter, scene

@@ -27,13 +27,20 @@ def _film_size(mi_context, mi_sensor):
     '''The resolution of the sensor's film, falling back to Mitsuba's
     default film size.'''
     from mitsuba import ObjectType, Properties
+    ratio = mi_sensor.get('pixel_aspect_ratio', 1.0)
+    if ratio <= 0:
+        raise ValueError(f'Invalid sensor pixel aspect ratio {ratio}.')
+    if mi_context.import_render_settings:
+        render = mi_context.bl_scene.render
+        render.pixel_aspect_x = max(1.0, ratio)
+        render.pixel_aspect_y = max(1.0, 1.0 / ratio)
     for _, value in mi_sensor.items():
         if isinstance(value, Properties.ResolvedReference):
             mi_node = mi_context.mi_state.nodes[value.index()]
             if mi_node.type == ObjectType.Film:
-                return (mi_node.props.get('width', 768),
+                return (mi_node.props.get('width', 768) * ratio,
                         mi_node.props.get('height', 576))
-    return 768, 576
+    return 768 * ratio, 576
 
 
 def _angle_x_from_fov(mi_context, mi_sensor, res_x, res_y):
@@ -101,7 +108,7 @@ def _perspective_to_bl_camera(mi_context, mi_sensor):
 
 def _thinlens_to_bl_camera(mi_context, mi_sensor):
     bl_camera, world_matrix = _perspective_to_bl_camera(mi_context, mi_sensor)
-    bl_camera.dof.focus_distance = mi_sensor.get('focus_distance', 0.0)
+    bl_camera.dof.focus_distance = mi_sensor.get('focus_distance', mi_sensor.get('far_clip', 1e4))
     aperture_radius = mi_sensor.get('aperture_radius', 0.1)
     # A zero aperture radius is a pinhole camera
     if aperture_radius > 0.0:
@@ -121,6 +128,11 @@ def _orthographic_to_bl_camera(mi_context, mi_sensor):
     # scale rather than part of the object transform.
     location, rotation, scale = world_matrix.decompose()
     bl_camera.ortho_scale = extent_to_ortho_scale(scale.x, res_x, res_y)
+    radius = mi_sensor.get('aperture_radius', 0.0)
+    if radius > 0:
+        bl_camera.dof.use_dof = True
+        bl_camera.dof.aperture_fstop = 1 / (2 * radius)
+        bl_camera.dof.focus_distance = mi_sensor.get('focus_distance', mi_sensor.get('far_clip', 1e4))
     return bl_camera, Matrix.LocRotScale(location, rotation, None)
 
 
@@ -145,6 +157,10 @@ def mi_sensor_to_bl_camera(mi_context, mi_sensor):
         return None
 
     bl_camera, world_matrix = converter(mi_context, mi_sensor)
+    if bl_camera.dof.use_dof:
+        for key in ('aperture_blades', 'aperture_ratio', 'aperture_rotation'):
+            if key in mi_sensor:
+                setattr(bl_camera.dof, key, mi_sensor[key])
     bl_camera.clip_start = mi_sensor.get('near_clip', 1e-2)
     bl_camera.clip_end = mi_sensor.get('far_clip', 1e4)
     return bl_camera, world_matrix

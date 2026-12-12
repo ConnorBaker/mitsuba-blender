@@ -22,6 +22,40 @@ class MITSUBA_RENDER_PT_integrator(MitsubaPanel, bpy.types.Panel):
         layout.prop(settings, 'active_integrator', text='Integrator')
         getattr(settings.available_integrators, settings.active_integrator).draw(layout)
         layout.prop(settings, 'custom_integrator')
+        scene = context.scene
+        if hasattr(scene, 'cycles') and not settings.custom_integrator.strip():
+            layout.prop(settings, 'use_cycles_path')
+            if settings.use_cycles_path:
+                box = layout.box()
+                for prop in ('max_bounces', 'diffuse_bounces', 'glossy_bounces',
+                             'transmission_bounces', 'transparent_max_bounces',
+                             'blur_glossy', 'sample_clamp_direct', 'sample_clamp_indirect'):
+                    box.prop(scene.cycles, prop)
+
+
+class MITSUBA_RENDER_PT_film(MitsubaPanel, bpy.types.Panel):
+    bl_idname = 'MITSUBA_RENDER_PT_film'
+    bl_label = 'Film and Motion Blur'
+    bl_context = 'render'
+
+    def draw(self, context):
+        scene = context.scene
+        layout = self.layout
+        layout.prop(scene.render, 'film_transparent')
+        layout.prop(scene.render, 'use_motion_blur')
+        if scene.render.use_motion_blur:
+            box = layout.box()
+            box.prop(scene.render, 'motion_blur_position')
+            box.prop(scene.render, 'motion_blur_shutter')
+            box.template_curve_mapping(scene.render, 'motion_blur_shutter_curve')
+            if hasattr(scene, 'cycles'):
+                box.prop(scene.cycles, 'rolling_shutter_type')
+                if scene.cycles.rolling_shutter_type != 'NONE':
+                    box.prop(scene.cycles, 'rolling_shutter_duration')
+            box.prop(context.view_layer, 'use_motion_blur', text='Blur This View Layer')
+        layout.prop(context.view_layer, 'material_override')
+        if hasattr(context.view_layer, 'world_override'):
+            layout.prop(context.view_layer, 'world_override')
 
 
 class MITSUBA_CAMERA_PT_sampler(MitsubaPanel, bpy.types.Panel):
@@ -84,6 +118,7 @@ def get_compatible_panels():
 
 classes = (
     MITSUBA_RENDER_PT_integrator,
+    MITSUBA_RENDER_PT_film,
     MITSUBA_CAMERA_PT_sampler,
     MITSUBA_CAMERA_PT_rfilter,
 )

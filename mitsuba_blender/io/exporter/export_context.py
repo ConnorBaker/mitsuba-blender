@@ -82,6 +82,35 @@ class ExportContext:
         self.axis_mat = Matrix() # Coordinate shift
         self.deg = None # Dependency graph
         self.strict = True
+        self.render = False
+        self.blender_result = False
+        self.fail_on_scene_loss = False
+        self.material_override = None
+        self.transparent_film = False
+        self.motion = None
+
+    def begin_conversion(self, depsgraph, blender_result, fail_on_scene_loss):
+        """Reset per-export state without invalidating the caller's context."""
+        if self.deg is not None:
+            self.finalize_packed()
+            self.scene_data = OrderedDict(type='scene')
+            self.warnings = []
+            self.accepted_losses = {}
+            self.counter = self.packed_count = self.curves_count = 0
+            self.exported_mats.clear()
+            self.primary_materials.clear()
+            self.shadowless_materials.clear()
+            self.light_path_warnings.clear()
+            self.displacements.clear()
+            self.cycles_lights.clear()
+            self.ies_profiles.clear()
+            self.__dict__.pop('exported_images', None)
+            self.material_override = None
+            self.transparent_film = False
+        self.directory = os.path.abspath(self.directory)
+        self.deg = depsgraph
+        self.blender_result = blender_result
+        self.fail_on_scene_loss = fail_on_scene_loss
 
     def _open_container(self, name):
         import mitsuba as mi
@@ -215,6 +244,9 @@ class ExportContext:
 
     def data_get(self, name):
         return self.scene_data.get(self.sanitize(name))
+
+    def scene_loss(self, key, message):
+        self.report_scene_loss(key, message, self.fail_on_scene_loss)
 
     def report_scene_loss(self, key, message, fail_on_loss):
         """Keep the material conversion policy separate from scene settings."""

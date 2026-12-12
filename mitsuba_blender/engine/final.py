@@ -4,29 +4,7 @@ import threading
 import bpy
 import numpy as np
 import mitsuba as mi
-import shutil
 from ..io.exporter import SceneConverter
-
-
-_texture_cache_dir = None
-_texture_cache = {}
-
-
-def get_texture_cache():
-    """Directory and index of textures written for F12 renders, kept
-    across renders so repeated F12 does not rewrite every image. Not
-    used by XML export, which writes into the user's directory."""
-    global _texture_cache_dir
-    if _texture_cache_dir is None:
-        _texture_cache_dir = tempfile.mkdtemp(prefix='mitsuba-blender-')
-    return _texture_cache_dir, _texture_cache
-
-def clear_texture_cache():
-    global _texture_cache_dir
-    if _texture_cache_dir is not None:
-        shutil.rmtree(_texture_cache_dir, ignore_errors=True)
-        _texture_cache_dir = None
-    _texture_cache.clear()
 
 
 def _make_progress_appender():
@@ -100,34 +78,40 @@ class MitsubaRenderEngine(bpy.types.RenderEngine):
     bl_label = "Mitsuba"
     bl_use_preview = False
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.converter = SceneConverter(render=True)
-
-    # This is the method called by Blender for both final renders (F12) and
-    # small preview for materials, world and lights.
     def render(self, depsgraph):
-        from mitsuba import set_variant
+        # RenderEngine objects can outlive a frame or a view layer. A
+        # converter's packed indices, materials and images cannot. Even an
+        # image name plus its dirty flag can describe different pixels after
+        # a frame change, a second edit or loading a different blend file.
+        try:
+            with tempfile.TemporaryDirectory(prefix='mitsuba-blender-') as directory:
+                self._render_layer(depsgraph, directory)
+        except Exception as exc:
+            self.error_set(str(exc))
+            self.report({'ERROR'}, str(exc))
+            raise
+
+    def _render_layer(self, depsgraph, directory):
         from bpy_extras.io_utils import axis_conversion
-        b_scene = depsgraph.scene
-        set_variant(b_scene.mitsuba.variant)
+        from ..convert.export.region import RenderRegion
         from ..plugins import register_plugins
+
+        scene = depsgraph.scene
+        mi.set_variant(scene.mitsuba.variant)
         register_plugins()
-
-        scale = b_scene.render.resolution_percentage / 100.0
-        self.size_x = int(b_scene.render.resolution_x * scale)
-        self.size_y = int(b_scene.render.resolution_y * scale)
-
-        # Temporary files (meshes, textures) written during the export must
-        # survive until the scene has been loaded.
-        export_dir, cache = get_texture_cache()
-        self.converter.export_ctx.directory = export_dir
-        self.converter.export_ctx.exported_images = cache
-        self.converter.export_ctx.blender_triangulation = b_scene.mitsuba.blender_triangulation
-        self.converter.export_ctx.axis_mat = axis_conversion(to_forward='-Z', to_up='Y').to_4x4()
-        self.converter.export_ctx.strict = b_scene.mitsuba.export_mode == 'strict'
-        self.converter.scene_to_dict(depsgraph)
-        mts_scene = self.converter.dict_to_scene()
+        layer_name = depsgraph.view_layer.name
+        region = RenderRegion.from_render(scene.render)
+        converter = SceneConverter(render=True, fail_on_scene_loss=True)
+        ctx = converter.export_ctx
+        ctx.directory = directory
+        ctx.blender_triangulation = scene.mitsuba.blender_triangulation
+        ctx.axis_mat = axis_conversion(to_forward='-Z', to_up='Y').to_4x4()
+        ctx.strict = scene.mitsuba.export_mode == 'strict'
+        try:
+            converter.scene_to_dict(depsgraph, render_engine=self)
+            mts_scene = converter.dict_to_scene()
+        finally:
+            ctx.finalize_packed()
 
         sensor = mts_scene.sensors()[0]
         self.update_stats('', 'Rendering with Mitsuba')
@@ -136,42 +120,51 @@ class MitsubaRenderEngine(bpy.types.RenderEngine):
         if canceled:
             self.report({'WARNING'}, 'Render canceled')
 
-        self._write_render_result(sensor.film())
-
-        warnings = self.converter.export_ctx.warnings
-        if warnings:
-            self.error_set(f'{len(warnings)} warning(s) during the scene '
+        self._write_render_result(sensor.film(), region, layer_name)
+        if ctx.warnings:
+            self.error_set(f'{len(ctx.warnings)} warning(s) during the scene '
                            'export (see the console)')
 
-    def _write_render_result(self, film):
-        '''Split the film into its image and AOV components and write them
-        to the render result. Pixel values are passed through unchanged and
-        the film's post-processing stages are skipped: Blender expects
-        linear data in its render passes and applies its own view transform.'''
-        results = [(name, _pass_channels(bitmap), np.atleast_3d(bitmap))
-                   for name, bitmap in film.bitmap(postprocess=False).split()]
-
-        # All passes must be declared before begin_result
-        for name, channels, pixels in results:
-            if name == '<root>':
-                # The root image goes to the built-in Combined pass
-                continue
-            self.add_pass(name, len(channels), ''.join(channels))
-
-        blender_result = self.begin_result(0, 0, self.size_x, self.size_y)
-        layer = blender_result.layers[0]
-
-        for name, channels, pixels in results:
+    def _write_render_result(self, film, region, layer_name):
+        """Submit linear pixels for just the region of the current view layer."""
+        width, height = region.crop_width, region.crop_height
+        results = []
+        for name, bitmap in film.bitmap(postprocess=False).split():
+            channels = _pass_channels(bitmap)
+            pixels = np.atleast_3d(bitmap)
+            if pixels.shape[:2] != (height, width):
+                raise ValueError(f'Mitsuba pass {name!r} has size {pixels.shape[:2]}, '
+                                 f'expected Blender region {(height, width)}.')
             if name == '<root>':
                 name = 'Combined'
                 pixels = _to_rgba(pixels)
-            elif pixels.shape[2] < len(channels):
-                # Zero padding for channel counts Blender does not support
-                padding = np.zeros((*pixels.shape[:2],
-                                    len(channels) - pixels.shape[2]))
-                pixels = np.dstack((pixels, padding))
-            layer.passes[name].rect = np.flip(pixels, 0).reshape((self.size_x * self.size_y, -1))
-        self.end_result(blender_result)
+            else:
+                # Blender has no two-channel passes. Declare all passes
+                # before begin_result, including the one padding channel.
+                self.add_pass(name, len(channels), ''.join(channels), layer=layer_name)
+                if pixels.shape[2] < len(channels):
+                    pixels = np.pad(pixels, ((0, 0), (0, 0), (0, 1)))
+            results.append((name, np.ascontiguousarray(
+                pixels[::-1].reshape(width * height, -1), dtype=np.float32)))
+
+        # begin_result takes tile coordinates relative to the render region.
+        # Blender performs the final full-frame placement when crop is off.
+        result = self.begin_result(0, 0, width, height, layer=layer_name)
+        if result is None:
+            raise RuntimeError(f'Blender rejected render region {region!r}.')
+        complete = False
+        try:
+            layer = result.layers[layer_name]
+            for name, pixels in results:
+                render_pass = layer.passes[name]
+                if (len(render_pass.rect), render_pass.channels) != pixels.shape:
+                    raise ValueError(
+                        f'Blender pass {name!r} expects {len(render_pass.rect)} '
+                        f'pixels of {render_pass.channels} channels, got {pixels.shape}.')
+                render_pass.rect = pixels
+            complete = True
+        finally:
+            self.end_result(result, cancel=not complete)
 
 
 def _to_rgba(pixels):

@@ -1,9 +1,7 @@
 '''Convert evaluated Blender meshes into Mitsuba meshes.
 
 The conversion reads the geometry into numpy arrays and builds `mitsuba.Mesh`
-objects directly. When rendering inside Blender, the meshes are kept in memory
-and inserted into the scene dict as instantiated objects, with the object
-transform baked in. When exporting to a file, they are appended to one shared
+objects directly. Both render and XML exports write them to one shared
 `.packed` container next to the XML, and each shape references its entry by
 index and carries its own `to_world`.
 '''
@@ -256,16 +254,27 @@ class GeometryExporter:
         self.group_ids = {}
         self.fallback_counts = {}
 
-    @staticmethod
-    def instance_key(deg_instance):
+    def materials(self, b_object):
+        # A layer override applies to the full surface, including faces
+        # assigned to an empty slot and objects without any slots. Keep
+        # the evaluated object and its original assignments untouched.
+        override = self.export_ctx.material_override
+        if override is not None:
+            return (override,)
+        return tuple(slot.material for slot in b_object.material_slots)
+
+    def instance_key(self, deg_instance):
         b_object = deg_instance.object
-        materials = tuple(slot.material.name if slot.material else None
-                          for slot in b_object.material_slots)
+        materials = tuple(mat.name_full if mat else None
+                          for mat in self.materials(b_object))
         # The visibility class ends up on the shapes of the group, so
         # objects with different flags cannot share one
         visibility = (ray_visibility(b_object, False),
                       ray_visibility(b_object, True), b_object.visible_shadow)
-        return (b_object.data.session_uid, materials, visibility)
+        # Only share unmodified linked data between objects. Modifiers
+        # may change their evaluated geometry independently.
+        prototype = b_object.original.session_uid if b_object.modifiers else None
+        return (b_object.data.session_uid, prototype, materials, visibility)
 
     @staticmethod
     def is_prototype(deg_instance):
@@ -286,12 +295,14 @@ class GeometryExporter:
         count = self.occurrences[self.instance_key(deg_instance)]
         if count == 0:
             return
-        if count == 1:
-            # Rendered exactly once: a plain shape with the transform baked in
+        ctx = self.export_ctx
+        animation = ctx.motion.transform(ctx, deg_instance) if ctx.motion else None
+        if count == 1 and animation is None:
+            # A single static shape can have its transform baked in.
             if not self.is_prototype(deg_instance):
                 self.export_single(deg_instance)
         else:
-            self.export_instanced(deg_instance)
+            self.export_instanced(deg_instance, animation)
 
     def export_single(self, deg_instance):
         key = self.instance_key(deg_instance)
@@ -317,13 +328,13 @@ class GeometryExporter:
 
     def uses_emitter(self, b_object):
         '''Whether any material of the object exports an emitter.'''
-        for slot in b_object.material_slots:
-            if slot.material is not None and \
-                    material_refs(self.export_ctx, slot.material)[1] is not None:
+        for material in self.materials(b_object):
+            if material is not None and \
+                    material_refs(self.export_ctx, material)[1] is not None:
                 return True
         return False
 
-    def export_instanced(self, deg_instance):
+    def export_instanced(self, deg_instance, animation=None):
         export_ctx = self.export_ctx
         key = self.instance_key(deg_instance)
         if key not in self.group_ids:
@@ -332,8 +343,8 @@ class GeometryExporter:
             name_clean = bpy.path.clean_name(b_object.name_full)
             if self.uses_emitter(b_object):
                 export_ctx.log(
-                    f'Object "{b_object.name_full}" occurs multiple times '
-                    'and has an emissive material, which Mitsuba does not '
+                    f'Object "{b_object.name_full}" has an emissive '
+                    'material, which Mitsuba does not '
                     'support on instanced shapes. Exporting each occurrence '
                     'as a separate shape.', 'WARN')
                 self.group_ids[key] = self.EMITTER_FALLBACK
@@ -352,6 +363,10 @@ class GeometryExporter:
 
         object_id = self.group_ids[key]
         if object_id is self.EMITTER_FALLBACK:
+            if animation is not None:
+                export_ctx.scene_loss('motion_blur_dropped',
+                    f'Emissive mesh "{deg_instance.object.name}" cannot be '
+                    'instanced. Using its mid-exposure pose.')
             if not self.is_prototype(deg_instance):
                 count = self.fallback_counts.get(key, 0)
                 self.fallback_counts[key] = count + 1
@@ -363,25 +378,29 @@ class GeometryExporter:
             export_ctx.data_add({
                 'type': 'instance',
                 'shape': export_ctx.create_ref(object_id),
-                'to_world': export_ctx.transform_matrix(
-                    deg_instance.matrix_world)
+                'to_world': animation if animation is not None else
+                    export_ctx.transform_matrix(deg_instance.matrix_world)
             })
 
     def convert_parts(self, b_object, name_clean):
         '''Convert the object into one (name, bsdf_id, emitter, visibility,
         mesh) tuple per non-empty material slot. Parts that no ray type can
         see are left out.'''
-        export_ctx = self.export_ctx
         if b_object.type == 'MESH':
             b_mesh = b_object.data
         else: # Metaballs, text, surfaces
             b_mesh = b_object.to_mesh()
 
-        mesh_data = MeshData(export_ctx, b_mesh, name_clean)
-        if mesh_data.prim_count == 0:
+        try:
+            return self._convert_mesh(b_object, b_mesh, name_clean)
+        finally:
             if b_object.type != 'MESH':
                 b_object.to_mesh_clear()
 
+    def _convert_mesh(self, b_object, b_mesh, name_clean):
+        export_ctx = self.export_ctx
+        mesh_data = MeshData(export_ctx, b_mesh, name_clean)
+        if mesh_data.prim_count == 0:
             return []
 
         # Mitsuba applies the visibility per shape, and an emissive part is
@@ -397,7 +416,7 @@ class GeometryExporter:
                                              material_displacement)
         parts = []
         displacements = {}
-        slots = b_object.material_slots
+        slots = self.materials(b_object)
         if len(slots) == 0:
             if visibility[False] is None:
                 return []
@@ -409,11 +428,13 @@ class GeometryExporter:
                           None))
         else:
             refs_per_mat = {}
-            for mat_nr, slot in enumerate(slots):
-                prim_mask = mesh_data.prim_mats == mat_nr
-                if not prim_mask.any():
-                    continue
-                if slot.material is None:
+            for mat_nr, material in enumerate(slots):
+                prim_mask = None
+                if export_ctx.material_override is None:
+                    prim_mask = mesh_data.prim_mats == mat_nr
+                    if not prim_mask.any():
+                        continue
+                if material is None:
                     # Blender renders faces assigned to an empty slot with
                     # its default material
                     if visibility[False] is None:
@@ -427,15 +448,15 @@ class GeometryExporter:
                     continue
                 # Ensure unique part names even if multiple slots refer to
                 # the same material
-                n_refs = refs_per_mat.get(slot.material.name, 0)
-                refs_per_mat[slot.material.name] = n_refs + 1
+                n_refs = refs_per_mat.get(material.name, 0)
+                refs_per_mat[material.name] = n_refs + 1
                 # The part name doubles as a PLY filename, so the material
                 # name needs cleaning too
                 name = bpy.path.clean_name(
-                    f'{name_clean}-{slot.material.name}')
+                    f'{name_clean}-{material.name}')
                 if n_refs >= 1:
                     name += f'-{n_refs:03d}'
-                bsdf_id, emitter = material_refs(export_ctx, slot.material)
+                bsdf_id, emitter = material_refs(export_ctx, material)
                 part_visibility = visibility[emitter is not None]
                 from .materials.shadowless import is_shadowless
                 if not b_object.visible_shadow or \
@@ -460,7 +481,7 @@ class GeometryExporter:
                 # exported; a seam between slots with different
                 # displacements may open up
                 displacements[name] = material_displacement(export_ctx,
-                                                            slot.material)
+                                                            material)
 
         if not b_object.visible_shadow:
             # Shadow rays pass through the remaining parts while camera and
@@ -488,8 +509,6 @@ class GeometryExporter:
                      for name, bsdf_id, emitter, part_visibility, prim_mask
                      in parts]
 
-        if b_object.type != 'MESH':
-            b_object.to_mesh_clear()
         return converted
 
     def make_entry(self, name, bsdf_id, emitter, visibility, mi_mesh,

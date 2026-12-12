@@ -381,6 +381,12 @@ class MitsubaRenderSettings(PropertyGroup):
                     'with openings; Blender triangulates them correctly.',
         default=False)
 
+    use_cycles_path: BoolProperty(
+        name='Use Cycles Path Settings',
+        description='Use the scene’s Cycles bounce limits, clamps and Filter Glossy '
+                    'on Mitsuba path tracers. Requires the paired renderer',
+        default=False)
+
     custom_integrator: StringProperty(
         name='Custom Integrator (dict)',
         description='Python dict literal used verbatim as the integrator, '

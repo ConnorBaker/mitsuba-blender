@@ -173,13 +173,12 @@ def world_visibility(b_world):
 
 
 def export_world(export_ctx, b_world, ignore_background=True):
-    '''Convert the world and add it to the scene dict. Never raises:
-    failures produce a warning and the world is skipped.'''
+    """Convert the world, including illumination under transparent film."""
     try:
         params = convert_world(export_ctx, b_world, ignore_background)
     except Exception as e:
-        export_ctx.log(f'Failed to export the world: {e}. Skipping it.',
-                       'WARN')
+        export_ctx.scene_loss('world',
+            f'Failed to export the world: {e}. Skipping it.')
         return
     if params is None:
         return

@@ -11,6 +11,7 @@ import os
 from mathutils import Matrix
 
 from .. import filmic
+from .region import RenderRegion
 
 
 ###################
@@ -74,7 +75,13 @@ def focus_distance(b_camera_data, matrix_world):
     focus_object = b_camera_data.dof.focus_object
     if focus_object is None:
         return b_camera_data.dof.focus_distance
-    local = matrix_world.inverted() @ focus_object.matrix_world.translation
+    target = focus_object.matrix_world
+    subtarget = b_camera_data.dof.focus_subtarget
+    if subtarget and focus_object.pose:
+        bone = focus_object.pose.bones.get(subtarget)
+        if bone is not None:
+            target = target @ bone.matrix
+    local = matrix_world.inverted() @ target.translation
     return abs(local.z)
 
 
@@ -92,72 +99,73 @@ def _fov_params(b_camera_data, res_x, res_y):
     return {'fov_axis': axis, 'fov': math.degrees(b_camera_data.angle_x)}
 
 
-def _convert_perspective(export_ctx, b_camera, matrix_world, res_x, res_y):
-    data = b_camera.data
-    params = _fov_params(data, res_x, res_y)
-    params['principal_point_offset_x'], params['principal_point_offset_y'] = \
-        shift_to_principal_point(data.shift_x, data.shift_y, data.sensor_fit,
-                                 res_x, res_y)
-
-    if data.dof.use_dof:
-        params['type'] = 'thinlens'
-        params['aperture_radius'] = fstop_to_aperture_radius(
-            data.dof.aperture_fstop, data.lens)
-        params['focus_distance'] = focus_distance(data, matrix_world)
-    else:
-        params['type'] = 'perspective'
-
+def camera_transform(data, matrix_world, res_x, res_y):
+    """Convert a static pose or one key of an animated camera."""
+    loc, rot, _ = matrix_world.decompose()
+    pose = Matrix.LocRotScale(loc, rot, None)
     init_rot = Matrix.Rotation(math.pi, 4, 'Y')
-    params['to_world'] = export_ctx.transform_matrix(matrix_world @ init_rot)
-    return params
-
-
-def _convert_orthographic(export_ctx, b_camera, matrix_world, res_x, res_y):
-    data = b_camera.data
-    params = {'type': 'orthographic'}
-
-    if data.dof.use_dof:
-        export_ctx.log(f'Camera "{b_camera.name_full}": Mitsuba does not '
-                       'support depth of field on orthographic cameras. '
-                       'Ignoring it.', 'WARN')
-
-    # A lens shift translates the imaged region in the camera plane
+    if data.type != 'ORTHO':
+        return pose @ init_rot
+    # In orthographic projection a lens shift translates the film plane.
     shift = Matrix.Translation((data.shift_x * data.ortho_scale,
                                 data.shift_y * data.ortho_scale, 0.0))
     extent = ortho_scale_to_extent(data.ortho_scale, data.sensor_fit,
                                    res_x, res_y)
     scale = Matrix.Diagonal((extent, extent, 1.0, 1.0))
-    init_rot = Matrix.Rotation(math.pi, 4, 'Y')
-    params['to_world'] = export_ctx.transform_matrix(
-        matrix_world @ shift @ init_rot @ scale)
+    return pose @ shift @ init_rot @ scale
+
+
+def _aperture(data, matrix_world):
+    dof = data.dof
+    fstop = max(dof.aperture_fstop, 1.e-5)
+    radius = 1.0 / (2.0 * fstop) if data.type == 'ORTHO' else \
+        fstop_to_aperture_radius(fstop, data.lens)
+    loc, rot, _ = matrix_world.decompose()
+    distance = focus_distance(data, Matrix.LocRotScale(loc, rot, None))
+    if distance <= 0:
+        raise ValueError(f'Camera "{data.name}" has zero axial focus distance.')
+    params = {'aperture_radius': radius, 'focus_distance': distance}
+    if dof.aperture_blades >= 3:
+        params.update(aperture_blades=dof.aperture_blades,
+                      aperture_rotation=dof.aperture_rotation)
+    if dof.aperture_ratio != 1:
+        params['aperture_ratio'] = dof.aperture_ratio
     return params
 
 
 def convert_camera(export_ctx, b_camera, b_scene, matrix_world=None):
-    '''Convert a Blender camera object into a Mitsuba sensor dict.'''
+    """Convert a Blender camera object into a Mitsuba sensor dict."""
     if matrix_world is None:
         matrix_world = b_camera.matrix_world
-    res_x = b_scene.render.resolution_x
-    res_y = b_scene.render.resolution_y
-
+    render = b_scene.render
+    region = RenderRegion.from_render(render)
+    # Crop never enters the projection. Mitsuba adjusts its film samples
+    # relative to the full frame, including the principal point offset.
+    res_x = region.width * render.pixel_aspect_x
+    res_y = region.height * render.pixel_aspect_y
     data = b_camera.data
     if data.type == 'ORTHO':
-        params = _convert_orthographic(export_ctx, b_camera, matrix_world,
-                                       res_x, res_y)
+        params = {'type': 'orthographic'}
     else:
         if data.type != 'PERSP':
-            export_ctx.log(f'Camera "{b_camera.name_full}" of type '
-                           f'"{data.type}" is not supported. Exporting it '
-                           'as a perspective camera.', 'WARN')
-        loc, rot, _ = matrix_world.decompose()
-        matrix_world = Matrix.LocRotScale(loc, rot, (1.0, 1.0, 1.0))
-        params = _convert_perspective(export_ctx, b_camera, matrix_world,
-                                      res_x, res_y)
-
+            export_ctx.scene_loss('camera_type',
+                f'Camera "{b_camera.name_full}" of type "{data.type}" is '
+                'not supported. Exporting it as a perspective camera.')
+        params = _fov_params(data, res_x, res_y)
+        params['type'] = 'thinlens' if data.dof.use_dof else 'perspective'
+        params['principal_point_offset_x'], params['principal_point_offset_y'] = \
+            shift_to_principal_point(data.shift_x, data.shift_y, data.sensor_fit,
+                                     res_x, res_y)
+    if data.dof.use_dof:
+        params.update(_aperture(data, matrix_world))
+    if render.pixel_aspect_x != render.pixel_aspect_y:
+        params['pixel_aspect_ratio'] = render.pixel_aspect_x / render.pixel_aspect_y
+    params['to_world'] = export_ctx.transform_matrix(
+        camera_transform(data, matrix_world, res_x, res_y))
     params['near_clip'] = data.clip_start
     params['far_clip'] = data.clip_end
     params['sampler'] = _convert_sampler(b_camera, b_scene)
-    params['film'] = _convert_film(export_ctx, b_camera, b_scene)
+    params['film'] = _convert_film(export_ctx, b_camera, b_scene, region)
     return params
 
 
@@ -172,13 +180,13 @@ def _convert_sampler(b_camera, b_scene):
     }
 
 
-def _convert_film(export_ctx, b_camera, b_scene):
-    scale = b_scene.render.resolution_percentage / 100.0
-    film = {
-        'type': 'hdrfilm',
-        'width': int(b_scene.render.resolution_x * scale),
-        'height': int(b_scene.render.resolution_y * scale),
-    }
+def _convert_film(export_ctx, b_camera, b_scene, region):
+    # F12 writes the cropped tile. Blender's render pipeline pads it when
+    # necessary. HSR direct renders and exported XML have no such pipeline.
+    pad = not export_ctx.blender_result and not b_scene.render.use_crop_to_border
+    film = {'type': 'hdrfilm', **region.film_settings(pad)}
+    if export_ctx.transparent_film:
+        film['pixel_format'] = 'rgba'
     if export_ctx.bake_display_transform:
         film['postprocess'] = {'type': 'filmic',
                                **convert_view_settings(export_ctx, b_scene)}
@@ -263,12 +271,24 @@ def convert_view_settings(export_ctx, b_scene):
 
 def export_camera(export_ctx, camera_instance, b_scene):
     '''Convert a depsgraph camera instance and add it to the scene dict.
-    Never raises: failures produce a warning and the camera is skipped.'''
+    Strict scene exports must never silently load a default camera.'''
     b_camera = camera_instance.object
     try:
         params = convert_camera(export_ctx, b_camera, b_scene,
                                 camera_instance.matrix_world.copy())
+        if export_ctx.motion is not None:
+            params.update(export_ctx.motion.camera_settings(camera_instance))
+            film = params['film']
+            x = film['width'] * b_scene.render.pixel_aspect_x
+            y = film['height'] * b_scene.render.pixel_aspect_y
+            animation = export_ctx.motion.transform(
+                export_ctx, camera_instance,
+                lambda m: camera_transform(b_camera.data, m, x, y))
+            if animation is not None:
+                params['to_world'] = animation
     except Exception as e:
+        if export_ctx.fail_on_scene_loss or export_ctx.blender_result:
+            raise
         export_ctx.log(f'Failed to export camera "{b_camera.name_full}": '
                        f'{e}. Skipping it.', 'WARN')
         return

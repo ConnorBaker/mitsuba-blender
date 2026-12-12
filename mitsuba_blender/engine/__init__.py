@@ -1,6 +1,6 @@
 import bpy
 
-from .final import MitsubaRenderEngine, clear_texture_cache
+from .final import MitsubaRenderEngine
 
 
 def register():
@@ -9,5 +9,4 @@ def register():
 
 def unregister():
     bpy.utils.unregister_class(MitsubaRenderEngine)
-    clear_texture_cache()
 

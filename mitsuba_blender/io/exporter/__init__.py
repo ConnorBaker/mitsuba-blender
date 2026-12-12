@@ -1,5 +1,8 @@
 from . import export_context, plugin_bundle
 from ...convert.export import camera, hair, lights, mesh, world
+from ...convert.export.region import RenderRegion
+from ...convert.export.integrator import convert_integrator
+from ...convert.export.motion import sample_motion
 
 
 def _render_visible_objects(b_scene):
@@ -27,30 +30,13 @@ def _scene_losses(depsgraph):
     """Settings with measured effects in Cycles that have no exported equivalent."""
     scene = depsgraph.scene
     render = scene.render
-    if render.use_motion_blur:
-        yield ('motion_blur_dropped',
-               f'Scene {scene.name!r} uses motion blur. The export freezes the current frame.')
-    if render.use_border:
-        yield ('render_border',
-               f'Scene {scene.name!r} uses a render border. The export uses the full frame.')
-    if render.film_transparent:
-        yield ('film_transparent',
-               f'Scene {scene.name!r} requests transparency. The export renders the background.')
-    layer = getattr(depsgraph, 'view_layer', None)
-    override = getattr(layer, 'material_override', None)
-    if override is not None:
-        yield ('material_override_dropped',
-               f'View layer {layer.name!r} overrides the object materials with {override.name!r}. '
-               'The export uses the object materials.')
+    if render.use_multiview:
+        yield ('multiview', 'Multiview requires separate camera projections. '
+               'Only the active camera will be rendered.')
     cycles = getattr(scene, 'cycles', None)
-    if render.engine == 'CYCLES' and cycles is not None:
-        limited = {name: getattr(cycles, name)
-                   for name in ('diffuse_bounces', 'glossy_bounces', 'transmission_bounces')
-                   if getattr(cycles, name) < cycles.max_bounces}
-        if limited:
-            yield ('per_lobe_bounces',
-                   f'Cycles limits {limited} below its global budget of {cycles.max_bounces}. '
-                   'The exported integrator uses only the global budget.')
+    if render.film_transparent and getattr(cycles, 'film_transparent_glass', False):
+        yield ('film_transparent_glass', 'Transparent glass compositing is not '
+               'supported. Glass will retain coverage.')
 
 
 class SceneConverter:
@@ -71,7 +57,15 @@ class SceneConverter:
         # converter piecemeal is not silently emptied.
         self.render_visible_objects = None
 
-    def scene_to_dict(self, depsgraph, window_manager=None, use_selection=False, ignore_background=True):
+    def set_path(self, filename, split_files=False):
+        """Set the resource root from a scene filename, as in HSR source exports."""
+        import os
+        if split_files:
+            raise ValueError('Split XML export is not supported.')
+        self.export_ctx.directory = os.path.dirname(os.path.abspath(filename))
+
+    def scene_to_dict(self, depsgraph, window_manager=None, use_selection=False,
+                      ignore_background=None, *, render_engine=None):
         """
         Convert a Blender scene to a Mitsuba-compatible dict.
 
@@ -86,53 +80,56 @@ class SceneConverter:
         use_selection : bool, optional
             Only export selected objects. Defaults to False.
         ignore_background : bool, optional
-            Ignore the default background in Blender's world settings. Defaults to True.
+            Omit the default gray background. Defaults to False for render
+            and direct HSR calls, True for a file export.
+        render_engine : bpy.types.RenderEngine, optional
+            A running Blender job. Pass only from its render callback. Blender
+            places the region itself and supplies the motion frame setter.
         """
+        ctx = self.export_ctx
+        ctx.begin_conversion(depsgraph, render_engine is not None, self.fail_on_scene_loss)
+        # A zero-area crop cannot describe any valid film.
+        RenderRegion.from_render(depsgraph.scene.render)
         for key, message in _scene_losses(depsgraph):
-            self.export_ctx.report_scene_loss(key, message, self.fail_on_scene_loss)
-        self.export_ctx.deg = depsgraph
+            ctx.scene_loss(key, message)
+        if ignore_background is None:
+            ignore_background = not ctx.render
+        active_camera = getattr(render_engine, 'camera_override', None) or depsgraph.scene.camera
+        camera_name = active_camera.name_full if active_camera else None
 
-        b_scene = depsgraph.scene #TODO: what if there are multiple scenes?
-        if b_scene.render.engine == 'MITSUBA':
-            integrator = b_scene.mitsuba.integrator_to_dict()
-        else:
-            # scene.cycles only exists while the Cycles addon is enabled
-            cycles = getattr(b_scene, 'cycles', None)
-            # HSR (ports 42384ee..f6a23d5): Cycles' bounce counters EXCLUDE the
-            # first scattering event and Mitsuba's INCLUDE it, so the two do not
-            # cross 1:1. Cycles at `max_bounces = B` permits the first hit with
-            # its direct lighting plus B further scatters -- B+1 events -- while
-            # Mitsuba at `max_depth = D` permits D-1. Hence D = B + 2.
-            #
-            # MEASURED, five matched pairs, in a closed grey box holding one
-            # Lambertian and one area lamp, so nothing but the bounce budget CAN
-            # differ (see fork commit f6a23d5 for the full record):
-            #
-            #   cy B=0 -> 0.081123   mi max_depth=2 -> 0.081112   (0.9999)
-            #   cy B=1 -> 0.121094   mi max_depth=3 -> 0.121070   (0.9998)
-            #   cy B=2 -> 0.141609   mi max_depth=4 -> 0.141582   (0.9998)
-            #   cy B=3 -> 0.151914   mi max_depth=5 -> 0.151886   (0.9998)
-            #   cy B=7 -> 0.161562   mi max_depth=9 -> 0.161534   (0.9998)
-            #
-            # The `+ 1` an earlier pass used is the half-fix: it measures the
-            # same as no fix at all whenever a per-lobe counter is the binding
-            # one. Only the pair moves the number. The per-lobe half of the
-            # original commit is deliberately NOT ported -- it emitted
-            # `diffuse_max_depth` / `glossy_max_depth` / `transmission_max_depth`,
-            # which our own fork commit 0cb0dbf later removed again because the
-            # fork's `path` integrator now refuses them by name.
-            integrator = {
-                'type': 'path',
-                'max_depth': cycles.max_bounces + 2 if cycles else 12,
-            }
-            # Cycles' per-contribution clamps have the same semantics in
-            # Mitsuba, a value of 0 disables them in both
-            if cycles:
-                for key in ('direct', 'indirect'):
-                    value = getattr(cycles, f'sample_clamp_{key}')
-                    if value > 0:
-                        integrator[f'clamp_{key}'] = float(value)
-        self.export_ctx.data_add(integrator)
+        def motion_instances():
+            self.render_visible_objects = _render_visible_objects(depsgraph.scene)
+            for instance in depsgraph.object_instances:
+                obj = instance.object
+                if obj.type == 'CAMERA':
+                    if ctx.render and (obj.name_full != camera_name or instance.is_instance):
+                        continue
+                elif obj.type not in {'MESH', 'FONT', 'SURFACE', 'META'}:
+                    # The Cycles light kernels use the mid-shutter pose.
+                    continue
+                elif mesh.GeometryExporter.is_prototype(instance):
+                    continue
+                if not self._skip_instance(instance, use_selection, log=False):
+                    yield instance
+
+        try:
+            with sample_motion(ctx, depsgraph, render_engine, motion_instances):
+                self._convert_scene(depsgraph, window_manager, use_selection,
+                                    ignore_background, camera_name)
+                ctx.finalize_lights()
+        finally:
+            ctx.finalize_packed()
+            ctx.material_override = None
+
+    def _convert_scene(self, depsgraph, window_manager, use_selection, ignore_background,
+                       camera_name):
+        ctx = self.export_ctx
+        b_scene = depsgraph.scene
+        layer = depsgraph.view_layer
+        override = layer.material_override
+        if override is not None:
+            ctx.material_override = override.evaluated_get(depsgraph)
+        ctx.data_add(convert_integrator(ctx, b_scene))
 
         # HSR (ports 9e5bd4a): `hide_render` on the OBJECT is only HALF of
         # Blender's render visibility. A COLLECTION carries its own
@@ -154,13 +151,19 @@ class SceneConverter:
         # An object visible through ANY path is visible, matching Blender.
         self.render_visible_objects = _render_visible_objects(b_scene)
 
-        world.export_world(self.export_ctx, b_scene.world, ignore_background)
+        if layer.use_sky:
+            world_override = getattr(layer, 'world_override', None)
+            background = world_override or b_scene.world
+            if background is not None:
+                world.export_world(ctx, background.evaluated_get(depsgraph),
+                                   ignore_background and world_override is None)
 
         geometry = mesh.GeometryExporter(self.export_ctx)
 
         # First pass: cameras, lights, and a count of how often each mesh
         # data occurs (repeated data becomes a shapegroup with instances)
         progress_counter = 0
+        camera_exported = False
         for object_instance in depsgraph.object_instances:
             if window_manager is not None:
                 window_manager.progress_update(progress_counter)
@@ -176,12 +179,18 @@ class SceneConverter:
             elif object_type == 'CAMERA':
                 # When rendering inside blender, export only the active camera
                 render = self.export_ctx.render
-                if not render or evaluated_obj.name_full == b_scene.camera.name_full:
-                    camera.export_camera(self.export_ctx, object_instance, b_scene)
+                if not render or (evaluated_obj.name_full == camera_name
+                                  and not object_instance.is_instance):
+                    camera.export_camera(ctx, object_instance, b_scene)
+                    camera_exported = True
             elif object_type == 'LIGHT':
                 lights.export_light(self.export_ctx, object_instance)
             else:
                 self.export_ctx.log("Object: %s of type '%s' is not supported!" % (evaluated_obj.name_full, object_type), 'WARN')
+
+        if ctx.render and not camera_exported and (ctx.blender_result or ctx.fail_on_scene_loss):
+            raise ValueError(f'Active render camera {camera_name!r} is missing from '
+                             f'view layer {layer.name!r}.')
 
         # Second pass: convert the geometry. Evaluated objects may not be
         # kept alive across iteration steps, so each one is converted while
@@ -190,11 +199,12 @@ class SceneConverter:
             if self._skip_instance(object_instance, use_selection, log=False):
                 continue
             if object_instance.object.type in {'MESH', 'FONT', 'SURFACE', 'META'}:
-                geometry.export_instance(object_instance)
+                if layer.use_solid:
+                    geometry.export_instance(object_instance)
                 # Hair belongs to the object rather than to its mesh data, so
                 # it is written once for the object itself and not for the
                 # copies an instancer places
-                if not object_instance.is_instance:
+                if layer.use_strand and not object_instance.is_instance:
                     hair.export_hair(self.export_ctx, object_instance)
 
     def _skip_instance(self, object_instance, use_selection, log=True):
@@ -260,14 +270,19 @@ class SceneConverter:
         # in the output directory, matching the relative references in the dict.
         mi.parser.write_file(state, filename, True)
 
-    def dict_to_scene(self):
-        import mitsuba as mi
+    def scene_dict(self):
+        """Return finalized, location-independent resources for mi.load_dict."""
+        import os
         self.export_ctx.finalize_packed()
         self.export_ctx.finalize_lights()
         # A resources entry resolves the relative file references against
         # the export directory; it must precede the entries that use them
         data = {'type': 'scene',
                 'resources': {'type': 'resources',
-                              'path': self.export_ctx.directory}}
+                              'path': os.path.abspath(self.export_ctx.directory)}}
         data.update(self.export_ctx.scene_data)
-        return mi.load_dict(data)
+        return data
+
+    def dict_to_scene(self):
+        import mitsuba as mi
+        return mi.load_dict(self.scene_dict())

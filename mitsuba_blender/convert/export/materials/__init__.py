@@ -182,8 +182,8 @@ def _convert_sides(export_ctx, b_mat, ref):
 
 def convert_material(export_ctx, b_mat):
     '''Convert a Blender material into {'bsdf': dict,
-    'emitter': dict|None}. Never raises: failures produce a warning and a
-    gray diffuse fallback, an unlinked Surface a black BSDF.'''
+    'emitter': dict|None}. An unlinked Surface is a black BSDF. A failing
+    view-layer override would change the entire scene and can be fatal.'''
     import os
     try:
         if not uses_nodes(b_mat):
@@ -217,6 +217,10 @@ def convert_material(export_ctx, b_mat):
             return _convert_sides(export_ctx, b_mat, ref)
         return convert_shader_node(export_ctx, ref)
     except Exception as e:
+        if b_mat == export_ctx.material_override:
+            export_ctx.scene_loss('material_override_dropped',
+                f'Failed to convert view-layer override "{b_mat.name}": {e}. '
+                'Exporting a fallback BSDF for the layer.')
         if export_ctx.strict:
             if os.environ.get('MITSUBA_BLENDER_DEBUG'):
                 import traceback

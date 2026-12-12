@@ -92,6 +92,8 @@ def particle_material(export_ctx, b_object, settings):
     object that carries the system.
     '''
     from .mesh import default_bsdf_id, material_refs
+    if export_ctx.material_override is not None:
+        return material_refs(export_ctx, export_ctx.material_override)
     slots = b_object.material_slots
     index = settings.material - 1
     if 0 <= index < len(slots) and slots[index].material is not None:

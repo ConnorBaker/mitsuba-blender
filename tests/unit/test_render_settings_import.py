@@ -88,9 +88,10 @@ def test_film_crop_applied(mi_addon, fresh_scene):
 
     assert scene.render.use_border
     assert scene.render.border_min_x == pytest.approx(0.0)
-    assert scene.render.border_min_y == pytest.approx(0.0)
+    assert scene.render.use_crop_to_border
+    assert scene.render.border_min_y == pytest.approx(0.5)
     assert scene.render.border_max_x == pytest.approx(0.5)
-    assert scene.render.border_max_y == pytest.approx(0.5)
+    assert scene.render.border_max_y == pytest.approx(1.0)
 
 
 def test_top_level_sampler_via_ref(mi_addon, fresh_scene, tmp_path):
