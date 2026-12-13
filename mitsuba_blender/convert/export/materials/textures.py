@@ -1086,9 +1086,33 @@ def _wrap_bumpmap(export_ctx, ref, bsdf):
     # interaction, which is the input normal that Cycles perturbs.
     texture = eval_float(export_ctx, node.inputs['Height'], stack=ref.stack)
     if isinstance(texture, dict):
+        from .fields import available
+        if export_ctx.use_cycles_surface and available('bump'):
+            from mitsuba.python.plugins.textures import bump
+            if getattr(bump.Bump, 'supports_position_offsets', False):
+                return _cycles_bump(export_ctx, ref, texture, bsdf)
         bsdf = _bump_bsdf(export_ctx, ref, texture, bsdf)
     return convert_normal_input(export_ctx, node.inputs['Normal'], bsdf,
                                 ref.stack)
+
+
+def _cycles_bump(ctx, ref, height, bsdf):
+    """Use the paired shader's full-pixel sampling and nested normal input."""
+    node = ref.node
+    params = {'type': 'bump', 'height': height, 'invert': bool(node.invert)}
+    for key in ('Strength', 'Distance', 'Filter Width'):
+        socket = node.inputs.get(key)
+        if socket is not None:
+            params[key.lower().replace(' ', '_')] = eval_float(ctx, socket, stack=ref.stack)
+    if node.inputs['Normal'].is_linked:
+        marker = {}
+        child = convert_normal_input(ctx, node.inputs['Normal'], marker, ref.stack)
+        if child is not marker:
+            if child.get('type') != 'normalmap' or child['bsdf'] is not marker:
+                raise ConversionError('Nested bump inputs require one encoded tangent-space normal')
+            params['normal'] = child['normalmap']
+    return {'type': 'normalmap', 'normalmap': params,
+            'use_shadowing_function': False, 'bsdf': bsdf}
 
 
 def _bump_bsdf(export_ctx, ref, texture, bsdf):

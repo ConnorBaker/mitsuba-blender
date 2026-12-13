@@ -1,4 +1,4 @@
-"""Compatibility with paired renderers predating per-event shader inputs."""
+"""Cycles Light Path events and an opt-in proxy for older renderers."""
 
 from urllib.parse import quote
 
@@ -14,6 +14,34 @@ _OUTPUTS = {
     'Is Glossy Ray': 'visible_glossy',
     'Is Transmission Ray': 'visible_transmission',
 }
+
+
+def event_field(ctx, name):
+    """Only path and volpath supply the previous scattering and shadow bits."""
+    from .fields import available
+    if name not in _OUTPUTS and name != 'Is Volume Scatter Ray':
+        return None
+    if not getattr(ctx, 'current_material_name', None) or not available('blender_light_path'):
+        return None
+
+    def supported(integrator):
+        kind = integrator.get('type')
+        if kind in ('path', 'volpath'):
+            return True
+        if kind in ('aov', 'moment', 'stokes'):
+            children = [v for v in integrator.values() if isinstance(v, dict)]
+            return bool(children) and all(supported(child) for child in children)
+        return False
+
+    if not supported(getattr(ctx, 'shader_integrator', {})):
+        return None
+    return {'type': 'blender_light_path', 'channel': name}
+
+
+def _has_event(value):
+    return (isinstance(value, dict) and
+            (value.get('type') == 'blender_light_path' or
+             any(_has_event(v) for v in value.values())))
 
 
 def _predicate(socket, stack, visiting):
@@ -52,6 +80,10 @@ def visibility_fallback(ctx, ref):
 
 
 def record_fallback(ctx, result, material, visibility):
+    # A direction sample on an area emitter has no incoming path event.
+    # A tagged camera hit alone cannot reproduce direct emitter sampling.
+    if _has_event(result['emitter']):
+        raise ConversionError('Light Path on area radiance is unavailable during light sampling.')
     if visibility is None:
         return result
     if result['emitter'] is not None:

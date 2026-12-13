@@ -70,4 +70,6 @@ def convert_integrator(ctx, scene):
             for path in paths:
                 path['film_transparent'] = True
     ctx.transparent_film = any(p.get('film_transparent', False) for p in paths)
+    # A scene can upgrade this dictionary to volpath as media are found.
+    ctx.shader_integrator = integrator
     return integrator
