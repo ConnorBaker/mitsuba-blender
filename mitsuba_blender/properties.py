@@ -453,15 +453,27 @@ class MitsubaMaterialSettings(PropertyGroup):
         default=False)
 
     use_openpbr_coat: BoolProperty(
-        name='Use OpenPBR Opaque Coat',
-        description='Use OpenPBR 1.1 albedo scaling, darkening and two-way '
-                    'absorption for opaque bases without fuzz',
+        name='Use OpenPBR Coat and Fuzz',
+        description='Use OpenPBR 1.1 fuzz, coat darkening and two-way '
+                    'absorption on opaque bases',
         default=False)
 
     luminance_scale: FloatProperty(
         name='Radiance per Nit',
         description='Scene radiance of one nit for emission. Zero refuses emissive materials',
         min=0.0, default=0.0)
+
+    materialx_units_per_meter: FloatProperty(
+        name='Scene Units per Meter',
+        description='Enable the homogeneous OpenPBR interior of a closed solid. '
+                    'Use 1 for meters or 100 for centimeters. Zero disables solid interiors',
+        min=0.0, default=0.0)
+
+    use_openpbr_subsurface: BoolProperty(
+        name='Use OpenPBR Subsurface',
+        description='Use the van de Hulst albedo fit and volume transport for a fully '
+                    'subsurface dielectric. Set Scene Units per Meter and allow volume bounces',
+        default=False)
 
     @classmethod
     def register(cls):

@@ -49,18 +49,28 @@ in `MITSUBA_BLENDER_ALLOW_LOSS` and inspect `converter.export_ctx.accepted_losse
 Clear that variable before a strict run. Unsupported effects include mesh
 deformation, transparent glass compositing and spectral dispersion.
 
-**MaterialX File** replaces the selected material's exported surface only.
-Use native MaterialX 1.39.4 with its standard definitions. In multi-material
+**MaterialX File** replaces the selected material's exported surface.
+Use native MaterialX 1.39.4 or 1.39.5 with its standard definitions. In multi-material
 files choose a material by name or specify a MaterialX geometry path and
 look. Named looks apply inherited assignments first and the last matching
 assignment wins. Look groups use their active or default member. Leave the
 look blank only for a unique binding. OpenPBR supports maps for IOR and
 specular weight. Enable Standard Surface translation separately. For
-active layers select **Use OpenPBR Opaque Coat** for
-anisotropy and darkening on opaque bases, or **Use Cycles Coat and Fuzz**
+active layers select **Use OpenPBR Coat and Fuzz** for fuzz, anisotropy
+and darkening on opaque bases, or **Use Cycles Coat and Fuzz**
 for Cycles attenuation. Bulk OpenPBR emission faces outward and needs
-a positive radiance per nit. Cycles Principled emits on both faces.
+a positive radiance per nit. Thin sheets and Cycles Principled emit on both faces.
 The renderer's `PAIRED_SURFACES.md` lists graph limits.
+
+For solid MaterialX interiors set **Scene Units per Meter** to 1 for
+meter coordinates or 100 for centimeters. Zero disables the option.
+Use closed static meshes without displacement or a Blender Volume link.
+Untagged distances use centimeters. Enable the view layer's Volumes switch
+and allow enough volume and transmission bounces for the light to exit.
+**Use OpenPBR Subsurface** selects the van de Hulst albedo approximation
+for uncoated dielectrics with full subsurface weight and a uniform medium.
+Principled **Thin Wall** and uncoated OpenPBR sheets split subsurface
+scattering between diffuse reflection and transmission without a volume.
 
 ## Volumes and procedural fields
 

@@ -49,6 +49,10 @@ def convert_materialx(ctx, material):
     if settings.materialx_geometry or settings.materialx_look:
         binding = {'geometry': settings.materialx_geometry or None,
                    'look': settings.materialx_look or None}
+    if settings.materialx_units_per_meter:
+        binding['scene_units_per_meter'] = settings.materialx_units_per_meter
+    if settings.use_openpbr_subsurface:
+        binding['subsurface_model'] = 'van_de_hulst'
     layers = 'cycles' if settings.use_cycles_layers else 'openpbr'
     if settings.use_openpbr_coat:
         if settings.use_cycles_layers:
@@ -72,5 +76,18 @@ def convert_materialx(ctx, material):
             raise ConversionError('This MaterialX surface requires paired OpenPBR support '
                                   'for spatial and matched indices of refraction.')
     _copy_images(result, Path(ctx.directory), ctx.TEXTURES_FOLDER, {}, set())
+    if 'interior' in result:
+        from ..media import materialx_interior
+        interior = result.pop('interior')
+        if not ctx.use_volumes:
+            ctx.scene_loss('materialx_volume_disabled', 'Disabling View Layer volumes '
+                           'removes the optical interior of this MaterialX solid.')
+        materialx_interior(ctx, material, interior)
+        scene = ctx.volume_scene
+        if (ctx.use_volumes and interior.get('albedo') and
+                (scene.render.engine == 'CYCLES' or scene.mitsuba.use_cycles_path)
+                and not scene.cycles.volume_bounces):
+            ctx.log('Cycles volume bounces are zero. A scattering path inside the '
+                    'MaterialX solid cannot continue through the exit surface.', 'WARN')
     result.setdefault('emitter', None)
     return result

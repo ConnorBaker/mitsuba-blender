@@ -87,6 +87,10 @@ class MITSUBA_MATERIAL_PT_materialx(MitsubaPanel, bpy.types.Panel):
             if settings.use_openpbr_coat and settings.use_cycles_layers:
                 layout.label(text='Select only one coating model', icon='ERROR')
             layout.prop(settings, 'luminance_scale')
+            layout.prop(settings, 'materialx_units_per_meter')
+            layout.prop(settings, 'use_openpbr_subsurface')
+            if settings.use_openpbr_subsurface and not settings.materialx_units_per_meter:
+                layout.label(text='Specify scene units for subsurface travel', icon='ERROR')
 
 
 class MITSUBA_CAMERA_PT_sampler(MitsubaPanel, bpy.types.Panel):

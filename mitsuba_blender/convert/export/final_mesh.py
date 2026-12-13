@@ -57,7 +57,7 @@ def validate(mesh, obj, matrix, materials):
     if (obj.type != 'MESH' or mesh.get('uid') != source.session_uid or
             mesh.get('name') != name or mesh.get('material_uids') != uids):
         raise ConversionError(f'Object or material slots changed on final mesh "{name}".')
-    if any(media.volume_socket(mat) is not None for mat in materials):
+    if any(media.has_volume_boundary(mat) for mat in materials):
         raise ConversionError(f'Final mesh "{name}" cannot be a medium boundary.')
     transform = _array(mesh, 'matrix_world', np.float32, 4, 4)
     if (matrix is None or not np.allclose(transform, matrix, rtol=1e-6, atol=1e-6) or
