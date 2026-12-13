@@ -1,7 +1,7 @@
 class	03	04	current	controls	limits	probes
 ShaderNodeAddShader	partial	partial	partial	Add emissive and scattering branches, also constant media	Two nontrivial surface BSDFs cannot be summed without weighting	material_combinators
 ShaderNodeAmbientOcclusion	partial	partial	partial	Color and AO fields, Distance, Samples and Inside	Requires scene binding and global tracing around the shading normal	hsr_material_fields
-ShaderNodeAttribute	absent	absent	absent	Attribute name and source, LightIndex in 5.3	No general attribute reader. Per-light lookups report shader_light_evaluation	-
+ShaderNodeAttribute	absent	context	context	04 accepts Geometry Fac of the chosen VDB density attribute for emission strength	No general mesh attribute reader. Per-light lookups report shader_light_evaluation	hsr_media
 ShaderNodeBackground	context	context	context	World constant color or equirectangular environment, scalar strength	No arbitrary world graph or texture baking	world_export
 ShaderNodeBevel	absent	absent	absent	Radius, Normal and Samples	Needs neighboring surface intersections	-
 ShaderNodeBlackbody	mapped	mapped	mapped	Temperature field or constant, also a constant in a light graph	Scene-linear RGB, no spectral reconstruction	hsr_material_fields light_export
@@ -12,7 +12,7 @@ ShaderNodeBsdfGlass	partial	partial	partial	Color, IOR, roughness, anisotropy an
 ShaderNodeBsdfHair	absent	absent	absent	Reflection or transmission, offset and strand roughness	Curve geometry support does not supply a hair closure	-
 ShaderNodeBsdfHairPrincipled	absent	absent	absent	Hair models and pigment or coefficient inputs	No corresponding strand closure	-
 ShaderNodeBsdfMetallic	absent	partial	partial	04 supports F82 tint or physical conductor, rotation, anisotropy and distribution	Requires paired RGB closures. No custom tangent or film	hsr_reflective
-ShaderNodeBsdfPrincipled	partial	partial	partial	Base, rough diffuse, specular tint and level, GGX, metal, coat, sheen, transmission, emission, alpha and maps	Constant IOR. No BSSRDF, thin film, dispersion or custom tangents. 04 adds uncoated unmapped Thin Wall	hsr_surfaces hsr_reflective
+ShaderNodeBsdfPrincipled	partial	partial	partial	Base, rough diffuse, specular tint and level, GGX, metal, coat, sheen, transmission, emission, alpha and maps	Constant IOR. No BSSRDF, thin film, dispersion or custom tangents. 04 adds uncoated unmapped Thin Wall. Current paired GGX includes sharp events	hsr_surfaces hsr_reflective
 ShaderNodeBsdfRayPortal	absent	absent	absent	Color, Position and Direction	No nonlocal ray transport	-
 ShaderNodeBsdfRefraction	mapped	mapped	mapped	Transmission-only GGX or Beckmann, roughness, color, IOR and normal	Paired path needed to avoid Fresnel mixing	hsr_shader_graphs
 ShaderNodeBsdfSheen	absent	partial	partial	04 supports Microfiber color, roughness and normal	Ashikhmin distribution unsupported	hsr_reflective
@@ -24,12 +24,12 @@ ShaderNodeCameraData	absent	absent	absent	View vector, depth and distance	No cam
 ShaderNodeClamp	mapped	mapped	mapped	MINMAX and RANGE with scalar bounds	Source casts depend on the socket type	material_eval
 ShaderNodeCombineColor	mapped	mapped	mapped	RGB, HSV and HSL components	Three channels only	material_eval hsr_shader_graphs
 ShaderNodeCombineXYZ	mapped	mapped	mapped	X, Y and Z to a vector	Stored in RGB lanes	material_eval
-ShaderNodeDisplacement	partial	partial	partial	Height, midlevel and scale on the active material output	Requires displacement export. Custom normal and adaptive tessellation are restricted	displacement hsr_subdivision
+ShaderNodeDisplacement	partial	partial	partial	Height, midlevel and scale on the active material output	Custom normals and adaptive tessellation restricted. Current geometry uses Blender corner triangles by default	displacement hsr_subdivision hsr_triangulation
 ShaderNodeEeveeSpecular	absent	absent	absent	Eevee specular closure	No Cycles or renderer equivalent in this path	-
-ShaderNodeEmission	partial	partial	partial	Color and Strength, including Mix and Add branches	Sampled emitter radiance cannot depend on path history	hsr_material_fields material_combinators
-ShaderNodeFloatCurve	absent	absent	mapped	Factor and Value with a CurveMapping	Current paired lookup evaluates 257 samples in the curve domain	hsr_curves
-ShaderNodeFresnel	absent	absent	mapped	IOR, world-space normal and backface-aware Fresnel reflectance	Requires paired Geometry. Same shading frame limits as Layer Weight	hsr_spatial
-ShaderNodeGamma	partial	partial	mapped	Color and Gamma power	Current route preserves signed components and returns white for zero gamma	material_eval hsr_arithmetic
+ShaderNodeEmission	partial	partial	partial	Surface color and strength, including Mix and Add. 04 adds constant RGB volume emission	Sampled emitter radiance cannot depend on path history	hsr_material_fields material_combinators hsr_media
+ShaderNodeFloatCurve	absent	mapped	mapped	Factor and Value with a CurveMapping	Current paired lookup evaluates 257 samples in the curve domain	hsr_curves
+ShaderNodeFresnel	absent	mapped	mapped	IOR, world-space normal and backface-aware Fresnel reflectance	Requires paired Geometry. Same shading frame limits as Layer Weight	hsr_spatial
+ShaderNodeGamma	partial	mapped	mapped	Color and Gamma power	Current route preserves signed components and returns white for zero gamma	material_eval hsr_arithmetic
 ShaderNodeGroup	mapped	mapped	mapped	Trace active output through nested group sockets, defaults and reroutes	Only internal nodes with available mappings can resolve	material_groups
 ShaderNodeHairInfo	absent	absent	absent	Strand intercept, tangent, thickness and random	No strand metadata field	-
 ShaderNodeHoldout	loss	loss	loss	Explicit holdout loss	A null crossing does not cut alpha like a holdout	!material_combinators
@@ -43,14 +43,14 @@ ShaderNodeLightInfo	loss	loss	loss	5.3 per-light outputs	No light iteration cont
 ShaderNodeLightIterInternalInput	loss	loss	loss	5.3 light-loop input	No light iteration context	-
 ShaderNodeLightIterInternalOutput	loss	loss	loss	5.3 light-loop output	No light iteration context	-
 ShaderNodeLightPath	partial	partial	partial	Camera, Shadow, Diffuse, Glossy, Transmission and Volume Scatter events	Requires a tagged path or volpath. Other outputs fall back via a loss. Unavailable for sampled emission	hsr_material_fields
-ShaderNodeMapRange	partial	partial	mapped	Linear, stepped, smoothstep, smootherstep and reversed bounds	Current route uses separate scalar and vector sockets and honors per-axis steps and collapsed ranges	material_eval hsr_arithmetic
+ShaderNodeMapRange	partial	mapped	mapped	Linear, stepped, smoothstep, smootherstep and reversed bounds	Current route uses separate scalar and vector sockets and honors per-axis steps and collapsed ranges	material_eval hsr_arithmetic
 ShaderNodeMapping	mapped	mapped	mapped	Point, Texture, Vector and Normal, translation, rotation and scale	World environment mappings accept a more restricted transform	hsr_material_fields world_export
 ShaderNodeMath	mapped	mapped	mapped	41 of 41 RNA operations in the expression table plus output clamp	Operation registration alone does not establish domain or precision parity	material_eval hsr_shader_graphs
-ShaderNodeMix	partial	partial	partial	03 and 04 cover scalar and 10 of 19 color modes	Current route covers all 19 color modes, scalar and vector mixing, including per-axis factors. Rotation unsupported	material_eval hsr_arithmetic
-ShaderNodeMixRGB	absent	absent	mapped	Legacy color inputs and blend and clamp flags	Current route follows Cycles legacy color mixing with clamped factor and optional result clamp	hsr_arithmetic
+ShaderNodeMix	partial	partial	partial	03 has scalar and 10 color modes. 04 covers 19 color modes and scalar and vector mixing	Per-axis factors supported. Rotation unsupported	material_eval hsr_arithmetic
+ShaderNodeMixRGB	absent	mapped	mapped	Legacy color inputs and blend and clamp flags	Current route follows Cycles legacy color mixing with clamped factor and optional result clamp	hsr_arithmetic
 ShaderNodeMixShader	mapped	mapped	mapped	Blend closures and two-sided emission, transparent masks	Volume mixes require a constant factor	material_combinators hsr_material_fields
 ShaderNodeNewGeometry	partial	partial	partial	Position, Incoming, Normal, True Normal and selected backface graphs	Pointiness and unresolved backfaces use explicit losses. Other outputs lack a general route	hsr_material_fields
-ShaderNodeNormal	absent	absent	mapped	Direction output and dot against normalized input	Requires a nonzero authored direction. Surface normal sockets have their own restrictions	hsr_spatial
+ShaderNodeNormal	absent	mapped	mapped	Direction output and dot against normalized input	Requires a nonzero authored direction. Surface normal sockets have their own restrictions	hsr_spatial
 ShaderNodeNormalMap	partial	partial	partial	Tangent color and Strength, OpenGL or DirectX convention	No custom tangent UV layer, object or world space. Base selection is unverified	hsr_material_fields texture_export
 ShaderNodeObjectInfo	loss	loss	loss	Per-instance color, random, indices and transforms	Constant substitution explicitly reports object_info	-
 ShaderNodeOutputAOV	absent	absent	absent	Named color and scalar passes	Separate output disconnected from the active material path. Strict traversal can miss it	-
@@ -61,7 +61,7 @@ ShaderNodeOutputWorld	context	context	context	Active Cycles background and world
 ShaderNodeParticleInfo	absent	absent	absent	Particle identity, random, age, position and velocity	No particle metadata field	-
 ShaderNodePointInfo	absent	absent	absent	Point position, radius and random	No point metadata field	-
 ShaderNodeRGB	mapped	mapped	mapped	Constant linear color	RGB lanes drop alpha	material_eval
-ShaderNodeRGBCurve	partial	partial	mapped	Combined curve followed by per-channel curves and Factor	Current paired route honors extrapolation with 257 samples. Generic LUTs still clamp	texture_export hsr_curves
+ShaderNodeRGBCurve	partial	mapped	mapped	Combined curve followed by per-channel curves and Factor	Current paired route honors extrapolation with 257 samples. Generic LUTs still clamp	texture_export hsr_curves
 ShaderNodeRGBToBW	mapped	mapped	mapped	Linear RGB luminance	Assumes renderer RGB primaries	material_eval
 ShaderNodeRadialTiling	absent	absent	absent	Tiling vector and normalize flag	Blender registers this node without a legacy enum name	-
 ShaderNodeRaycast	absent	absent	absent	Origin, direction, distance, local option and sample attributes	No general shader raycast query	-
@@ -74,7 +74,7 @@ ShaderNodeSqueeze	absent	absent	absent	Legacy nonlinear value mapping	No dedicat
 ShaderNodeSubsurfaceScattering	absent	absent	absent	Random walk and diffusion parameters	No BSSRDF closure	-
 ShaderNodeTangent	absent	absent	absent	Axis, radial or UV tangent	Connected tangent on anisotropic closures is guarded	!hsr_reflective
 ShaderNodeTexBrick	absent	absent	absent	Brick and mortar colors, bias, scale, dimensions, offset and squash	No brick field	!hsr_material_losses
-ShaderNodeTexChecker	partial	partial	mapped	Generated or linked 3D vector, varying scale, Fac and two color fields	Generic mode retains a UV checkerboard and constant scale	texture_export hsr_spatial
+ShaderNodeTexChecker	partial	mapped	mapped	Generated or linked 3D vector, varying scale, Fac and two color fields	Generic mode retains a UV checkerboard and constant scale	texture_export hsr_spatial
 ShaderNodeTexCoord	partial	partial	partial	Generated, Object, explicit object transforms and UV	Instancer inputs, changing referenced transforms, Camera, Window, Reflection and Normal are limited	hsr_material_fields
 ShaderNodeTexEnvironment	context	context	context	World equirectangular image and supported rotation mapping	No mirror ball or arbitrary environment graph	world_export
 ShaderNodeTexGabor	absent	absent	absent	2D and 3D procedural Gabor	No matching procedural field	-
@@ -89,18 +89,18 @@ ShaderNodeTexWave	absent	absent	absent	Bands or rings, directions, profiles, dis
 ShaderNodeTexWhiteNoise	mapped	mapped	mapped	1D through 4D vector and W, Value and Color	Requires paired hash implementation	hsr_material_fields
 ShaderNodeUVAlongStroke	absent	absent	absent	Freestyle stroke UV and tips	No line-style export	-
 ShaderNodeUVMap	partial	partial	partial	Active or explicitly named per-corner UV layer	No instancer UVs	hsr_uv_layers
-ShaderNodeValToRGB	partial	partial	mapped	Color and Alpha through ramp stops or sampled interpolation	Current paired route uses the Cycles 257-entry RGBA lookup with a floor index for constant interpolation	texture_export hsr_curves
+ShaderNodeValToRGB	partial	mapped	mapped	Color and Alpha through ramp stops or sampled interpolation	Current paired route uses the Cycles 257-entry RGBA lookup with a floor index for constant interpolation	texture_export hsr_curves
 ShaderNodeValue	mapped	mapped	mapped	Constant scalar output	Captures the evaluated frame	material_eval
-ShaderNodeVectorCurve	absent	absent	mapped	Factor and Vector with a CurveMapping	Current paired lookup evaluates each channel over the union of the three domains	hsr_curves
+ShaderNodeVectorCurve	absent	mapped	mapped	Factor and Vector with a CurveMapping	Current paired lookup evaluates each channel over the union of the three domains	hsr_curves
 ShaderNodeVectorDisplacement	absent	absent	absent	Space, vector, midlevel and scale	Scalar displacement route rejects vector input graphs	!displacement
-ShaderNodeVectorMath	partial	partial	mapped	03 and 04 cover 21 of 30 RNA operations	Current route adds the other nine modes. Normal-combination restrictions still apply	material_eval hsr_material_fields hsr_arithmetic
-ShaderNodeVectorRotate	absent	absent	mapped	Axis-angle, fixed X/Y/Z, Euler XYZ, center and inverse	Euler modes require the paired Mapping Field	hsr_spatial
+ShaderNodeVectorMath	partial	mapped	mapped	03 has 21 of 30 RNA operations. 04 covers all 30	Normal-combination restrictions still apply	material_eval hsr_material_fields hsr_arithmetic
+ShaderNodeVectorRotate	absent	mapped	mapped	Axis-angle, fixed X/Y/Z, Euler XYZ, center and inverse	Euler modes require the paired Mapping Field	hsr_spatial
 ShaderNodeVectorTransform	absent	absent	absent	Space conversion of points, vectors or normals, 5.3 LightIndex	Per-light transforms report shader_light_evaluation. No general space converter	-
 ShaderNodeVertexColor	partial	partial	partial	Named mesh color attribute	No Alpha output or implicit active attribute	texture_export
 ShaderNodeVolumeAbsorption	context	context	context	Constant color complement and density	Requires a valid boundary or world medium and volume integrator	hsr_media
-ShaderNodeVolumeCoefficients	partial	partial	partial	Absorption and scatter coefficients with compatible phase	Constant coefficients, no emission at these snapshots	hsr_media
-ShaderNodeVolumeInfo	absent	absent	absent	Density, color, temperature and flame fields	No general grid sampling node	-
-ShaderNodeVolumePrincipled	partial	partial	partial	Constant scatter and absorption or one OpenVDB density attribute	No blackbody or emitting media at these snapshots. Attribute and boundary limits apply	hsr_media
+ShaderNodeVolumeCoefficients	partial	partial	partial	Absorption and scatter coefficients with compatible phase. 04 adds RGB emission	Constant nonnegative coefficients and compatible volume integrator	hsr_media
+ShaderNodeVolumeInfo	absent	context	context	04 accepts Density of the density grid for Principled Volume emission strength	One density grid, optionally times an unclamped constant. No color, temperature or flame field	hsr_media
+ShaderNodeVolumePrincipled	partial	partial	partial	Constant scatter and absorption or one OpenVDB density grid. 04 adds RGB emission and constant blackbody	VDB emission must track the same density grid. No temperature or color fields	hsr_media
 ShaderNodeVolumeScatter	partial	partial	partial	Constant density, color, Henyey-Greenstein or Rayleigh phase	Requires compatible phase and anisotropy strictly inside the unit interval	hsr_media
 ShaderNodeWavelength	absent	absent	absent	Wavelength to linear RGB	No wavelength lookup	-
 ShaderNodeWireframe	absent	absent	absent	World or pixel-sized edge mask	No edge-distance field	-

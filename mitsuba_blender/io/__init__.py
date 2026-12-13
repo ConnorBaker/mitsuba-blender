@@ -124,12 +124,11 @@ class ExportMitsuba(bpy.types.Operator, ExportHelper):
     )
 
     blender_triangulation: BoolProperty(
-            name = "Triangulate non-triangular faces in Blender",
-            description = "Mitsuba's triangulation is much faster but fans "
-                          "polygons, which fills concave ones such as walls "
-                          "with openings; Blender triangulates them correctly.",
-            default = False
-    )
+        name='Triangulate non-triangular faces in Blender',
+        description='Use the same corner triangles as Cycles, including concave '
+                    'quads and n-gons. Disable to use the faster polygon fan, '
+                    'which can close openings or change non-planar faces',
+        default=True)
 
     bake_display_transform: BoolProperty(
             name = "Bake Display Transform",

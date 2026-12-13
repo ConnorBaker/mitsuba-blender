@@ -376,10 +376,10 @@ class MitsubaRenderSettings(PropertyGroup):
 
     blender_triangulation: BoolProperty(
         name='Triangulate non-triangular faces in Blender',
-        description="Mitsuba's triangulation is much faster but fans "
-                    'polygons, which fills concave ones such as walls '
-                    'with openings; Blender triangulates them correctly.',
-        default=False)
+        description='Use the same corner triangles as Cycles, including concave '
+                    'quads and n-gons. Disable to use the faster polygon fan, '
+                    'which can close openings or change non-planar faces',
+        default=True)
 
     use_cycles_path: BoolProperty(
         name='Use Cycles Path Settings',
@@ -434,6 +434,14 @@ class MitsubaMaterialSettings(PropertyGroup):
         name='Material Name',
         description='Material to select in a multi-material document')
 
+    materialx_geometry: StringProperty(
+        name='Geometry Path',
+        description='Select by MaterialX geometry binding instead of material name')
+
+    materialx_look: StringProperty(
+        name='Look',
+        description='MaterialX look for the geometry path. Optional for a single look')
+
     translate_standard_surface: BoolProperty(
         name='Translate Standard Surface',
         description='Allow the MaterialX library’s approximate conversion to OpenPBR',
@@ -442,6 +450,12 @@ class MitsubaMaterialSettings(PropertyGroup):
     use_cycles_layers: BoolProperty(
         name='Use Cycles Coat and Fuzz',
         description='Allow the Cycles approximation for coat and fuzz attenuation',
+        default=False)
+
+    use_openpbr_coat: BoolProperty(
+        name='Use OpenPBR Opaque Coat',
+        description='Use OpenPBR 1.1 albedo scaling, darkening and two-way '
+                    'absorption for opaque bases without fuzz',
         default=False)
 
     luminance_scale: FloatProperty(

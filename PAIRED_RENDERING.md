@@ -8,6 +8,12 @@ integrators take precedence. Set border, crop, transparency, motion and view
 layer overrides in Blender. F12 places the render region. Direct and XML
 outputs use `pad_crop` only for a full canvas.
 
+F12, source and XML exports use Blender’s corner triangles by default.
+Triangle-only meshes avoid the split. For a timing or geometry comparison,
+set `converter.export_ctx.blender_triangulation = False` before export or
+disable **Triangulate non-triangular faces in Blender**. That faster fan can
+fill openings in concave faces. Both surface models support either split.
+
 ```python
 from pathlib import Path
 import bpy
@@ -32,17 +38,21 @@ Clear that variable before a strict run. Unsupported effects include mesh
 deformation, transparent glass compositing and spectral dispersion.
 
 **MaterialX File** replaces the selected material's exported surface only.
-Use native MaterialX 1.39.4 with its standard definitions. Select a material
-by name for multi-material files. Standard Surface translation and Cycles
-coat/fuzz attenuation require separate opt-ins. Emission needs a positive
-radiance per nit. The renderer's `PAIRED_SURFACES.md` lists graph limits.
+Use native MaterialX 1.39.4 with its standard definitions. In multi-material
+files choose a material by name or specify a MaterialX geometry path and
+look. A unique binding is required. Opt into Standard Surface translation
+separately. For active layers select **Use OpenPBR Opaque Coat** for
+anisotropy and darkening on opaque bases, or **Use Cycles Coat and Fuzz**
+for Cycles attenuation. Emission needs a positive radiance per nit.
+The renderer's `PAIRED_SURFACES.md` lists graph limits.
 
 ## Shader coverage
 
 [Filter the shader table](shader_coverage.tsv) for the [Blender 5.3
 API](https://docs.blender.org/api/5.3/bpy.types.ShaderNode.html). Columns
-03 and 04 describe paired RGB source snapshots `9822307` and `407290d`.
-The current column includes subsequent changes in this branch.
+03 and 04 describe paired RGB builds `9822307` and `bd237b6`. The current
+column adds subsequent surface and geometry updates to the assembled 04
+source. Some routes require the companion volume and projection changes.
 `mapped` means a converter covers the stated controls, `partial` marks
 restrictions, `context` requires a specific graph, `loss` marks a reported
 substitution or refusal, and `absent` means no mapping. Probe names refer
@@ -58,3 +68,13 @@ python3 scripts/audit_shader_coverage.py --rna /tmp/shaders.json --blender-sourc
 The script verifies row coverage, reads Blender source registrations and
 lists socket identifiers, controls and decorated converters. Use repeated
 `--rev` arguments with `--repo` to compare checkouts with shared history.
+
+Inspect one file's active Cycles shader connections without rendering.
+
+```bash
+blender --background --factory-startup --disable-autoexec scene.blend --python-exit-code 1 --python scripts/audit_scene_materials.py -- --out /tmp/scene.json
+```
+
+The inventory includes material slots, light settings, modifiers and camera
+bounds. It follows linked branches even at zero weight. Bounds use the
+lower-left origin and omit render-time displacement, instancing and occlusion.

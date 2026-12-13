@@ -42,12 +42,11 @@ class MeshData:
     object space: the shapes carry their transform as 'to_world', which
     Mitsuba bakes when the mesh is built or loaded.
 
-    The mesh is described to Mitsuba as polygons, which it fans into
-    triangles itself. Reading Blender's own triangulation instead costs
-    more than everything else here put together, but handles the concave and
-    non-planar faces that a fan does not; `export_ctx.blender_triangulation`
-    selects it. Either way `prim_mats` holds one material index per
-    primitive, and the primitives are what a material slot selects.
+    Blender's loop triangles use the same corner indices as Cycles,
+    including the diagonal flip for concave quads. Disabling
+    `export_ctx.blender_triangulation` sends polygon boundaries to Mitsuba
+    for a faster fan split. In either case `prim_mats` holds one material
+    index per primitive, and a material slot selects those primitives.
     '''
 
     def __init__(self, export_ctx, b_mesh, name, final=None):
@@ -75,8 +74,7 @@ class MeshData:
         # side: primitive i then owns the corners 3i..3i+2
         self.all_triangles = loop_count == 3 * face_count
 
-        # Blender's triangulation is only worth its cost for faces that need
-        # splitting, and only when the user asked for it
+        # Keep the direct path for triangle-only meshes in either mode.
         split_in_blender = export_ctx.blender_triangulation \
             and not self.all_triangles
         if split_in_blender:

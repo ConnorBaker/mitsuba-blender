@@ -59,9 +59,9 @@ class ExportContext:
         # Material name -> its displacement dict, or None
         self.displacements = {}
         self.export_ids = False # Export Object IDs in the XML file
-        # Let Blender split the polygons of a mesh instead of Mitsuba,
-        # whose fan triangulation is much faster but fills concave polygons
-        self.blender_triangulation = False
+        # The Cycles corner split also preserves openings in concave faces.
+        # Keep the faster fan available independently of the surface model.
+        self.blender_triangulation = True
         # Add the filmic post-processing stage to the film so that the
         # scene's color management (view transform, look, exposure, gamma,
         # curves) is applied to 8-bit output
