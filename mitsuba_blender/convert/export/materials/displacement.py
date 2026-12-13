@@ -49,21 +49,21 @@ def _convert(export_ctx, b_mat):
     try:
         node, _, stack = trace_source(output.inputs['Displacement'])
     except ConversionError as e:
-        export_ctx.log(f'Material "{b_mat.name}": {e}; ignoring its '
-                       'displacement', 'WARN')
+        export_ctx.scene_loss('displacement_graph',
+                              f'Material "{b_mat.name}" lost displacement ({e}).')
         return None
     if node is None:
         return None
     if node.type != 'DISPLACEMENT':
-        export_ctx.log(f'Material "{b_mat.name}": the Displacement output '
-                       f'is driven by node "{node.name}" of type '
-                       f'{node.type}, which is not supported; ignoring its '
-                       'displacement', 'WARN')
+        export_ctx.scene_loss('displacement_graph',
+                              f'Material "{b_mat.name}" drives displacement with '
+                              f'unsupported node "{node.name}" of type {node.type}.')
         return None
     if node.inputs['Normal'].is_linked:
-        export_ctx.log(f'Material "{b_mat.name}": the Normal input of '
-                       f'displacement node "{node.name}" is ignored; the '
-                       'mesh is displaced along its vertex normals', 'WARN')
+        export_ctx.scene_loss('displacement_normal',
+                              f'Material "{b_mat.name}" ignores the Normal input of '
+                              f'displacement node "{node.name}" and displaces along '
+                              'the vertex normals.')
     height = eval_float(export_ctx, node.inputs['Height'], stack=stack)
     if isinstance(height, dict) and height.get('type') == 'bitmap':
         # The displace shape looks the height up over the local vertex
@@ -85,6 +85,14 @@ def check_displacements(export_ctx, b_object, b_mesh, name, has_uvs,
     '''Drop the displacements of the parts of an object that cannot be
     displaced, and report approximations. ``displacements`` maps part names
     to the results of `material_displacement`.'''
+    # Match object_subdivision_modifier() in Cycles. Adaptive subdivision
+    # changes geometry even on surfaces without a linked displacement.
+    mods = b_object.original.modifiers
+    if (mods and mods[-1].type == 'SUBSURF' and mods[-1].show_render and
+            getattr(mods[-1], 'use_adaptive_subdivision', False)):
+        export_ctx.scene_loss('adaptive_subdivision',
+                              f'Object "{name}" uses adaptive subdivision. '
+                              'Exporting the evaluated mesh omits Cycles dicing.')
     if not any(d is not None for d in displacements.values()):
         return
     # Cycles shades flat faces with the normal of the displaced triangle
@@ -95,15 +103,11 @@ def check_displacements(export_ctx, b_object, b_mesh, name, has_uvs,
     textured = [k for k, d in displacements.items()
                 if d is not None and isinstance(d['height'], dict)]
     if not has_uvs and textured:
-        export_ctx.log(f'Object "{name}" has no UV map; ignoring the '
-                       'displacement of its material', 'WARN')
+        export_ctx.scene_loss('displacement_uv',
+                              f'Object "{name}" has no UV map. '
+                              'Ignoring textured displacement.')
         for k in textured:
             displacements[k] = None
-    if any(getattr(md, 'use_adaptive_subdivision', False) and md.show_render
-           for md in b_object.modifiers):
-        export_ctx.log(f'Object "{name}" uses adaptive subdivision, which is '
-                       'not supported; displacing its uniformly subdivided '
-                       'mesh instead', 'WARN')
 
 
 def _all_faces_flat(b_mesh):
