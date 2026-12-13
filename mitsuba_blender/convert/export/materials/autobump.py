@@ -67,6 +67,8 @@ def _convert(ctx, socket, both):
         **_direction(ctx, inputs['Normal'], stack),
     }
     if both:
+        if 'displacement_normal' in result:
+            raise ConversionError('An explicit mapped displacement normal needs the original tangent frame.')
         result['undisplaced'] = True
     return result
 
@@ -97,6 +99,17 @@ def needs_bump(value):
     return (isinstance(value, dict)
             and ('bump_reference' in value or 'displacement_space' in value
                  or any(needs_bump(v) for v in value.values())))
+
+
+def _base_coordinates(value, to_world):
+    """Use the pre-displacement shading point for object-space coordinates."""
+    if not isinstance(value, dict):
+        return value
+    from .coordinates import _NORMAL, _OBJECT
+    if value.get('type') == 'texture_coordinate' and value.get('generated_attribute') == _OBJECT:
+        return {'type': 'texture_coordinate', 'channel': 'Object', 'to_object': to_world.inverse()}
+    return {key: ('vertex_blender_base_normal' if isinstance(item, str) and item == _NORMAL
+                  else _base_coordinates(item, to_world)) for key, item in value.items()}
 
 
 def specialize_bump(ctx, bsdf_id, to_world, name, *, final=False):
@@ -130,6 +143,8 @@ def specialize_bump(ctx, bsdf_id, to_world, name, *, final=False):
                                f'Mesh "{name}" requires a separate object-space bump '
                                'transform per instance. Assuming identity.')
                 return value
+            if value.get('undisplaced'):
+                value = _base_coordinates(value, to_world)
             return dict(value, to_world=to_world)
         result = {k: transform(v) for k, v in value.items()}
         return result if any(result[k] is not v for k, v in value.items()) else value

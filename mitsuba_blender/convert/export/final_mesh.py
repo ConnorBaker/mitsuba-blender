@@ -72,8 +72,6 @@ def validate(mesh, obj, matrix, materials):
     if assignments.min() < 0 or assignments.max() >= max(1, len(materials)):
         raise ConversionError(f'Invalid material index on final mesh "{name}".')
     methods = {_displacement(materials[i]) for i in np.unique(assignments)} if materials else set()
-    if methods & {'BOTH', 'BUMP'}:
-        raise ConversionError(f'Final mesh "{name}" requires material-level bump evaluation.')
     if mesh.get('displaced') is not bool(methods & {'DISPLACEMENT', 'BOTH'}):
         raise ConversionError(f'Displacement changed on final mesh "{name}".')
     positions = _array(mesh, 'positions', np.float32, None, 3)
@@ -97,7 +95,50 @@ def validate(mesh, obj, matrix, materials):
         raise ConversionError(f'Active render UV changed on final mesh "{name}".')
     if active is not None:
         _array(mesh, 'uvs', np.float32, count, 2)
-    return _needs_instance(normals, transform[:3, :3].astype(np.float64))
+    # BOTH evaluates a second, undisplaced point at the *same* barycentric
+    # coordinates. Instances retain these independently of shading position.
+    return 'BOTH' in methods or _needs_instance(normals, transform[:3, :3].astype(np.float64))
+
+
+def _base_chart(positions, uvs):
+    """Original dP/du and dP/dv in exactly the chart used by Mesh::compute_surface_interaction."""
+    a = positions[:, 1] - positions[:, 0]
+    b = positions[:, 2] - positions[:, 0]
+    if uvs is None:
+        return a, b
+    # Subtract in the mesh's precision, then compute the difference of
+    # products in double. This matches the renderer's compensated area.
+    uv = np.asarray(uvs, dtype=np.float32)
+    du, dv = (uv[:, 1] - uv[:, 0]).astype(np.float64).T
+    su, sv = (uv[:, 2] - uv[:, 0]).astype(np.float64).T
+    det = (du * sv - dv * su).astype(np.float32).astype(np.float64)
+    valid = det != 0.
+    # The renderer falls back to a barycentric chart for collapsed UVs.
+    scale = np.where(valid, det, 1.)[:, None]
+    x = (sv[:, None] * a - dv[:, None] * b) / scale
+    y = (du[:, None] * b - su[:, None] * a) / scale
+    return np.where(valid[:, None], x, a), np.where(valid[:, None], y, b)
+
+
+def attach_base_chart(mesh, data, mask):
+    """Keep both undisplaced tangents per primitive without splitting shared vertices."""
+    count = int(mesh.face_count())
+    selected = np.flatnonzero(mask) if mask is not None else np.arange(data.prim_count)
+    if count != len(selected):
+        raise ConversionError('Undisplaced differential chart requires one entry per triangle.')
+    loops = data.loop_vert.reshape(-1, 3)
+    uvs = None if data.uvs is None else data.uvs.reshape(-1, 3, 2)
+    first = np.empty((count, 3), dtype=np.float32)
+    second = np.empty_like(first)
+    for start in range(0, count, 65536):
+        rows = slice(start, start + 65536)
+        faces = selected[rows]
+        local = data.undisplaced_positions[loops[faces]].astype(np.float64)
+        first[rows], second[rows] = _base_chart(local, uvs[faces] if uvs is not None else None)
+    if not np.isfinite(first).all() or not np.isfinite(second).all():
+        raise ConversionError('Unrepresentable undisplaced surface derivatives.')
+    mesh.add_attribute('face_blender_base_dpdu', first)
+    mesh.add_attribute('face_blender_base_dpdv', second)
 
 
 class FinalMeshes:

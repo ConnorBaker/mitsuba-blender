@@ -65,6 +65,11 @@ class MeshData:
             self.undisplaced_positions = final.get('undisplaced_positions')
             self.undisplaced_normals = final.get('undisplaced_normals')
             self.colors = []
+            if self.undisplaced_positions is not None:
+                self.colors.extend((
+                    ('blender_base_position', self.undisplaced_positions[self.loop_vert]),
+                    ('blender_base_normal', self.undisplaced_normals),
+                ))
             return
         face_count = len(b_mesh.polygons)
         loop_count = len(b_mesh.loops)
@@ -213,6 +218,9 @@ def make_mesh(mesh_data, name, prim_mask, props=None):
         texcoords=mesh_data.uvs,
         attrs={f'vertex_{attr_name}': values
                for attr_name, values in mesh_data.colors})
+    if getattr(mesh_data, 'undisplaced_positions', None) is not None:
+        from .final_mesh import attach_base_chart
+        attach_base_chart(mesh, mesh_data, prim_mask)
     return mesh
 
 
@@ -356,7 +364,7 @@ class GeometryExporter:
                 if emitter is not None:
                     from .. import ConversionError
                     raise ConversionError(
-                        f'Nonuniform smooth final mesh "{name_clean}" cannot be an emitter.')
+                        f'Final mesh "{name_clean}" needs local shading and cannot be an emitter.')
                 group[export_ctx.sanitize(name)] = self.make_entry(
                     name, bsdf_id, None, visibility, mi_mesh, disp, final_placement=to_world)
             if len(group) > 1:

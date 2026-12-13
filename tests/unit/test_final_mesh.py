@@ -118,13 +118,70 @@ def test_invalid_snapshots_are_rejected(hsr_cuda_scene, tmp_path, key, replaceme
         _convert(exporter, tmp_path, {obj.session_uid: mesh})
 
 
-@pytest.mark.parametrize('method', ['BUMP', 'BOTH'])
-def test_automatic_bump_requires_a_paired_shader(hsr_cuda_scene, tmp_path, method):
+@pytest.mark.parametrize(('method', 'reason'), [
+    ('BUMP', 'Displacement changed'), ('BOTH', 'undisplaced_positions')])
+def test_automatic_bump_requires_matching_geometry(hsr_cuda_scene, tmp_path, method, reason):
     exporter, scene = hsr_cuda_scene
     obj, mesh = _fixture(scene)
     obj.material_slots[0].material.displacement_method = method
-    with pytest.raises(Exception, match='material-level bump evaluation'):
+    with pytest.raises(Exception, match=reason):
         _convert(exporter, tmp_path, {obj.session_uid: mesh})
+
+
+@pytest.mark.parametrize('space', ['OBJECT', 'WORLD'])
+@pytest.mark.parametrize('coordinate', ['UV', 'Generated'])
+def test_both_uses_the_original_surface_for_bump(hsr_cuda_scene, tmp_path, space, coordinate):
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    obj, mesh = _fixture(scene)
+    mat = obj.material_slots[0].material
+    mat.displacement_method = 'BOTH'
+    tree = mat.node_tree
+    coord = tree.nodes.new('ShaderNodeTexCoord')
+    component = tree.nodes.new('ShaderNodeSeparateXYZ')
+    disp = next(node for node in tree.nodes if node.type == 'DISPLACEMENT')
+    disp.space = space
+    tree.links.new(coord.outputs[coordinate], component.inputs[0])
+    tree.links.new(component.outputs[0], disp.inputs['Height'])
+    mesh['undisplaced_positions'] = _frozen([[-2, -1, 0], [2, -1, 0], [2, 1, 0], [-2, 1, 0]])
+    mesh['undisplaced_normals'] = _frozen([[0, 0, 1]] * 6)
+    mesh['generated'] = _frozen([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]])
+    mesh['uvs'] = _frozen(mesh['generated'][mesh['loop_vert'], :2])
+    converter = _convert(exporter, tmp_path, {obj.session_uid: mesh})
+    assert not converter.export_ctx.accepted_losses
+    with converter.bound_scene() as loaded:
+        si = loaded.ray_intersect(mi.Ray3f([.5, -.5, 5.], [0., 0., -1.]))
+        assert bool(si.is_valid()[0]) and int(si.instance_index[0]) != 0
+        assert si.p.z[0] == pytest.approx(1.25, abs=2.e-6)
+        group, = [v for v in converter.scene_dict().values()
+                  if isinstance(v, dict) and v.get('type') == 'shapegroup']
+        shape, = [v for v in group.values() if isinstance(v, dict) and v.get('type') == 'packed']
+        bsdf = converter.export_ctx.data_get(shape['bsdf']['id'])
+        bump = bsdf['bump_reference']
+        assert bump['undisplaced']
+        field = mi.load_dict(dict(bump, uv_step=.125))
+        normal = si.to_world(mi.Vector3f(2. * field.eval_3(si, True) - 1.))
+        # dU/dX = 1/4 on the original surface. Z scales by 2 at placement.
+        slope = .2 if space == 'OBJECT' else .1
+        np.testing.assert_allclose(np.asarray(normal).ravel(),
+                                   np.array([-slope, 0., 1.]) / np.hypot(1., slope), atol=1.e-4)
+
+
+def test_base_differentials_respect_uv_seams_and_collapsed_triangles(hsr_cuda_scene):
+    exporter, _ = hsr_cuda_scene
+    from mitsuba_blender.convert.export.final_mesh import _base_chart
+
+    p = np.array([[[1, 0, 0], [3, 0, 0], [2, 1, 1]]] * 3, 'f4')
+    uv = np.array([[[1, 0], [3, 0], [2, 1]],
+                   [[1, 0], [2, 0], [2, -1]],
+                   [[.5, .5]] * 3], 'f4')
+    dx, dy = _base_chart(p, uv)
+    np.testing.assert_allclose(dx, [[1, 0, 0], [2, 0, 0], [2, 0, 0]])
+    np.testing.assert_allclose(dy, [[0, 1, 1], [1, -1, -1], [1, 1, 1]])
+    na, nb = _base_chart(p, None)
+    np.testing.assert_allclose(na, p[:, 1] - p[:, 0])
+    np.testing.assert_allclose(nb, p[:, 2] - p[:, 0])
 
 
 def test_non_render_layer_is_not_reconstructed_from_source(hsr_cuda_scene, tmp_path):
