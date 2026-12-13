@@ -5,6 +5,23 @@ from itertools import chain
 import numpy as np
 
 
+def attach_coordinates(ctx, obj, bsdf, entry):
+    """Give procedural shaders the same attribute names as the source mesh."""
+    import mitsuba as mi
+    from .materials import coordinates
+
+    used = set(coordinates._attributes(ctx.data_get(bsdf), ctx, set()))
+    generated, local = coordinates._GENERATED, coordinates._OBJECT
+    if used - {generated, local}:
+        ctx.scene_loss('ribbon_attributes', 'This hair material needs unavailable mesh attributes.')
+    if used & {generated, local}:
+        entry['to_object'] = ctx.transform_matrix(obj.matrix_world).inverse()
+    if generated in used:
+        scale, offset = coordinates._texture_space(obj.data)
+        entry['generated_scale'] = mi.ScalarVector3f(*map(float, scale))
+        entry['generated_offset'] = mi.ScalarVector3f(*map(float, offset))
+
+
 def _uniform_scale(matrix):
     linear = np.asarray(matrix, dtype=np.float64)[:3, :3]
     gram = linear.T @ linear
@@ -24,7 +41,8 @@ def options(ctx, obj, psys, emitter):
     curves = ctx.deg.scene_eval.cycles_curves
     if curves.shape != 'RIBBONS':
         return None
-    if mi.PluginManager.instance().plugin_type('ribboncurve') != mi.ObjectType.Shape:
+    if (not (mi.variant() or '').startswith('cuda_') or
+            mi.PluginManager.instance().plugin_type('ribboncurve') != mi.ObjectType.Shape):
         ctx.scene_loss('ribbon_backend', 'This backend lacks ribboncurve. Using round linear strands.')
         return None
     scale = _uniform_scale(obj.matrix_world)

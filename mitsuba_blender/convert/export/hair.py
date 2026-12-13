@@ -158,6 +158,7 @@ def export_hair(export_ctx, deg_instance):
         }
         if ribbon:
             entry['steps'] = steps
+            ribbons.attach_coordinates(export_ctx, b_object, bsdf_id, entry)
         if emitter is not None:
             entry['emitter'] = emitter
         if visibility != 'all':

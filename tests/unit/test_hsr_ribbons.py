@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from test_hsr_render_features import _export, _nodes
+from test_hsr_surfaces import _surface
 
 
 def _hair(scene, children, *, scale=(-2, 2, 2)):
@@ -65,6 +66,35 @@ def test_linear_control(hsr_cuda_scene, tmp_path, paired, kind):
                                         use_cycles_surface=paired)
     _export(exporter, tmp_path, converter=converter)
     assert len(_nodes(converter, 'linearcurve')) == 1 and not _nodes(converter, 'ribboncurve')
+
+
+def test_generated_noise_uses_strand_roots(hsr_cuda_scene, tmp_path):
+    import drjit as dr
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    material, shader = _surface(scene)
+    noise = material.node_tree.nodes.new('ShaderNodeTexNoise')
+    material.node_tree.links.new(noise.outputs['Fac'], shader.inputs['Roughness'])
+    _hair(scene, 'NONE')
+    converter = exporter.SceneConverter(render=False, fail_on_scene_loss=True, use_cycles_surface=True)
+    _export(exporter, tmp_path, converter=converter)
+    shape, = _nodes(converter, 'ribboncurve')
+    filename = str(tmp_path / shape['filename'])
+    params = {k: shape[k] for k in ('type', 'index', 'to_object', 'generated_scale', 'generated_offset')}
+    geometry = mi.load_dict(dict(filename=filename, **params))
+    packed = mi.PackedFile.open(filename)
+    entry = packed.entry(shape['index'])
+    assert entry.read(4) == b'CURV' and entry.read_uint32() == 1
+    n, p = entry.read_uint32(), entry.read_uint32()
+    offsets = np.frombuffer(entry.read_array(4 * (n + 1)), dtype='<u4')
+    points = np.frombuffer(entry.read_array(16 * p), dtype='<f4').reshape(-1, 4)
+    roots = points[offsets[:-1], :3] / np.float32([-2., 2., 2.])
+    expected = np.repeat(.5 + roots * .5, 4, axis=0)
+    si = dr.zeros(mi.SurfaceInteraction3f, len(expected))
+    si.prim_index = dr.arange(mi.UInt32, len(expected))
+    coords = geometry.eval_attribute_3('vertex_hsr_generated', si)
+    np.testing.assert_allclose(np.asarray(coords).T, expected, atol=3e-6)
 
 
 @pytest.mark.parametrize('failure', ['nonuniform', 'viewport'])
