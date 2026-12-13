@@ -146,6 +146,66 @@ def test_world_phase_weights(fog, tmp_path):
         _export(fog, tmp_path / 'spectral')
 
 
+@pytest.mark.parametrize('field', [False, True])
+@pytest.mark.parametrize('operation', ['Add', 'Mix'])
+def test_closure_phase_weights(fog, tmp_path, field, operation):
+    """The second lobe's probability includes both closure and scattering weights."""
+    import mitsuba as mi
+    _, _, compat, cube = fog
+    if field and 'MI_VDB_FIXTURE' not in os.environ:
+        pytest.skip('requires tools/openvdb fixture')
+    if field:
+        original = _grid(fog, 'WORLD')
+        tree = original.id_data
+        tree.nodes.remove(original)
+        left = tree.nodes.new('ShaderNodeVolumeScatter')
+        info = tree.nodes.new('ShaderNodeVolumeInfo')
+    else:
+        left = _volume(compat, cube, 'Scatter')
+        tree = left.id_data
+    right = tree.nodes.new('ShaderNodeVolumeScatter')
+    for node, color in ((left, (1., 0., .5)), (right, (.5, 0., .25))):
+        node.inputs['Color'].default_value = (*color, 1.)
+        if field:
+            tree.links.new(info.outputs['Density'], node.inputs['Density'])
+        else:
+            node.inputs['Density'].default_value = .5
+    left.phase = 'RAYLEIGH'
+    right.inputs['Anisotropy'].default_value = .6
+    combined = tree.nodes.new('ShaderNode' + operation + 'Shader')
+    if operation == 'Mix':
+        combined.inputs[0].default_value = .25
+    tree.links.new(left.outputs[0], combined.inputs[-2])
+    tree.links.new(right.outputs[0], combined.inputs[-1])
+    tree.links.new(combined.outputs[0], tree.get_output_node('CYCLES').inputs['Volume'])
+    converter = _export(fog, tmp_path)
+    p = 1. / (7. if operation == 'Mix' else 3.)
+    medium = _one(converter, 'heterogeneous' if field else 'homogeneous')
+    assert medium['phase'] == {
+        'type': 'blendphase', 'weight': pytest.approx(p),
+        'phase1': {'type': 'rayleigh'}, 'phase2': {'type': 'hg', 'g': pytest.approx(.6)}}
+    loaded = converter.dict_to_scene()
+    xml = tmp_path / 'phase.xml'
+    converter.dict_to_xml(str(xml))
+    for target in (loaded, mi.load_file(str(xml))):
+        m = target.shapes()[0].interior_medium()
+        sample = mi.MediumInteraction3f()
+        sample.wi = mi.Vector3f(0., 0., 1.)
+        expected = (1.-p)*3./(16.*math.pi) + p*.64/(4.*math.pi*1.36**1.5)
+        value, pdf = m.phase_function().eval_pdf(
+            mi.PhaseFunctionContext(), sample, mi.Vector3f(1., 0., 0.))
+        np.testing.assert_allclose(np.asarray(value), expected, atol=2e-6)
+        np.testing.assert_allclose(np.asarray(pdf), expected, atol=2e-6)
+    right.inputs['Color'].default_value = (.5, 0., .5, 1.)
+    with pytest.raises(Exception, match='RGB-dependent weights'):
+        _export(fog, tmp_path / 'spectral')
+    if field:
+        right.inputs['Color'].default_value = (.5, 0., .25, 1.)
+        tree.links.new(info.outputs['Flame'], right.inputs['Density'])
+        with pytest.raises(Exception, match='spatial phase weights'):
+            _export(fog, tmp_path / 'spatial')
+
+
 def test_world_and_local_sources(fog, tmp_path):
     import mitsuba as mi
     assert mi.variant() == 'cuda_ad_rgb'

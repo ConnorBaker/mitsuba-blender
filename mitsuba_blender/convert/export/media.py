@@ -288,9 +288,13 @@ def _transport_terms(ctx, socket, grid=None):
     emission = np.zeros(3)
     for a, s, e, p in _coefficient_terms(ctx, socket, (), 1., grid):
         if p is not None:
-            if phase is not None and phase != p:
-                raise ConversionError('Mixed phase functions need spectral scattering weights.')
-            phase = p
+            if grid and phase is not None and phase != p:
+                # A common spatial multiplier cancels from every ratio.
+                # Interpolating a grid of per-voxel ratios is not equivalent.
+                fields = {(t.attribute, t.rgb) for t in grid.scattering}
+                if len(fields) != 1:
+                    raise ConversionError('Mixed OpenVDB closures require spatial phase weights.')
+            phase = _combined_phase(phase, scattering, p, s)
         absorption += a
         scattering += s
         emission += e
@@ -349,7 +353,7 @@ def _combined_phase(phase, scattering, other, extra):
     if (not 0. < np.float32(ratio) < 1. or
             not np.allclose(weight, ratio, rtol=2e-6, atol=0.) or
             not np.allclose(1. - weight, 1. - ratio, rtol=2e-6, atol=0.)):
-        raise ConversionError('World and local phase functions require RGB-dependent weights.')
+        raise ConversionError('These volume phase functions require RGB-dependent weights.')
     return {'type': 'blendphase', 'weight': ratio, 'phase1': phase, 'phase2': other}
 
 
