@@ -40,9 +40,11 @@ deformation, transparent glass compositing and spectral dispersion.
 **MaterialX File** replaces the selected material's exported surface only.
 Use native MaterialX 1.39.4 with its standard definitions. In multi-material
 files choose a material by name or specify a MaterialX geometry path and
-look. A unique binding is required. Standard Surface translation and Cycles
-coat/fuzz attenuation require separate opt-ins. Emission needs a positive
-radiance per nit. The renderer's `PAIRED_SURFACES.md` lists graph limits.
+look. A unique binding is required. Opt into Standard Surface translation
+separately. For active layers select **Use OpenPBR Opaque Coat** for
+anisotropy and darkening on opaque bases, or **Use Cycles Coat and Fuzz**
+for Cycles attenuation. Emission needs a positive radiance per nit.
+The renderer's `PAIRED_SURFACES.md` lists graph limits.
 
 ## Shader coverage
 

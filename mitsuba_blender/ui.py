@@ -82,7 +82,10 @@ class MITSUBA_MATERIAL_PT_materialx(MitsubaPanel, bpy.types.Panel):
                 elif not settings.materialx_geometry:
                     layout.label(text='A look requires a geometry path', icon='ERROR')
             layout.prop(settings, 'translate_standard_surface')
+            layout.prop(settings, 'use_openpbr_coat')
             layout.prop(settings, 'use_cycles_layers')
+            if settings.use_openpbr_coat and settings.use_cycles_layers:
+                layout.label(text='Select only one coating model', icon='ERROR')
             layout.prop(settings, 'luminance_scale')
 
 

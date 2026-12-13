@@ -452,6 +452,12 @@ class MitsubaMaterialSettings(PropertyGroup):
         description='Allow the Cycles approximation for coat and fuzz attenuation',
         default=False)
 
+    use_openpbr_coat: BoolProperty(
+        name='Use OpenPBR Opaque Coat',
+        description='Use OpenPBR 1.1 albedo scaling, darkening and two-way '
+                    'absorption for opaque bases without fuzz',
+        default=False)
+
     luminance_scale: FloatProperty(
         name='Radiance per Nit',
         description='Scene radiance of one nit for emission. Zero refuses emissive materials',

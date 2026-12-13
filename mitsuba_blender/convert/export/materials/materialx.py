@@ -48,10 +48,15 @@ def convert_materialx(ctx, material):
     if settings.materialx_geometry or settings.materialx_look:
         binding = {'geometry': settings.materialx_geometry or None,
                    'look': settings.materialx_look or None}
+    layers = 'cycles' if settings.use_cycles_layers else 'openpbr'
+    if settings.use_openpbr_coat:
+        if settings.use_cycles_layers:
+            raise ConversionError('Select only one coating model.')
+        layers = 'openpbr_coat'
     result = load_materialx(
         path, material=settings.materialx_material or None,
         translate_standard_surface=settings.translate_standard_surface,
-        layer_model='cycles' if settings.use_cycles_layers else 'openpbr',
+        layer_model=layers,
         luminance_scale=settings.luminance_scale or None,
         **binding,
     )
