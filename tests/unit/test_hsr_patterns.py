@@ -102,3 +102,58 @@ def test_texture_storage_transform(hsr_cuda_scene, tmp_path, mode, x):
     assert params['vector']['type'] == 'mapping'
     expected = .5 - .5 * math.cos((x * .25 + 1.e-6) * .999999 * 20.)
     np.testing.assert_allclose(value, expected, atol=2.e-6)
+
+
+@pytest.mark.parametrize('dimension,feature,output,metric', [
+    (1, 'F1', 'W', 'EUCLIDEAN'),
+    (2, 'F2', 'Distance', 'CHEBYCHEV'),
+    (2, 'SMOOTH_F1', 'Color', 'MINKOWSKI'),
+    (3, 'DISTANCE_TO_EDGE', 'Distance', 'EUCLIDEAN'),
+    (3, 'N_SPHERE_RADIUS', 'Radius', 'EUCLIDEAN'),
+    (4, 'F1', 'Position', 'MANHATTAN'),
+    (4, 'SMOOTH_F1', 'W', 'EUCLIDEAN'),
+])
+def test_voronoi(hsr_cuda_scene, tmp_path, dimension, feature, output, metric):
+    import mitsuba as mi
+    exporter, scene = hsr_cuda_scene
+    mat, shader = _surface(scene)
+    tree = mat.node_tree
+    node = tree.nodes.new('ShaderNodeTexVoronoi')
+    node.voronoi_dimensions = f'{dimension}D'
+    node.feature = feature
+    node.distance = metric
+    node.normalize = True
+    node.inputs['Scale'].default_value = 1.75
+    if feature != 'N_SPHERE_RADIUS':
+        node.inputs['Detail'].default_value = 1.5
+    if dimension in (1, 4):
+        node.inputs['W'].default_value = .125
+    if metric == 'MINKOWSKI':
+        node.inputs['Exponent'].default_value = 1.5
+    values, params = _evaluate(exporter, tmp_path, node, shader, output)
+    assert mi.variant() == 'cuda_ad_rgb'
+    assert params['type'] == 'blender_voronoi' and params['feature'] == feature
+    assert params['dimensions'] == dimension and params['scale'] == 1.75
+    assert ('w' in params) == (dimension in (1, 4))
+    assert ('vector' in params) == (dimension > 1)
+    assert ('detail' in params) == (feature != 'N_SPHERE_RADIUS')
+    assert ('exponent' in params) == (metric == 'MINKOWSKI')
+    assert np.all(np.isfinite(values))
+    if output in ('Distance', 'Radius'):
+        assert values[0] >= 0.
+    if output == 'Radius':
+        assert values[0] > 0.
+
+
+def test_voronoi_collapsed_octave(hsr_cuda_scene, tmp_path):
+    exporter, scene = hsr_cuda_scene
+    mat, shader = _surface(scene)
+    node = mat.node_tree.nodes.new('ShaderNodeTexVoronoi')
+    node.feature = 'DISTANCE_TO_EDGE'
+    node.inputs['Detail'].default_value = 1.5
+    node.inputs['Lacunarity'].default_value = 0.
+    with pytest.raises(exporter.export_context.ExportLoss, match='nonzero lacunarity'):
+        _evaluate(exporter, tmp_path, node, shader, 'Distance')
+    node.inputs['Detail'].default_value = 0.
+    field, _ = _evaluate(exporter, tmp_path, node, shader, 'Distance')
+    assert np.all(np.isfinite(field))
