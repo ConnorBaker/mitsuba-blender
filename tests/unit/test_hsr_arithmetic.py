@@ -97,6 +97,7 @@ def test_vector_mix_factors(hsr_cuda_scene, tmp_path, uniform):
     ('PROJECT', [(1, 2, 3), (0, 2, 0)], 1., (0, 2, 0)),
     ('PROJECT', [(1, 2, 3), (0, 0, 0)], 1., (0, 0, 0)),
     ('REFLECT', [(1, 2, 3), (0, 0, -2)], 1., (1, 2, -3)),
+    ('SCALE', [(.5, -1, 2)], .25, (.125, -.25, .5)),
     ('REFRACT', [(.6, 0, -.8), (0, 0, 2)], .5, (.3, 0, -np.sqrt(.91))),
     ('REFRACT', [(.8, 0, -.6), (0, 0, 2)], 2., (0, 0, 0)),
     ('FACEFORWARD', [(1, 2, 3), (0, 1, 0), (0, .5, 1)], 1., (-1, -2, -3)),
@@ -114,7 +115,10 @@ def test_vector_operations(hsr_cuda_scene, tmp_path, operation, vectors, scale, 
     node.operation = operation
     for s, v in zip(node.inputs, vectors):
         s.default_value = v
-    node.inputs['Scale'].default_value = scale
+    # node_shader_update_vector_math only enables the float socket for
+    # Scale and Refract. Blender 5.3 skips disabled sockets in name lookups.
+    if operation in {'SCALE', 'REFRACT'}:
+        node.inputs['Scale'].default_value = scale
     _check(exporter, tmp_path, tree, shader, node.outputs['Vector'], expected)
 
 
