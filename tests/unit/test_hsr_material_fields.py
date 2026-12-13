@@ -242,3 +242,29 @@ def test_light_path_radiance_is_guarded(hsr_cuda_scene, tmp_path):
     key = ('material_fallback/Surface' if hasattr(mi.SurfaceInteraction3f, 'ray_mask')
            else 'light_path')
     assert loss.value.key == key
+
+
+def test_procedural_bump(hsr_cuda_scene, tmp_path):
+    import drjit as dr
+    import mitsuba as mi
+    from mitsuba.python.plugins.textures import bump
+
+    exporter, scene = hsr_cuda_scene
+    mat, shader = _surface(scene)
+    tree = mat.node_tree
+    coords = tree.nodes.new('ShaderNodeTexCoord')
+    gradient = tree.nodes.new('ShaderNodeTexGradient')
+    perturb = tree.nodes.new('ShaderNodeBump')
+    perturb.inputs['Distance'].default_value = .6
+    tree.links.new(coords.outputs['Generated'], gradient.inputs['Vector'])
+    tree.links.new(gradient.outputs['Fac'], perturb.inputs['Height'])
+    tree.links.new(perturb.outputs['Normal'], shader.inputs['Normal'])
+    converter = _export(exporter, tmp_path)
+    field = converter.export_ctx.data_get('mat-Surface')['normalmap']
+    assert field['type'] == ('bump' if getattr(bump.Bump, 'supports_position_offsets', False)
+                             else 'blender_bumpmap')
+    loaded = converter.dict_to_scene()
+    si = _hit(loaded)
+    encoded = mi.load_dict(field).eval_3(si, True)
+    normal = si.to_world(mi.Vector3f(2 * encoded - 1))
+    dr.assert_allclose(normal, dr.normalize(mi.Vector3f(-.3, 0., 1.)), atol=.003)
