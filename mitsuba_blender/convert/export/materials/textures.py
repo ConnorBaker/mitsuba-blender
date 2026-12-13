@@ -642,6 +642,9 @@ def _lut(export_ctx, table, input, kind, **params):
 
 @texture_converter('VALTORGB')
 def convert_color_ramp(export_ctx, ref: NodeRef, out_socket):
+    if export_ctx.use_cycles_surface:
+        from .curves import convert_ramp
+        return convert_ramp(export_ctx, ref, out_socket)
     import numpy as np
     node = ref.node
     ramp = node.color_ramp
@@ -730,6 +733,9 @@ def convert_hue_saturation_value(export_ctx: ExportContext, ref: NodeRef, out_so
 
 @texture_converter('CURVE_RGB')
 def convert_rgb_curve(export_ctx: ExportContext, ref : NodeRef, out_socket):
+    if export_ctx.use_cycles_surface:
+        from .curves import convert_curve
+        return convert_curve(export_ctx, ref, out_socket)
     import numpy as np
     node = ref.node
     mapping = node.mapping
@@ -737,10 +743,8 @@ def convert_rgb_curve(export_ctx: ExportContext, ref : NodeRef, out_socket):
     curves = mapping.curves # R, G, B and the combined curve
     n = RAMP_TABLE_SIZE
 
-    # Cycles tabulates the per-channel curves applied after the combined
-    # curve over the x range spanned by the control points of all four.
-    # Inputs beyond that range are clamped, whereas Blender's default
-    # extend mode continues the curves linearly.
+    # Generic LUTs clamp outside the curve union. Paired Fields above also
+    # handle the endpoint extrapolation selected by Blender.
     xs = [point.location[0] for curve in curves for point in curve.points]
     min_x, max_x = min(xs), max(xs)
     xs = np.linspace(min_x, max_x, n)
@@ -777,7 +781,7 @@ def convert_rgb_curve(export_ctx: ExportContext, ref : NodeRef, out_socket):
 def _socket(sockets, identifier):
     return next(s for s in sockets if s.identifier == identifier)
 
-# Blend modes of the Mix node (Cycles' svm_mix.h) over the inputs a, b and
+# Cycles kernel/svm/color_util.h over the inputs a, b and
 # the factor t, held in tmp[0]
 _MIX_EXPRESSIONS = {
     'MIX':        'lerp(in[0], in[1], tmp[0])',
@@ -788,36 +792,66 @@ _MIX_EXPRESSIONS = {
     'DIVIDE':     'in[1] != 0 ? (1 - tmp[0]) * in[0] + tmp[0] * in[0] / in[1] : in[0]',
     'DIFFERENCE': '(1 - tmp[0]) * in[0] + tmp[0] * abs(in[0] - in[1])',
     'DARKEN':     'lerp(in[0], min(in[0], in[1]), tmp[0])',
-    'LIGHTEN':    'max(in[0], tmp[0] * in[1])',
+    'LIGHTEN':    'lerp(in[0], max(in[0], in[1]), tmp[0])',
+    'EXCLUSION':  'max(lerp(in[0], in[0] + in[1] - 2 * in[0] * in[1], tmp[0]), 0)',
+    'DODGE':      'tmp[1] = 1 - tmp[0] * in[1]; '
+                  'in[0] == 0 ? 0 : tmp[1] <= 0 ? 1 : min(in[0] / tmp[1], 1)',
+    'BURN':       'tmp[1] = 1 - tmp[0] + tmp[0] * in[1]; '
+                  'tmp[1] <= 0 ? 0 : clip(1 - (1 - in[0]) / tmp[1], 0, 1)',
+    'LINEAR_LIGHT': 'in[0] + tmp[0] * (2 * in[1] - 1)',
+    'SOFT_LIGHT': 'tmp[1] = 1 - (1 - in[1]) * (1 - in[0]); '
+                  'lerp(in[0], (1 - in[0]) * in[1] * in[0] + in[0] * tmp[1], tmp[0])',
+    'HUE':        'tmp[1] = rgb_to_hsv(in[0]); tmp[2] = rgb_to_hsv(in[1]); '
+                  'tmp[3] = hsv_to_rgb(rgb(tmp[2].r, tmp[1].g, tmp[1].b)); '
+                  'tmp[2].g == 0 ? in[0] : lerp(in[0], tmp[3], tmp[0])',
+    'SATURATION': 'tmp[1] = rgb_to_hsv(in[0]); tmp[2] = rgb_to_hsv(in[1]); '
+                  'tmp[3] = lerp(tmp[1].g, tmp[2].g, tmp[0]); '
+                  'tmp[1].g == 0 ? in[0] : hsv_to_rgb(rgb(tmp[1].r, tmp[3], tmp[1].b))',
+    'VALUE':      'tmp[1] = rgb_to_hsv(in[0]); tmp[2] = rgb_to_hsv(in[1]); '
+                  'hsv_to_rgb(rgb(tmp[1].r, tmp[1].g, lerp(tmp[1].b, tmp[2].b, tmp[0])))',
+    'COLOR':      'tmp[1] = rgb_to_hsv(in[0]); tmp[2] = rgb_to_hsv(in[1]); '
+                  'tmp[3] = hsv_to_rgb(rgb(tmp[2].r, tmp[2].g, tmp[1].b)); '
+                  'tmp[2].g == 0 ? in[0] : lerp(in[0], tmp[3], tmp[0])',
     'OVERLAY':    'in[0] < 0.5 ? in[0] * (1 - tmp[0] + 2 * tmp[0] * in[1]) '
                   ': 1 - (1 - tmp[0] + 2 * tmp[0] * (1 - in[1])) * (1 - in[0])',
 }
 
 
-@texture_converter('MIX')
-def convert_mix(export_ctx: ExportContext, ref : NodeRef, out_socket):
+@texture_converter('MIX', 'MIX_RGB')
+def convert_mix(export_ctx: ExportContext, ref: NodeRef, out_socket):
     node = ref.node
-    data_type = node.data_type
-    factor = eval_float(export_ctx, _socket(node.inputs, 'Factor_Float'), stack=ref.stack)
 
-    if data_type == 'FLOAT':
-        # Blend modes apply to colours only; a float mix is a plain lerp
-        blend_type = 'MIX'
-        a = eval_float(export_ctx, _socket(node.inputs, 'A_Float'), stack=ref.stack)
-        b = eval_float(export_ctx, _socket(node.inputs, 'B_Float'), stack=ref.stack)
-    elif data_type == 'RGBA':
-        blend_type = node.blend_type
-        a = eval_color(export_ctx, _socket(node.inputs, 'A_Color'), stack=ref.stack)
-        b = eval_color(export_ctx, _socket(node.inputs, 'B_Color'), stack=ref.stack)
+    def read(name, evaluate):
+        return evaluate(export_ctx, _socket(node.inputs, name), stack=ref.stack)
+
+    legacy = node.type == 'MIX_RGB'
+    data_type = 'RGBA' if legacy else node.data_type
+    if data_type == 'VECTOR' and node.factor_mode == 'NON_UNIFORM':
+        factor = read('Factor_Vector', eval_vector)
+    else:
+        factor = read('Fac' if legacy else 'Factor_Float', eval_float)
+
+    if data_type == 'RGBA':
+        a = read('Color1' if legacy else 'A_Color', eval_color)
+        b = read('Color2' if legacy else 'B_Color', eval_color)
+        expr = _MIX_EXPRESSIONS.get(node.blend_type)
+        if expr is None:
+            raise ConversionError(f'Unsupported Mix operation {node.blend_type}.')
+        clamp = node.use_clamp if legacy else node.clamp_result
+        if clamp:
+            assignments, separator, value = expr.rpartition(';')
+            expr = f'{assignments}{separator}clip({value}, 0, 1)'
+    elif data_type in ('FLOAT', 'VECTOR'):
+        kind, evaluate = ('Float', eval_float) if data_type == 'FLOAT' else ('Vector', eval_vector)
+        a = read(f'A_{kind}', evaluate)
+        b = read(f'B_{kind}', evaluate)
+        expr = _MIX_EXPRESSIONS['MIX']
     else:
         raise ConversionError(f'Mix node "{node.name}": data type {data_type} is not supported')
 
-    expr = _MIX_EXPRESSIONS.get(blend_type)
-    if expr is None:
-        raise ConversionError(f'Operation {blend_type} over a MIX node is not supported')
-    if node.clamp_result:
-        expr = f'clip({expr}, 0, 1)'
-    t = 'clip(in[2], 0, 1)' if node.clamp_factor else 'in[2]'
+    # Cycles always clamps the legacy factor. The modern node offers a
+    # separate toggle and limits result clamping to color outputs.
+    t = 'clip(in[2], 0, 1)' if legacy or node.clamp_factor else 'in[2]'
     return _math(f'tmp[0] = {t}; {expr}', a, b, factor)
 
 
@@ -848,7 +882,8 @@ def convert_rgb_to_bw(export_ctx: ExportContext, ref: NodeRef, out_socket):
 def convert_gamma(export_ctx: ExportContext, ref: NodeRef, out_socket):
     color = eval_color(export_ctx, ref.node.inputs['Color'], stack=ref.stack)
     gamma = eval_float(export_ctx, ref.node.inputs['Gamma'], stack=ref.stack)
-    return _math('in[0] >= 0 ? pow(in[0], in[1]) : 0.0', color, gamma)
+    return _math('in[1] == 0 ? 1 : in[0] > 0 ? pow(max(in[0], 0), in[1]) : in[0]',
+                 color, gamma)
 
 @texture_converter('CLAMP')
 def convert_clamp(export_ctx: ExportContext, ref: NodeRef, out_socket):
@@ -869,7 +904,7 @@ def convert_clamp(export_ctx: ExportContext, ref: NodeRef, out_socket):
 # The smoothstep variants clamp the factor regardless of the clamp setting.
 _MAP_RANGE_INTERPOLATION = {
     'LINEAR':       'tmp[2] = tmp[0]',
-    'STEPPED':      'tmp[2] = in[5] != 0 ? floor(tmp[0] * (in[5] + 1)) / in[5] : 0',
+    'STEPPED':      'tmp[2] = in[5] > 0 ? floor(tmp[0] * (in[5] + 1)) / in[5] : 0',
     'SMOOTHSTEP':   'tmp[1] = clip(tmp[0], 0, 1); '
                     'tmp[2] = (3 - 2 * tmp[1]) * tmp[1] * tmp[1]',
     'SMOOTHERSTEP': 'tmp[1] = clip(tmp[0], 0, 1); '
@@ -885,21 +920,29 @@ def convert_map_range(export_ctx: ExportContext, ref : NodeRef, out_socket):
         raise ConversionError(f'Map Range node "{node.name}": interpolation '
                               f'{node.interpolation_type} is not supported')
 
-    if node.data_type == 'FLOAT':
-        ev, names = eval_float, ('Value', 'From Min', 'From Max', 'To Min', 'To Max')
+    scalar = node.data_type == 'FLOAT'
+    if scalar:
+        ev = eval_float
+        names = ('Value', 'From Min', 'From Max', 'To Min', 'To Max', 'Steps')
     else:
-        ev, names = eval_vector, ('Vector', 'From Min', 'From Max', 'To Min', 'To Max')
-    inputs = [ev(export_ctx, node.inputs[name], stack=ref.stack) for name in names]
-    steps = next((s for s in node.inputs if s.identifier == 'Steps'), None)
-    inputs.append(eval_float(export_ctx, steps, stack=ref.stack) if steps is not None else 4.0)
+        # Both socket banks share display labels, even when only one bank
+        # is active. Resolve identifiers, including vector-valued steps.
+        ev = eval_vector
+        names = ('Vector', 'From_Min_FLOAT3', 'From_Max_FLOAT3',
+                 'To_Min_FLOAT3', 'To_Max_FLOAT3', 'Steps_FLOAT3')
+    if node.interpolation_type != 'STEPPED':
+        names = names[:-1]
+    inputs = [ev(export_ctx, _socket(node.inputs, name), stack=ref.stack) for name in names]
 
-    # The input is not clamped to the from-range; clamp applies to the result
-    # and honours a reversed to-range
+    # Cycles treats a zero-width scalar source range as a zero result.
+    # Vector Map Range zeroes the factor on each collapsed axis instead.
+    mapped = 'in[3] + tmp[2] * (in[4] - in[3])'
+    if scalar:
+        mapped = f'in[1] == in[2] ? 0 : {mapped}'
     expr = ('tmp[0] = in[2] != in[1] ? (in[0] - in[1]) / (in[2] - in[1]) : 0; '
-            f'{interpolation}; '
-            'tmp[3] = in[3] + tmp[2] * (in[4] - in[3]); ')
-    if node.clamp:
-        expr += 'in[4] > in[3] ? clip(tmp[3], in[3], in[4]) : clip(tmp[3], in[4], in[3])'
+            f'{interpolation}; tmp[3] = {mapped}; ')
+    if node.clamp and (scalar or node.interpolation_type in ('LINEAR', 'STEPPED')):
+        expr += 'clip(tmp[3], min(in[3], in[4]), max(in[3], in[4]))'
     else:
         expr += 'tmp[3]'
     return _math(expr, *inputs)
@@ -960,6 +1003,23 @@ _VECT_MATH_EXPRESSIONS = {
     'DISTANCE':      ('tmp[0] = (in[0] - in[1]) * (in[0] - in[1]); '
                       'sqrt(tmp[0].r + tmp[0].g + tmp[0].b)', 2),
     'LENGTH':        ('tmp[0] = in[0] * in[0]; sqrt(tmp[0].r + tmp[0].g + tmp[0].b)', 1),
+    'PROJECT':       ('tmp[0] = 3 * mean(in[1] * in[1]); '
+                      'tmp[0] == 0 ? 0 : (3 * mean(in[0] * in[1]) / tmp[0]) * in[1]', 2),
+    'REFLECT':       ('tmp[0] = 3 * mean(in[1] * in[1]); '
+                      'tmp[1] = tmp[0] > 0 ? in[1] / sqrt(tmp[0]) : 0; '
+                      'in[0] - 6 * tmp[1] * mean(in[0] * tmp[1])', 2),
+    'REFRACT':       ('tmp[0] = 3 * mean(in[1] * in[1]); '
+                      'tmp[1] = tmp[0] > 0 ? in[1] / sqrt(tmp[0]) : 0; '
+                      'tmp[2] = 3 * mean(in[0] * tmp[1]); '
+                      'tmp[3] = 1 - in[2] * in[2] * (1 - tmp[2] * tmp[2]); '
+                      'tmp[3] < 0 ? 0 : in[2] * in[0] - '
+                      '(in[2] * tmp[2] + sqrt(max(tmp[3], 0))) * tmp[1]', 'refract'),
+    'FACEFORWARD':   ('mean(in[1] * in[2]) < 0 ? in[0] : -in[0]', 3),
+    'ROUND':         ('floor(in[0] + 0.5)', 1),
+    'POWER':         (_MATH_EXPRESSIONS['POWER'], 2),
+    'SIGN':          (_MATH_EXPRESSIONS['SIGN'], 1),
+    'SNAP':          (_MATH_EXPRESSIONS['SNAP'], 2),
+    'WRAP':          (_MATH_EXPRESSIONS['WRAP'], 3),
     'SCALE':         ('in[0] * in[1]', 'scale'),
     'NORMALIZE':     ('tmp[0] = in[0] * in[0]; tmp[1] = sqrt(tmp[0].r + tmp[0].g + tmp[0].b); '
                       'tmp[1] > 0 ? in[0] / tmp[1] : 0', 1),
@@ -984,12 +1044,12 @@ def convert_vect_math(export_ctx: ExportContext, ref: NodeRef, out_socket):
         raise ConversionError(f'Vector math operation {node.operation} of '
                               f'node "{node.name}" is not supported')
     expr, arity = entry
-    inputs = [eval_vector(export_ctx, node.inputs['Vector'], stack=ref.stack)]
-    if arity == 'scale':
+    count = {'scale': 1, 'refract': 2}.get(arity, arity)
+    names = ('Vector', 'Vector_001', 'Vector_002')[:count]
+    inputs = [eval_vector(export_ctx, _socket(node.inputs, name), stack=ref.stack)
+              for name in names]
+    if arity in ('scale', 'refract'):
         inputs.append(eval_float(export_ctx, node.inputs['Scale'], stack=ref.stack))
-    else:
-        for name in ('Vector_001', 'Vector_002')[:arity - 1]:
-            inputs.append(eval_vector(export_ctx, node.inputs[name], stack=ref.stack))
     return _math(expr, *inputs)
 
 

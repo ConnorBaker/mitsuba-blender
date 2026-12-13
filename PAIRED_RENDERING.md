@@ -1,0 +1,60 @@
+# Blender 5.3.1 paired rendering
+
+Use matching Blender, Mitsuba and Dr.Jit source builds for the same Python
+ABI. For F12 select **Mitsuba** and **cuda_ad_rgb**. Enable **Use Cycles
+Path Settings** for bounce budgets, clamps and glossy filtering, and **Use
+Cycles Surface Model** for paired RGB closures. Both default to off. Custom
+integrators take precedence. Set border, crop, transparency, motion and view
+layer overrides in Blender. F12 places the render region. Direct and XML
+outputs use `pad_crop` only for a full canvas.
+
+```python
+from pathlib import Path
+import bpy
+import mitsuba as mi
+from mitsuba_blender.io.exporter import SceneConverter
+
+mi.set_variant("cuda_ad_rgb")
+directory = Path("/tmp/export-example")
+directory.mkdir(parents=True, exist_ok=True)
+converter = SceneConverter(render=True, fail_on_scene_loss=True, use_cycles_surface=True)
+converter.set_path(str(directory / "scene.xml"))
+converter.scene_to_dict(bpy.context.evaluated_depsgraph_get())
+with converter.bound_scene() as scene:
+    result = mi.render(scene, spp=16, seed=1)
+```
+
+Use one directory per retained export. Keep meshes, textures and lookup
+tables alongside XML. Scene binding keeps ambient occlusion valid. For a
+controlled diagnostic, allow exact comma-separated keys from `ExportLoss`
+in `MITSUBA_BLENDER_ALLOW_LOSS` and inspect `converter.export_ctx.accepted_losses`.
+Clear that variable before a strict run. Unsupported effects include mesh
+deformation, transparent glass compositing and spectral dispersion.
+
+**MaterialX File** replaces the selected material's exported surface only.
+Use native MaterialX 1.39.4 with its standard definitions. Select a material
+by name for multi-material files. Standard Surface translation and Cycles
+coat/fuzz attenuation require separate opt-ins. Emission needs a positive
+radiance per nit. The renderer's `PAIRED_SURFACES.md` lists graph limits.
+
+## Shader coverage
+
+[Filter the shader table](shader_coverage.tsv) for the [Blender 5.3
+API](https://docs.blender.org/api/5.3/bpy.types.ShaderNode.html). Columns
+03 and 04 describe paired RGB source snapshots `9822307` and `407290d`.
+The current column includes subsequent changes in this branch.
+`mapped` means a converter covers the stated controls, `partial` marks
+restrictions, `context` requires a specific graph, `loss` marks a reported
+substitution or refusal, and `absent` means no mapping. Probe names refer
+to `tests/unit/test_<name>.py`. A leading `!` marks a negative probe.
+A dash means no identified probe. The table describes source coverage.
+Separate runtime checks are necessary for numerical agreement.
+
+```bash
+blender --background --factory-startup --python scripts/audit_shader_coverage.py -- --capture /tmp/shaders.json
+python3 scripts/audit_shader_coverage.py --rna /tmp/shaders.json --blender-source "$BLENDER_SOURCE" --out /tmp/coverage.json
+```
+
+The script verifies row coverage, reads Blender source registrations and
+lists socket identifiers, controls and decorated converters. Use repeated
+`--rev` arguments with `--repo` to compare checkouts with shared history.
