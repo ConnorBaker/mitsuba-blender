@@ -1,8 +1,8 @@
 """Translate Cycles volume closures into Mitsuba medium coefficients.
 
-The graph is evaluated only for spatially constant inputs, or one external
-density grid multiplied by constant coefficients. A scene-level conversion
-owns the medium transition. A standalone BSDF converter cannot represent it.
+Use constant coefficients or OpenVDB fields on a shared voxel lattice.
+A scene-level conversion owns the medium transition. A standalone BSDF
+converter cannot represent it.
 """
 
 import json
@@ -19,6 +19,7 @@ from mathutils.bvhtree import BVHTree
 from ._identity import material_id
 from ._placement import material_scope
 from ._phase import translate as translate_phase
+from ._volume_grid import Grid, Source, emission_grid, lattice
 
 from .. import ConversionError
 from ...compat import uses_nodes
@@ -53,44 +54,67 @@ def _phase(ctx, ref):
     return translate_phase(phase, lambda name: _constant(ctx, ref, name))
 
 
-def _density_source(socket, stack, grid):
+def _scalar_attribute(socket, stack):
     node, out, _ = _resolve.trace_source(socket, stack=stack)
     if node is None:
-        return False
+        return None
     if node.bl_idname == 'ShaderNodeVolumeInfo':
-        return grid == 'density' and out.name == 'Density'
-    return (node.bl_idname == 'ShaderNodeAttribute' and node.attribute_type == 'GEOMETRY'
-            and node.attribute_name == grid and out.name == 'Fac')
+        if out.name in {'Density', 'Flame', 'Temperature'}:
+            return out.name.lower()
+    if (node.bl_idname == 'ShaderNodeAttribute' and node.attribute_type == 'GEOMETRY'
+            and out.name == 'Fac'):
+        return node.attribute_name
+    return None
 
 
-def _emission_strength(ctx, ref, grid):
-    """Allow a direct density link or density times an unclamped constant.
-
-    Cycles does not implicitly multiply Principled emission by density.
-    Uniform emission on the extra interpolation halo would change its
-    physical support, so only density-driven VDB emission is representable.
-    """
-    socket = ref.node.inputs['Emission Strength']
-    if grid and socket.is_linked:
-        if _density_source(socket, ref.stack, grid):
-            return 1.
+def _grid_strength(ctx, ref, name):
+    """Accept a scalar field, optionally multiplied by one constant."""
+    socket = ref.node.inputs[name]
+    if socket.is_linked:
+        attribute = _scalar_attribute(socket, ref.stack)
+        if attribute:
+            return attribute, 1.
         node, _, group = _resolve.trace_source(socket, stack=ref.stack)
         if node and node.bl_idname == 'ShaderNodeMath' and node.operation == 'MULTIPLY' and not node.use_clamp:
             for i in (0, 1):
-                if _density_source(node.inputs[i], group, grid):
-                    return max(0., _constant(ctx, _resolve.NodeRef(node, group), 1 - i))
-    value = max(0., _constant(ctx, ref, 'Emission Strength'))
-    if grid and value:
-        raise ConversionError('OpenVDB emission needs its density grid linked to Emission Strength.')
-    return value
+                attribute = _scalar_attribute(node.inputs[i], group)
+                if attribute:
+                    scale = _constant(ctx, _resolve.NodeRef(node, group), 1 - i)
+                    return attribute, max(0., scale)
+    # A spatially uniform term would also emit or absorb in the interpolation halo.
+    if _constant(ctx, ref, name) > 0.:
+        raise ConversionError(f'OpenVDB {name} needs a density grid or another scalar attribute.')
+    return '', 0.
 
 
-def _blackbody(ctx, ref, grid):
+def _grid_sources(ctx, ref, grid, factor):
+    attribute, scale = _grid_strength(ctx, ref, 'Emission Strength')
+    if scale:
+        color = _constant(ctx, ref, 'Emission Color')
+        if np.any(color < 0.):
+            raise ConversionError('Negative volume emission coefficients cannot be transported.')
+        if color.any():
+            grid.sources.append(Source(attribute, color * (scale * factor)))
+    intensity = _constant(ctx, ref, 'Blackbody Intensity')
+    if intensity <= 0.:
+        return
+    slot = ref.node.inputs.get('Temperature Attribute')
+    if slot is None or slot.is_linked or not slot.default_value:
+        raise ConversionError('OpenVDB blackbody emission needs a named temperature field.')
+    tint = _constant(ctx, ref, 'Blackbody Tint')
+    if np.any(tint < 0.):
+        raise ConversionError('Expected a nonnegative Blackbody Tint.')
+    if tint.any():
+        temperature = max(0., _constant(ctx, ref, 'Temperature'))
+        grid.sources.append(Source(slot.default_value, tint * factor, temperature, intensity))
+
+
+def _blackbody(ctx, ref):
     intensity = _constant(ctx, ref, 'Blackbody Intensity')
     if intensity <= 0.:
         return np.zeros(3)
     attribute = ref.node.inputs.get('Temperature Attribute')
-    if grid or (attribute and (attribute.is_linked or attribute.default_value not in ('', 'temperature'))):
+    if attribute and (attribute.is_linked or attribute.default_value not in ('', 'temperature')):
         raise ConversionError('Blackbody emission with a temperature field requires spatial evaluation.')
     from .blackbody import scene_linear
     t = max(0., _constant(ctx, ref, 'Temperature'))
@@ -118,8 +142,9 @@ def _coefficient_terms(ctx, socket, stack, factor, grid):
             yield from _coefficient_terms(ctx, branch, group, factor * w, grid)
         return
 
-    if grid and kind != 'ShaderNodeVolumePrincipled':
-        raise ConversionError('An OpenVDB volume requires Principled Volume with a density attribute.')
+    if grid and kind not in {'ShaderNodeVolumePrincipled', 'ShaderNodeVolumeAbsorption',
+                             'ShaderNodeVolumeScatter'}:
+        raise ConversionError('OpenVDB requires a Principled, Absorption or Scatter volume closure.')
 
     def read(name):
         return _constant(ctx, ref, name)
@@ -136,30 +161,51 @@ def _coefficient_terms(ctx, socket, stack, factor, grid):
         s = read('Scatter Coefficients')
     elif kind in {'ShaderNodeVolumeAbsorption', 'ShaderNodeVolumeScatter',
                   'ShaderNodeVolumePrincipled'}:
-        density = max(0., read('Density'))
+        if grid and kind != 'ShaderNodeVolumePrincipled':
+            attribute, density = _grid_strength(ctx, ref, 'Density')
+            if density and grid.density and grid.density != attribute:
+                raise ConversionError('Mixed volume closures need a shared density field.')
+            if density:
+                grid.density = attribute
+        else:
+            density = max(0., read('Density'))
+        if grid and density:
+            grid.closures += 1
         color = read('Color')
         if kind == 'ShaderNodeVolumeAbsorption':
             a, s = (1. - color) * density, np.zeros(3)
         elif kind == 'ShaderNodeVolumeScatter':
             a, s = np.zeros(3), color * density
         else:
-            strength = _emission_strength(ctx, ref, grid)
-            if strength:
-                e = read('Emission Color') * strength
-            e += _blackbody(ctx, ref, grid)
+            if grid:
+                _grid_sources(ctx, ref, grid, factor)
+            else:
+                strength = max(0., read('Emission Strength'))
+                if strength:
+                    e = read('Emission Color') * strength
+                e += _blackbody(ctx, ref)
+            absorb = np.sqrt(np.maximum(0., read('Absorption Color')))
             for name in ('Color Attribute', 'Density Attribute'):
                 slot = node.inputs.get(name)
                 if slot is None:
                     continue
                 attr = slot.default_value
-                if slot.is_linked or (name == 'Color Attribute' and attr):
+                if slot.is_linked or (not grid and name == 'Color Attribute' and attr):
                     raise ConversionError(f'Unsupported volume attribute {name!r}.')
+                if grid and density and name == 'Color Attribute' and attr:
+                    # With black absorption color, sigma_t = density and
+                    # sigma_s = density * filtered albedo. The two Cycles
+                    # attribute lookups draw independent stochastic taps.
+                    if absorb.any() or np.any(color > 1.):
+                        raise ConversionError('OpenVDB albedo needs black Absorption Color and Color <= 1.')
+                    grid.color = attr
                 if name == 'Density Attribute':
-                    if grid and attr != grid:
-                        raise ConversionError(f'Expected density attribute {grid!r}.')
+                    if grid and density:
+                        if not attr or (grid.density and attr != grid.density):
+                            raise ConversionError('OpenVDB requires one named density attribute.')
+                        grid.density = attr
                     if not grid and attr not in ('', 'density'):
                         raise ConversionError(f'Unknown volume density attribute {attr!r}.')
-            absorb = np.sqrt(np.maximum(0., read('Absorption Color')))
             a = np.maximum(1. - color, 0.) * np.maximum(1. - absorb, 0.) * density
             s = color * density
     else:
@@ -182,7 +228,9 @@ def coefficients(ctx, socket, grid=None):
         absorption += a
         scattering += s
         emission += e
-    if emission.any():
+    if grid and grid.color and grid.closures > 1:
+        raise ConversionError('Spatial OpenVDB albedo requires a single extinction closure.')
+    if emission.any() or (grid and grid.sources):
         import mitsuba as mi
         if not hasattr(mi.Medium, 'has_emission'):
             raise ConversionError('Volume emission requires the paired renderer with emitting media.')
@@ -191,6 +239,8 @@ def coefficients(ctx, socket, grid=None):
         if not np.isfinite(emission).all() or emission.max() > np.finfo(np.float32).max:
             raise ConversionError('Volume emission exceeds the supported radiance range.')
     sigma_t = scattering + absorption
+    if not np.all(np.isfinite(sigma_t)):
+        raise ConversionError('Volume extinction must be finite.')
     albedo = np.divide(scattering, sigma_t, out=np.zeros(3), where=sigma_t > 0.)
     return sigma_t, albedo, phase, emission
 
@@ -370,15 +420,14 @@ def sensor(ctx, params, instance):
     ctx.camera_volumes.append((params, center, margin, animated))
 
 
-def _density(data, modified, attribute, channels):
-    """The helper loads OpenVDB in its own Nix closure to avoid ABI conflicts."""
+def _read_fields(data, modified, attributes, budget):
+    """Read referenced grids once under the same evaluated VDB snapshot."""
     tool = os.environ.get('MI_VDB_DENSITY') or shutil.which('mi-vdb-density')
     if not tool:
         raise ConversionError('OpenVDB export requires mi-vdb-density on PATH or MI_VDB_DENSITY.')
     if not data.grids.is_loaded and not data.grids.load():
         raise ConversionError(f'{data.name}: loading volume failed: {data.grids.error_message}')
-    if data.grids.get(attribute) is None:
-        raise ConversionError(f'{data.name}: missing volume attribute {attribute!r}.')
+    result = {}
     with tempfile.TemporaryDirectory(prefix='mitsuba-vdb-') as directory:
         source = data.grids.frame_filepath
         if modified or data.packed_file or not source:
@@ -387,22 +436,28 @@ def _density(data, modified, attribute, channels):
             if not data.grids.save(filepath=source):
                 raise ConversionError(f'{data.name}: could not save evaluated volume.')
         raw = Path(directory) / 'samples.f32'
-        # Bound the size before expanding the sparse tree. Budget for up
-        # to 256 MiB of float data, with lower caps for multichannel fields.
-        budget = (64 * 1024 ** 2) // channels
-        try:
-            run = subprocess.run([tool, source, attribute, str(raw), str(budget)],
-                                 check=True, text=True, capture_output=True)
-        except subprocess.CalledProcessError as e:
-            raise ConversionError(f'{data.name}: OpenVDB import failed: {e.stderr.strip()}') from e
-        except OSError as e:
-            raise ConversionError(f'Cannot start OpenVDB reader: {e}') from e
-        meta = json.loads(run.stdout)
-        shape = tuple(meta['shape_zyx'])
-        if len(shape) != 3 or min(shape) < 1 or math.prod(shape) > budget:
-            raise ConversionError(f'{data.name}: invalid VDB dimensions {shape!r}.')
-        values = np.fromfile(raw, dtype=np.float32).reshape((*shape, 1))
-        return values, Matrix(meta['unit_to_object'])
+        for attribute, channels in attributes.items():
+            if data.grids.get(attribute) is None:
+                raise ConversionError(f'{data.name}: missing volume attribute {attribute!r}.')
+            command = [tool, source, attribute, str(raw), str(budget)]
+            if channels == 3:
+                command.append('--rgb')
+            try:
+                run = subprocess.run(command, check=True, text=True, capture_output=True)
+            except subprocess.CalledProcessError as e:
+                raise ConversionError(
+                    f'{data.name}: OpenVDB {attribute!r} import failed: {e.stderr.strip()}') from e
+            except OSError as e:
+                raise ConversionError(f'Cannot start OpenVDB reader: {e}') from e
+            meta = json.loads(run.stdout)
+            shape = tuple(meta['shape_zyx'])
+            if (len(shape) != 3 or min(shape) < 1 or math.prod(shape) > budget
+                    or raw.stat().st_size != 4 * channels * math.prod(shape)):
+                raise ConversionError(f'{data.name}: invalid VDB dimensions {shape!r}.')
+            values = np.fromfile(raw, dtype=np.float32).reshape((*shape, channels))
+            # Retain double precision through the shared-lattice check.
+            result[attribute] = values, np.asarray(meta['unit_to_object'], dtype=np.float64)
+    return result
 
 
 def _grid_material(ctx, obj):
@@ -410,26 +465,68 @@ def _grid_material(ctx, obj):
     mat = ctx.material_override or (slots[0].material if slots else None)
     if mat is None:
         # Cycles' default_volume is an unmodified PrincipledVolumeNode.
-        return 'density', np.ones(3), np.full(3, 0.5), None, np.zeros(3)
-    if getattr(getattr(mat, 'cycles', None), 'volume_interpolation', 'LINEAR') != 'LINEAR':
-        raise ConversionError(f'{mat.name}: cubic volume interpolation is unsupported.')
+        return Grid('density'), np.ones(3), np.full(3, 0.5), None
+    interpolation = getattr(getattr(mat, 'cycles', None), 'volume_interpolation', 'LINEAR')
+    if interpolation not in ('LINEAR', 'CUBIC'):
+        raise ConversionError(f'{mat.name}: unsupported volume interpolation {interpolation!r}.')
     output = mat.node_tree.get_output_node('CYCLES') if uses_nodes(mat) else None
     if output and output.inputs['Surface'].is_linked:
         raise ConversionError(f'{mat.name}: OpenVDB with a surface closure is unsupported.')
     socket = volume_socket(mat)
     if socket is None:
         return None
-    node, _, _ = _resolve.trace_source(socket)
-    attribute = 'density'
-    if node and node.bl_idname == 'ShaderNodeVolumePrincipled':
-        attribute = node.inputs['Density Attribute'].default_value
-        if not attribute:
-            raise ConversionError(f'{mat.name}: expected a named density attribute.')
-    return (attribute, *coefficients(ctx, socket, grid=attribute))
+    grid = Grid('', cubic=interpolation == 'CUBIC')
+    sigma_t, albedo, phase, emission = coefficients(ctx, socket, grid)
+    if emission.any():
+        raise ConversionError(f'{mat.name}: OpenVDB requires spatially bounded emission.')
+    return grid, sigma_t, albedo, phase
+
+
+def _volume_fields(obj, grid, sigma_t, albedo):
+    # Bound both the raw fields and the padded output on the union of
+    # all active regions. Reject disparate transforms before allocating.
+    scale = float(sigma_t.max())
+    color = not np.all(sigma_t == sigma_t[0])
+    attributes = grid.attributes(scale)
+    channels = (3 if color else 1) + 3 * bool(grid.color) + 3 * bool(grid.sources)
+    budget = (64 * 1024 ** 2) // max(channels, sum(attributes.values()))
+    fields = _read_fields(obj.data, bool(obj.modifiers), attributes, budget)
+    unit, shape, regions = lattice(fields, grid.cubic, budget)
+    fit = matrix = None
+    if any(s.blackbody for s in grid.sources):
+        from mathutils import Color
+        from mitsuba.python.plugins.textures import blender_color as fit
+        matrix = np.asarray([Color(x).from_rec709_linear_to_scene_linear() for x in np.eye(3)]).T
+    emission, peak = emission_grid(grid.sources, fields, shape, regions, fit, matrix)
+    if grid.color:
+        values = fields[grid.color][0]
+        values *= np.asarray(albedo, dtype=np.float32)
+        if values.max() > 1.:
+            raise ValueError('OpenVDB scattering albedo exceeds one.')
+        albedo = np.zeros((*shape, 3), dtype=np.float32)
+        albedo[regions[grid.color]] = values
+    if scale:
+        values = fields[grid.density][0]
+        maximum = float(values.max())
+        if maximum:
+            values /= maximum
+        if color:
+            values = values * np.asarray(sigma_t / scale, dtype=np.float32)
+        scale *= maximum
+        if values.shape[:-1] == shape:
+            density = values
+        else:
+            density = np.zeros((*shape, values.shape[-1]), dtype=np.float32)
+            density[regions[grid.density]] = values
+    else:
+        # The extinction grid determines the tracking bounds even for a
+        # transparent flame. The positive sampling floor supplies events.
+        density = np.zeros((*shape, 1), dtype=np.float32)
+    return Matrix(unit), density, scale, albedo, emission, peak
 
 
 def export_grid(ctx, instance):
-    """Attach a trilinear density field to its exact world-space unit cube."""
+    """Attach a voxel medium to the exact affine support of all active fields."""
     import bmesh
     import mitsuba as mi
     obj = instance.object
@@ -439,9 +536,8 @@ def export_grid(ctx, instance):
     material_spec = _grid_material(ctx, obj)
     if material_spec is None:
         return
-    attribute, sigma_t, albedo, phase, emission = material_spec
-    scale = float(sigma_t.max())
-    if scale == 0. and not emission.any():
+    grid, sigma_t, albedo, phase = material_spec
+    if not sigma_t.any() and not grid.sources:
         return
     # Cycles' optional biased integrator samples along the ray at a finite
     # step size. Tracking the continuous density can give a different image
@@ -453,56 +549,56 @@ def export_grid(ctx, instance):
     if cycles and getattr(scene.cycles, 'volume_biased', False):
         raise ConversionError(
             f'{obj.name}: biased Cycles volume ray marching is unsupported for OpenVDB grids.')
-    color = not np.all(sigma_t == sigma_t[0])
-    colored_emission = not np.all(emission == emission[0])
-    if color and 'spectral' in mi.variant():
+    if (grid.color or not np.all(sigma_t == sigma_t[0])) and 'spectral' in mi.variant():
         raise ConversionError('Spectral extinction requires a physical spectral density model.')
-    data = obj.data
-    channels = (3 if color else 1) + (3 if colored_emission else 1) * int(emission.any())
-    values, unit = _density(data, bool(obj.modifiers), attribute, channels)
-    # A reflected VDB transform can be preserved with a sample-axis
-    # reversal. The boundary itself must always point outward.
+    try:
+        with np.errstate(over='raise', invalid='raise'):
+            unit, density, scale, albedo, emission, peak = _volume_fields(obj, grid, sigma_t, albedo)
+    except (FloatingPointError, ValueError) as e:
+        raise ConversionError(f'{obj.name}: invalid OpenVDB fields: {e}') from e
+    if not scale and not peak:
+        return
+
+    # Flip all fields together for reflections so the boundary remains outward.
     transform = instance.matrix_world @ unit
-    if transform.to_3x3().determinant() < 0:
-        values = np.ascontiguousarray(values[:, :, ::-1, :])
+    reverse = transform.to_3x3().determinant() < 0
+    if reverse:
         transform = (transform @ Matrix.Translation((1., 0., 0.))
                      @ Matrix.Diagonal((-1., 1., 1., 1.)))
     if not transform.to_3x3().determinant() > 0:
-        raise ConversionError(f'{data.name}: singular density transform.')
-    maximum = float(values.max())
-    if maximum == 0.:
-        return
-    values /= maximum
-    source_values = values
-    if color:
-        values = values * np.asarray(sigma_t / scale, dtype=np.float32)
-    scale_factor = maximum
-    if data.render.space == 'OBJECT':
-        # Match Cycles scene/object.cpp::object_volume_density for nonuniform scale.
+        raise ConversionError(f'{obj.name}: singular density transform.')
+    if obj.data.render.space == 'OBJECT':
+        # Cycles scene/object.cpp::object_volume_density applies the
+        # same correction to extinction and emission, independently.
         diagonal = Vector((1., 1., 1.)).normalized()
-        scale_factor /= (instance.matrix_world.to_3x3() @ diagonal).length
-    scale *= scale_factor
+        distance = (instance.matrix_world.to_3x3() @ diagonal).length
+        scale /= distance
+        peak /= distance
+    if max(scale, peak) > np.finfo(np.float32).max:
+        raise ConversionError(f'{obj.name}: invalid volume coefficient scale.')
 
-    # Mitsuba cube spans [-1,1]^3, gridvolume spans [0,1]^3. Use the
-    # same affine map for both including the translated sample centers.
+    def write(label, values):
+        filename = Path('volumes') / f'{label}-{ctx.counter}.vol'
+        path = Path(ctx.directory) / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if reverse:
+            values = np.ascontiguousarray(values[:, :, ::-1, :])
+        mi.VolumeGrid(values).write(str(path))
+        return {'type': 'gridvolume', 'filename': filename.as_posix(),
+                'to_world': ctx.transform_matrix(transform),
+                'filter_type': 'tricubic' if grid.cubic else 'trilinear',
+                'wrap_mode': 'clamp', 'raw': values.shape[-1] == 3, 'accel': False}
+
+    # Mitsuba cube spans [-1,1]^3, gridvolume spans [0,1]^3.
     cube = transform @ Matrix.Translation((.5, .5, .5)) @ Matrix.Scale(.5, 4)
-    filename = Path('volumes') / f'density-{ctx.counter}.vol'
-    path = Path(ctx.directory) / filename
-    path.parent.mkdir(parents=True, exist_ok=True)
-    mi.VolumeGrid(values).write(str(path))
-    grid = {'type': 'gridvolume', 'filename': filename.as_posix(),
-            'to_world': ctx.transform_matrix(transform), 'filter_type': 'trilinear',
-            'wrap_mode': 'clamp', 'raw': color, 'accel': False}
-    medium = {'type': 'heterogeneous', 'sigma_t': grid, 'scale': scale,
-              'albedo': _spectrum(ctx, albedo)}
-    if emission.any():
-        if colored_emission:
-            source_values = source_values * np.asarray(emission / emission.max(), dtype=np.float32)
-        emission_file = filename.with_name('emission-' + filename.name)
-        mi.VolumeGrid(source_values).write(str(Path(ctx.directory) / emission_file))
-        medium['emission'] = dict(grid, filename=emission_file.as_posix(), raw=colored_emission)
-        medium['emission_scale'] = float(emission.max()) * scale_factor
-        # Keep a nonzero collision rate even in a luminous but clear grid.
+    medium = {'type': 'heterogeneous', 'sigma_t': write('density', density), 'scale': scale,
+              'albedo': write('albedo', albedo) if grid.color else _spectrum(ctx, albedo)}
+    if grid.cubic:
+        # The positive B-spline weights sum to one. Leave a rounding margin.
+        medium['majorant_factor'] = 1.00001
+    if emission is not None:
+        medium['emission'] = write('emission', emission)
+        medium['emission_scale'] = peak
         extent = max(transform.to_3x3().col[i].length for i in range(3))
         medium['emission_sampling_rate'] = 2. / extent
     if phase:
