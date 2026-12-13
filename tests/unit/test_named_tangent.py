@@ -102,3 +102,76 @@ def test_named_tangent_guards(hsr_cuda_scene, tmp_path, mi_addon, monkeypatch, r
         converter.export_ctx.blender_triangulation = False
     with pytest.raises(exporter.export_context.ExportLoss, match='normal_uv_layer'):
         _export(exporter, tmp_path, converter=converter)
+
+
+@pytest.mark.parametrize('mirror_uv', [False, True])
+@pytest.mark.parametrize('scale_x', [-2., 2.])
+def test_active_nonuniform_instances(hsr_cuda_scene, tmp_path, mirror_uv, scale_x):
+    """A translated pair shares its frame while a unit-scale control stays ordinary."""
+    import drjit as dr
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    obj, node = _mapped(scene, quad=True)
+    node.uv_map = ''
+    mesh = obj.data
+    chart = np.float32([(0, 1), (0, 0), (1, 0), (1, 1)])
+    if mirror_uv:
+        chart[:, 1] = 1 - chart[:, 1]
+    mesh.uv_layers['Frame A'].uv.foreach_set('vector', chart.ravel())
+    mesh.update()
+    mesh.calc_tangents(uvmap='Frame A')
+    t = np.array(mesh.loops[0].tangent)
+    side = mesh.loops[0].bitangent_sign
+    assert side == (-1. if mirror_uv else 1.)
+    mesh.free_tangents()
+    obj.scale = (scale_x, 1., .5)
+    linked = obj.copy()
+    linked.location.x = 4.
+    scene.collection.objects.link(linked)
+    control = obj.copy()
+    control.location.x = 8.
+    control.scale = (1., 1., 1.)
+    scene.collection.objects.link(control)
+    converter = _export(exporter, tmp_path)
+    group, = _nodes(converter, 'shapegroup')
+    assert len(_nodes(converter, 'instance')) == 2
+    shared, = [v for v in group.values() if isinstance(v, dict) and v['type'] == 'packed']
+    regular, = _nodes(converter, 'packed')
+    field_spec = converter.export_ctx.data_get(shared['bsdf']['id'])['normalmap']
+    unit_spec = converter.export_ctx.data_get(regular['bsdf']['id'])['normalmap']
+    assert shared['bsdf']['id'] != regular['bsdf']['id']
+    assert field_spec['normal']['type'] == 'blender_named_tangent'
+    assert unit_spec['normal']['type'] == 'rgb'
+    field, ordinary = mi.load_dict(field_spec), mi.load_dict(unit_spec)
+    n = np.float32([0., 0., 1.])
+    local = .3 * t + .4 * side * np.cross(n, t) + .86 * n
+    with converter.bound_scene() as loaded:
+        for placed, texture in ((obj, field), (linked, field), (control, ordinary)):
+            x = placed.location.x + .25 * placed.scale.x
+            ray = mi.Ray3f(mi.Point3f(x, .65, 1.), mi.Vector3f(0., 0., -1.))
+            si = loaded.ray_intersect(ray)
+            assert dr.all(si.is_valid())
+            actual = dr.normalize(mi.Vector3f(2. * texture.eval_3(si, True) - 1.))
+            expected = local / np.asarray(placed.scale)
+            expected /= np.linalg.norm(expected)
+            np.testing.assert_allclose(np.array(si.to_world(actual)).ravel(), expected, atol=2e-5)
+
+
+def test_active_displacement_keeps_post_displacement_frame(hsr_cuda_scene, tmp_path):
+    """An ordinary displace plugin cannot reuse a chart computed before its vertex move."""
+    exporter, scene = hsr_cuda_scene
+    obj, node = _mapped(scene, quad=True)
+    node.uv_map = ''
+    mat = obj.data.materials[0]
+    mat.displacement_method = 'DISPLACEMENT'
+    tree = mat.node_tree
+    disp = tree.nodes.new('ShaderNodeDisplacement')
+    disp.space = 'OBJECT'
+    disp.inputs['Scale'].default_value = .01
+    disp.inputs['Height'].default_value = 1.
+    tree.links.new(disp.outputs['Displacement'], tree.get_output_node('CYCLES').inputs['Displacement'])
+    converter = _export(exporter, tmp_path)
+    assert len(_nodes(converter, 'displace')) == 1
+    normal = converter.export_ctx.data_get('mat-Surface')['normalmap']
+    assert normal['type'] == 'blender_tangent' and normal['normal']['type'] == 'rgb'

@@ -11,6 +11,8 @@ TANGENT = 'vertex_hsr_tangent_'
 
 
 def tangent_attribute(name):
+    if not name:
+        return TANGENT + 'active'
     return TANGENT + blake2s(name.encode('utf-8'), digest_size=12).hexdigest()
 
 
@@ -61,7 +63,9 @@ def attach_tangents(ctx, mesh, data, frames, displaced):
         if name in existing or name + '_sign' in existing:
             raise ConversionError(f'Mesh "{mesh.name}" already uses reserved tangent attributes.')
         uv = None
-        if hasattr(data, 'final_uv'):
+        if name == tangent_attribute('') and not displaced:
+            uv = data.uvs
+        elif hasattr(data, 'final_uv'):
             if data.final_uv and name == tangent_attribute(data.final_uv):
                 uv = data.uvs
         elif name in layers and not displaced:

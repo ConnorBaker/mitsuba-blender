@@ -1132,6 +1132,13 @@ def _wrap_normalmap(export_ctx, ref, bsdf, *, paired_frame=False):
                 f'Normal Map "{node.name}" requests UV layer "{node.uv_map}". '
                 'The tangent frame uses the active render UV layer.')
             named = False
+    elif (node.space == 'TANGENT' and getattr(export_ctx, 'automatic_bump', None) is None
+          and getattr(getattr(export_ctx, 'bindings', None), 'obj', None)
+          and export_ctx.bindings.obj.get('Scaled Tangent') is not None):
+        # Cycles maps in the local basis before applying the inverse
+        # transpose to the result. A normalized world basis loses scale.
+        from . import fields
+        named = fields.available('blender_named_tangent')
     texture = eval_color(export_ctx, node.inputs['Color'], stack=ref.stack)
     if (node.space == 'TANGENT' and texture['type'] == 'rgb'
             and tuple(texture['value']) == (0.5, 0.5, 1.0)
