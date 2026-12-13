@@ -18,8 +18,9 @@ def _child_bsdf(export_ctx, ref):
     '''Convert a nested shader node into a plain BSDF dict.'''
     result = convert_shader_node(export_ctx, ref)
     if result['emitter'] is not None:
-        export_ctx.log(f'Ignoring the emission of node "{ref.node.name}": '
-                       'emitters cannot be nested inside a BSDF.', 'WARN')
+        export_ctx.scene_loss('nested_emission',
+            f'Ignoring the emission of node "{ref.node.name}": '
+            'emitters cannot be nested inside a BSDF.')
     if result['bsdf'] is None:
         raise ConversionError(f'node "{ref.node.name}" does not produce a BSDF')
     return result['bsdf']
@@ -40,7 +41,8 @@ def _emission_radiance(export_ctx, ref):
     if isinstance(color, Constant):
         rgb = color.value
     else:
-        export_ctx.log(f'{color.reason}; using the default value', 'WARN')
+        export_ctx.scene_loss('emission_color',
+            f'{color.reason}; using the default value')
         rgb = tuple(node.inputs['Color'].default_value)
     return [c * strength for c in rgb[:3]]
 
@@ -58,7 +60,7 @@ def _emitter_result(export_ctx, radiance):
             }
         }
     if sum(radiance) == 0:
-        export_ctx.log('Ignoring emitter with zero emission.', 'WARN')
+        export_ctx.log('Ignoring emitter with zero emission.', 'INFO')
         return {
             'bsdf' : copy.deepcopy(DEFAULT_BSDF),
             'emitter': None
@@ -81,10 +83,7 @@ def convert_emission(export_ctx, ref):
 @node_converter('HOLDOUT')
 def convert_holdout(export_ctx, ref):
     message = f'Holdout node "{ref.node.name}" is approximated by a null BSDF.'
-    if export_ctx.transparent_film:
-        export_ctx.scene_loss('holdout', message)
-    else:
-        export_ctx.log(message, 'WARN')
+    export_ctx.scene_loss('holdout', message)
     return {'type': 'null'}
 
 
@@ -192,8 +191,9 @@ def _warn_transparent_tint(export_ctx, ref):
     color = resolve(export_ctx, node.inputs['Color'], stack=ref.stack)
     if not isinstance(color, Constant) or \
             any(c != 1.0 for c in color.value[:3]):
-        export_ctx.log(f'Ignoring the tint of Transparent BSDF node '
-                       f'"{node.name}" inside a Mix Shader.', 'WARN')
+        export_ctx.scene_loss('transparent_tint',
+            f'Ignoring the tint of Transparent BSDF node '
+            f'"{node.name}" inside a Mix Shader.')
 
 
 def _is_shadow_ray(socket, stack):

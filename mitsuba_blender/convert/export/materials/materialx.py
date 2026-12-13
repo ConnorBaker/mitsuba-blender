@@ -36,7 +36,7 @@ def convert_materialx(ctx, material):
     require_rgb('open_pbr_surface')
     from mitsuba.python.materialx import load_materialx
 
-    settings = material.mitsuba
+    settings = material.original.mitsuba
     medium_handled = f'mat-{material.name}' in getattr(ctx, 'volume_materials', {})
     if material.node_tree is not None and not medium_handled:
         output = material.node_tree.get_output_node('CYCLES')
