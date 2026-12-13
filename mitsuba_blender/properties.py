@@ -439,8 +439,8 @@ class MitsubaMaterialSettings(PropertyGroup):
         description='Select by MaterialX geometry binding instead of material name')
 
     materialx_look: StringProperty(
-        name='Look',
-        description='MaterialX look for the geometry path. Optional for a single look')
+        name='Look or Look Group',
+        description='Use a named MaterialX look to apply inherited and ordered assignments')
 
     translate_standard_surface: BoolProperty(
         name='Translate Standard Surface',

@@ -61,6 +61,16 @@ def convert_materialx(ctx, material):
         luminance_scale=settings.luminance_scale or None,
         **binding,
     )
+    surface = result['bsdf']
+    eta = surface.get('specular_ior', 1.5)
+    weight = surface.get('specular_weight', 1.)
+    if (isinstance(eta, dict) or
+            (surface.get('transmission_weight') and
+             (eta == 1. or isinstance(weight, dict) or weight == 0.))):
+        from mitsuba.python.ad.bsdfs.openpbr import OpenPBRSurface
+        if not getattr(OpenPBRSurface, 'supports_spatial_indices', False):
+            raise ConversionError('This MaterialX surface requires paired OpenPBR support '
+                                  'for spatial and matched indices of refraction.')
     _copy_images(result, Path(ctx.directory), ctx.TEXTURES_FOLDER, {}, set())
     result.setdefault('emitter', None)
     return result
