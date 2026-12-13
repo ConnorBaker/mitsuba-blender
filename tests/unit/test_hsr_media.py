@@ -567,6 +567,13 @@ def test_openvdb_independent_fields(fog, tmp_path, method):
         assert not info['accel']
         grid = mi.VolumeGrid(str(tmp_path / info['filename']))
         assert tuple(grid.size()) == (5 + 2 * halo, 1 + 2 * halo, 1 + 2 * halo)
+    box = np.asarray(_one(converter, 'cube')['to_world'].matrix)
+    tex = np.asarray(medium['sigma_t']['to_world'].matrix)
+    size = np.array([5, 1, 1]) + 2 * halo
+    for sign in (-1., 1.):
+        face = box @ [sign, sign, sign, 1.]
+        pos = .5 + sign * (.5 - .5 / size)
+        np.testing.assert_allclose(face, tex @ [*pos, 1.], atol=2e-6)
     x = np.array([-4.4, -3., -2., -1.5, -1., -.5, 0., .25, .5, 1., 2.4])
     sample = _vdb_interaction(mi, converter, obj, x)
     coeff = _vdb_samples(x, method)

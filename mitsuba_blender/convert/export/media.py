@@ -699,8 +699,11 @@ def export_grid(ctx, instance):
                 'filter_type': 'tricubic' if grid.cubic else 'trilinear',
                 'wrap_mode': 'clamp', 'raw': values.shape[-1] == 3, 'accel': False}
 
-    # Mitsuba cube spans [-1,1]^3, gridvolume spans [0,1]^3.
-    cube = transform @ Matrix.Translation((.5, .5, .5)) @ Matrix.Scale(.5, 4)
+    # Cycles scene/volume.cpp places the boundary at the centers of the
+    # first and last padded voxels. The texture still spans whole texels.
+    size = next(iter(grids.values())).shape[2::-1]
+    half = tuple(.5 - .5 / n for n in size)
+    cube = transform @ Matrix.Translation((.5, .5, .5)) @ Matrix.Diagonal((*half, 1.))
     medium = {'type': 'heterogeneous', 'scale': scale}
     for field, values in grids.items():
         label = 'density' if field == 'sigma_t' else field
