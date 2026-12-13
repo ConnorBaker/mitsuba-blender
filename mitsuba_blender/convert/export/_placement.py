@@ -49,7 +49,8 @@ def _requirements(tree, seen):
     for node in tree.nodes:
         if node.type == 'GROUP':
             yield from _requirements(node.node_tree, seen)
-        elif (node.type == 'NORMAL_MAP' and node.space in ('OBJECT', 'BLENDER_OBJECT')
+        elif (node.type == 'NORMAL_MAP'
+              and (node.space in ('OBJECT', 'BLENDER_OBJECT') or (node.space == 'TANGENT' and node.uv_map))
               and any(socket.is_linked for socket in node.outputs)):
             yield 'Matrix'
         elif node.type == 'OBJECT_INFO':
