@@ -41,8 +41,7 @@ def convert_coordinate(ctx, ref, output):
         raise ConversionError(f'Node "{node.name}" needs coordinates from its instancer.')
     if node.type == 'UVMAP' or output.name == 'UV':
         if node.type == 'UVMAP' and node.uv_map:
-            ctx.scene_loss('image_uv_layer', f'UV Map "{node.name}" selects '
-                           f'"{node.uv_map}". Using the active render UV map.')
+            return {'type': 'blender_uv', 'uv_set': coordinates.uv_attribute(node.uv_map)}
         return {'type': 'blender_uv'}
     _require('texture_coordinate')
     if output.name == 'Generated':

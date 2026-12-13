@@ -1,11 +1,43 @@
 """Keep procedural coordinates local to the mesh across reuse and instancing."""
 
+from hashlib import blake2s
+
 import numpy as np
 
 from ... import ConversionError
 
 _GENERATED = 'vertex_hsr_generated'
 _OBJECT = 'vertex_hsr_object'
+_UV = 'vertex_hsr_uv_'
+
+
+def uv_attribute(name):
+    """Keep concise ASCII keys without conflating names such as A.B and A B."""
+    return _UV + blake2s(name.encode('utf-8'), digest_size=12).hexdigest()
+
+
+def _attach_uvs(ctx, mesh, data, requested, available):
+    # from_corners welds loops using all attributes. Retain seams even
+    # where adjacent faces happen to have identical render UVs.
+    layers = {uv_attribute(layer.name): layer for layer in mesh.uv_layers}
+    if len(layers) != len(mesh.uv_layers):
+        raise ConversionError(f'UV layer name collision on mesh "{mesh.name}".')
+    for attr in sorted(requested):
+        if not attr.startswith(_UV):
+            continue
+        if attr in available:
+            raise ConversionError(f'Mesh "{mesh.name}" uses a reserved UV attribute "{attr}".')
+        layer = layers.get(attr)
+        values = np.zeros((len(mesh.loops), 3), dtype=np.float32)
+        if layer is None:
+            ctx.scene_loss('missing_uv_layer', f'Mesh "{mesh.name}" lacks requested '
+                           f'UV attribute "{attr}". Using zero coordinates.')
+        else:
+            uv = np.empty(len(mesh.loops) * 2, dtype=np.float32)
+            layer.uv.foreach_get('vector', uv)
+            values[:, :2] = uv.reshape(-1, 2)
+        data.colors.append((attr.removeprefix('vertex_'), values))
+        available.add(attr)
 
 
 def local_coordinate(generated):
@@ -25,6 +57,8 @@ def _attributes(params, ctx, seen):
         yield params['generated_attribute']
     elif params.get('type') == 'mesh_attribute':
         yield params['name']
+    elif params.get('type') == 'blender_uv' and 'uv_set' in params:
+        yield params['uv_set']
     else:
         for child in params.values():
             yield from _attributes(child, ctx, seen)
@@ -52,6 +86,7 @@ def attach_coordinates(ctx, mesh, data, parts):
     if not requested and not emitters:
         return parts
     available = {'vertex_' + name for name, _ in data.colors}
+    _attach_uvs(ctx, mesh, data, requested, available)
     for attr in sorted(requested - {_GENERATED, _OBJECT} - available):
         # Loading a graph referencing a nonexistent attribute would fail
         # during shading. Replacing it requires a per-mesh shader variant.

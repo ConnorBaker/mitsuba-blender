@@ -280,10 +280,9 @@ def _uv_chain_matrix(export_ctx, socket, stack):
                 'supported; only UV coordinates map to Mitsuba')
         return Matrix.Identity(4)
     if node.type == 'UVMAP':
-        if node.uv_map:
-            export_ctx.scene_loss('image_uv_layer',
-                f'UV map node "{node.name}" selects layer "{node.uv_map}", '
-                'but only the active render UV layer is exported.')
+        if node.uv_map or getattr(node, 'from_instancer', False):
+            # _image_coordinates will retain the original coordinate Field.
+            raise ConversionError(f'UV map node "{node.name}" needs a separate coordinate source')
         return Matrix.Identity(4)
     if node.type == 'MAPPING':
         if any(s.is_linked and s.enabled for s in node.inputs if s.name != 'Vector'):
@@ -553,6 +552,13 @@ def convert_checker_texture(export_ctx, ref, out_socket):
     try:
         matrix = _uv_chain_matrix(export_ctx, node.inputs['Vector'], ref.stack)
     except ConversionError as e:
+        from . import fields
+        if fields.available('uv_wrapper'):
+            # Undo the image wrapper's V flip for this procedural.
+            scale_xy = Matrix.Diagonal((scale / 2.0, scale / 2.0, 1.0, 1.0))
+            params['to_uv'] = _to_uv_param(scale_xy @ _FLIP)
+            return {'type': 'uv_wrapper', 'input': params,
+                    'uv': fields.vector(export_ctx, node.inputs['Vector'], ref.stack)}
         export_ctx.scene_loss('image_mapping',
             f'{e}; ignoring the texture mapping of node '
             f'"{node.name}"')

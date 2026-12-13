@@ -116,10 +116,8 @@ class MeshData:
         self.normals = self.normals.reshape(-1, 3)
 
         self.uvs = None
-        if len(b_mesh.uv_layers) > 1:
-            export_ctx.log(f'Mesh "{name}" has multiple UV layers. Mitsuba '
-                           'only supports one. Exporting the one set active '
-                           'for render.', 'WARN')
+        # Keep the render UVs for the implicit texture input and MikkTSpace.
+        # attach_coordinates adds explicit UV maps used by each material.
         for uv_layer in b_mesh.uv_layers:
             if uv_layer.active_render:
                 uvs = np.empty(loop_count * 2, dtype=np.float32)

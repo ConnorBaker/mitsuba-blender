@@ -8,8 +8,11 @@ def register(mi, dr):
     class BlenderUV(base):
         def __init__(self, props):
             super().__init__(props)
+            self.uv_set = props.get('uv_set', '')
 
         def eval_3(self, si, active=True):
+            if self.uv_set:
+                return mi.Color3f(si.shape.eval_attribute_3(self.uv_set, si, active))
             return mi.Color3f(si.uv.x, si.uv.y, 0.0)
 
         if hasattr(mi, 'Texture'):
@@ -17,7 +20,8 @@ def register(mi, dr):
                 return mi.UnpolarizedSpectrum(self.eval_3(si, active))
 
         def eval_1(self, si, active=True):
-            return (si.uv.x + si.uv.y) / 3.0
+            value = self.eval_3(si, active)
+            return (value.x + value.y) / 3.0
 
         def mean(self):
             return 1.0 / 3.0
@@ -26,7 +30,7 @@ def register(mi, dr):
             return True
 
         def to_string(self):
-            return 'BlenderUV[]'
+            return f'BlenderUV[uv_set={self.uv_set!r}]'
 
     if hasattr(mi, 'Texture'):
         mi.register_texture('blender_uv', BlenderUV)
