@@ -28,7 +28,7 @@ def test_radial_outputs(hsr_cuda_scene, tmp_path, output, expected, linked):
         geo = tree.nodes.new('ShaderNodeNewGeometry')
         tree.links.new(geo.outputs['Position'], node.inputs['Vector'])
     else:
-        node.inputs['Vector'].default_value = point
+        node.inputs['Vector'].default_value = point[:2]
     tree.links.new(node.outputs[output], shader.inputs['Base Color'])
     converter = _export(exporter, tmp_path)
     bsdf = converter.export_ctx.data_get('mat-Surface')

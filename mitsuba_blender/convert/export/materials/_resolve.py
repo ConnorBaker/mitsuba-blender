@@ -514,7 +514,10 @@ def _to_float(value):
 def _to_vector(value):
     if isinstance(value, (int, float)):
         return (float(value),) * 3
-    return tuple(value)[:3]
+    # Blender 5.3 exposes two components for Radial Tiling's Vector.
+    # Field constants carry three components. Its Z input is unused.
+    value = tuple(value)
+    return value + (0.,) if len(value) == 2 else value[:3]
 
 
 def _to_color(value):
