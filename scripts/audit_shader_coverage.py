@@ -140,12 +140,13 @@ def compare(args):
         print(column, dict(Counter(v[index] for v in rows.values())))
     for rev in args.rev or ['HEAD']:
         routes, expressions = registrations(args.repo, rev)
-        unmatched = routes.keys() - {record['type'] for record in facts.values()}
+        unmatched = routes.keys() - facts.keys() - {record['type'] for record in facts.values()}
         if unmatched:
             raise ValueError(f'Unmatched converter names at {rev} {sorted(unmatched)}')
         print(rev, len(routes), 'decorated node types')
         for name, record in facts.items():
-            record['revisions'][rev] = {'converter': routes.get(record['type'])}
+            converter = routes.get(name) or routes.get(record['type'])
+            record['revisions'][rev] = {'converter': converter}
         for (name, prop), values in sorted(expressions.items()):
             modes = set(types[name][prop][1])
             missing = sorted(modes - values)

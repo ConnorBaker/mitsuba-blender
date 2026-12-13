@@ -177,6 +177,45 @@ def convert_mapping(ctx, ref, output):
     return params
 
 
+@texture_converter('ShaderNodeRadialTiling')
+def convert_radial_tiling(ctx, ref, output):
+    _require('blender_radial_tiling')
+    node = ref.node
+    result = {
+        'type': 'blender_radial_tiling', 'channel': output.name,
+        'normalize': bool(node.normalize),
+        'vector': vector(ctx, node.inputs['Vector'], ref.stack),
+        'sides': eval_float(ctx, node.inputs['Sides'], stack=ref.stack),
+    }
+    if output.name == 'Segment ID':
+        return result
+    rounding = eval_float(ctx, node.inputs['Roundness'], stack=ref.stack)
+    sides = result['sides']
+    if (output.name != 'Segment Rotation' and (isinstance(sides, dict) or sides <= 2.)
+            and (isinstance(rounding, dict) or 0. < rounding < 1.)):
+        ctx.scene_loss('radial_tiling_degenerate',
+            f'Radial Tiling "{node.name}" can reach a partially rounded two-sided '
+            'polygon. Its Cycles fillet is singular. Using straight segments there.')
+    result['roundness'] = rounding
+    return result
+
+
+@texture_converter('WAVELENGTH')
+def convert_wavelength(ctx, ref, output):
+    from mathutils import Color, Matrix
+    _require('blender_wavelength')
+    # Use Blender's OCIO transform before the nonnegative clamp. A Rec.709
+    # clamp followed by conversion changes saturated colors in other gamuts.
+    columns = [tuple(Color(axis).from_xyz_d65_to_scene_linear())
+               for axis in Matrix.Identity(3)]
+    transform = Matrix(columns).transposed().to_4x4()
+    return {
+        'type': 'blender_wavelength',
+        'from_xyz': _matrix(transform, Matrix.Identity(4)),
+        'nanometers': eval_float(ctx, ref.node.inputs['Wavelength'], stack=ref.stack),
+    }
+
+
 @texture_converter('TEX_GRADIENT')
 def convert_gradient(ctx, ref, output):
     _require('gradient')

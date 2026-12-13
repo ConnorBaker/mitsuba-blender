@@ -63,7 +63,7 @@ ShaderNodePointInfo	absent	absent	absent	Point position, radius and random	No po
 ShaderNodeRGB	mapped	mapped	mapped	Constant linear color	RGB lanes drop alpha	material_eval
 ShaderNodeRGBCurve	partial	mapped	mapped	Combined curve followed by per-channel curves and Factor	Current paired route honors extrapolation with 257 samples. Generic LUTs still clamp	texture_export hsr_curves
 ShaderNodeRGBToBW	mapped	mapped	mapped	Linear RGB luminance	Assumes renderer RGB primaries	material_eval
-ShaderNodeRadialTiling	absent	absent	absent	Tiling vector and normalize flag	Blender registers this node without a legacy enum name	-
+ShaderNodeRadialTiling	absent	absent	partial	Segment coordinates, index, width and rotation for regular and fractional sides	Degenerate partially rounded two-sided polygons use a reported straight limit	hsr_tiling
 ShaderNodeRaycast	absent	absent	absent	Origin, direction, distance, local option and sample attributes	No general shader raycast query	-
 ShaderNodeScript	absent	absent	absent	OSL text, bytecode or path	No OSL execution bridge	-
 ShaderNodeSeparateColor	mapped	mapped	mapped	RGB, HSV and HSL channels	Three channels only	material_eval
@@ -102,5 +102,5 @@ ShaderNodeVolumeCoefficients	partial	partial	partial	Scattering, absorption and 
 ShaderNodeVolumeInfo	absent	context	context	04 accepts Density of the density grid for Principled Volume emission strength	One density grid, optionally times an unclamped constant. No color, temperature or flame field	hsr_media
 ShaderNodeVolumePrincipled	partial	partial	partial	Constant scatter and absorption or one OpenVDB density grid. 04 adds RGB emission and constant blackbody	VDB emission tracks density. No temperature or color fields, cubic sampling or biased Cycles ray marching	hsr_media
 ShaderNodeVolumeScatter	partial	partial	partial	Constant density, color, HG, Rayleigh, Draine, Fournier-Forand and fitted water droplets	Requires a compatible boundary and volume integrator. No spatial phase variation or zero backscatter delta	hsr_media
-ShaderNodeWavelength	absent	absent	absent	Wavelength to linear RGB	No wavelength lookup	-
+ShaderNodeWavelength	absent	absent	mapped	Interpolate the rounded CIE 1931 table, convert to Blender scene-linear RGB and clamp below zero	RGB shader operation only	hsr_tiling
 ShaderNodeWireframe	absent	absent	absent	World or pixel-sized edge mask	No edge-distance field	-

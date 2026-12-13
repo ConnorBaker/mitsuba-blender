@@ -372,7 +372,9 @@ def resolve(export_ctx, socket, stack=()):
             return Texture(fields.geometry(export_ctx, source), source.type)
         except ConversionError as exc:
             return Unsupported(str(exc))
-    converter = _texture_converters.get(node.type)
+    # Recent Blender classes such as ShaderNodeRadialTiling have no unique
+    # legacy enum. Never register their shared CUSTOM value as a converter.
+    converter = _texture_converters.get(node.bl_idname) or _texture_converters.get(node.type)
     if converter is not None:
         try:
             return Texture(converter(export_ctx, ref, source), source.type)
