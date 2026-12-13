@@ -1,9 +1,4 @@
-'''Render smoke test across every UI-selectable Mitsuba variant.
-
-The rest of the suite pins scalar_rgb; this exercises the same default-cube
-F12 path once per variant offered by the variant dropdown, so a variant that
-crashes or renders black is caught by CI.
-'''
+'''Render the default cube through F12 in every selectable CUDA variant.'''
 
 import bpy
 import numpy as np
@@ -13,24 +8,20 @@ import mitsuba
 
 
 def _selectable_variants():
-    return mitsuba.variants()
+    return [v for v in mitsuba.variants() if v.startswith('cuda_')]
 
 
 @pytest.fixture(autouse=True)
 def _restore_variant():
     yield
-    mitsuba.set_variant('scalar_rgb')
+    mitsuba.set_variant('cuda_ad_rgb')
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize('variant', _selectable_variants())
 def test_f12_renders_in_variant(variant, mi_addon, fresh_scene, tmp_path):
-    if 'cuda' in variant:
-        pytest.skip('CUDA availability is machine-dependent')
-    try:
-        mitsuba.set_variant(variant)
-    except (ImportError, AttributeError) as e:
-        pytest.skip(f'variant {variant} unavailable: {e}')
+    from bl_ext.user_default.mitsuba_blender.backend import activate_cuda
+    activate_cuda(variant)
 
     scene = fresh_scene
     scene.render.engine = 'MITSUBA'

@@ -1,7 +1,8 @@
 # Blender 5.3.1 paired rendering
 
 Use matching Blender, Mitsuba and Dr.Jit source builds for the same Python
-ABI. For F12 select **Mitsuba** and **cuda_ad_rgb**. Enable **Use Cycles
+ABI. F12 requires CUDA. Select **Mitsuba** and **cuda_ad_rgb**, the default
+variant after enabling the add-on or importing render settings. Enable **Use Cycles
 Path Settings** for bounce budgets, clamps and glossy filtering, and **Use
 Cycles Surface Model** for paired RGB closures. Both default to off. Custom
 integrators take precedence. Set border, crop, transparency, motion and view

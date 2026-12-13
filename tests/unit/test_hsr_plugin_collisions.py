@@ -15,6 +15,8 @@ exercised here. That is a stated gap, not an oversight.
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures('scalar_plugin_metadata')
+
 
 def _plugins(mi_addon):
     from bl_ext.user_default.mitsuba_blender import plugins

@@ -13,7 +13,9 @@ import mitsuba as mi
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-mi.set_variant('cuda_ad_rgb')
+from mitsuba_blender.backend import activate_cuda
+
+activate_cuda()
 
 from mitsuba_blender.io.exporter import SceneConverter
 from mitsuba_blender.plugins import register_plugins

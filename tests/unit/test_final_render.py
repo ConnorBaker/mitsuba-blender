@@ -37,7 +37,7 @@ def read_exr_channels(path):
 def test_f12_default_cube(mi_addon, fresh_scene, tmp_path):
     scene = fresh_scene
     scene.render.engine = 'MITSUBA'
-    scene.mitsuba.variant = 'scalar_rgb'
+    scene.mitsuba.variant = 'cuda_ad_rgb'
     scene.render.resolution_x = 64
     scene.render.resolution_y = 48
     scene.render.resolution_percentage = 100
@@ -58,7 +58,7 @@ def test_f12_default_cube(mi_addon, fresh_scene, tmp_path):
 def test_f12_aov_passes(mi_addon, fresh_scene, tmp_path):
     scene = fresh_scene
     scene.render.engine = 'MITSUBA'
-    scene.mitsuba.variant = 'scalar_rgb'
+    scene.mitsuba.variant = 'cuda_ad_rgb'
     scene.render.resolution_x = 32
     scene.render.resolution_y = 32
     scene.render.resolution_percentage = 100
@@ -119,7 +119,7 @@ def test_f12_combined_is_linear(mi_addon, fresh_scene, tmp_path):
     background.inputs['Strength'].default_value = 1.0
 
     scene.render.engine = 'MITSUBA'
-    scene.mitsuba.variant = 'scalar_rgb'
+    scene.mitsuba.variant = 'cuda_ad_rgb'
     scene.render.resolution_x = 32
     scene.render.resolution_y = 32
     scene.render.resolution_percentage = 100

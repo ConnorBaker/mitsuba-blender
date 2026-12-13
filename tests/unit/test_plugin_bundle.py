@@ -81,12 +81,12 @@ def test_export_bundles_used_plugins(mi_addon, fresh_scene, tmp_path):
 
     # A fresh interpreter renders the export without the addon
     import mitsuba as mi
-    variant = next((v for v in ('llvm_ad_rgb', 'cuda_ad_rgb') if v in mi.variants()),
-                   'scalar_rgb')
     script = f'''
 import sys
 import mitsuba as mi
-mi.set_variant({variant!r})
+import drjit as dr
+mi.set_variant('cuda_ad_rgb')
+assert mi.variant() == 'cuda_ad_rgb' and dr.backend_v(mi.Float) == dr.JitBackend.CUDA
 scene = mi.load_file({filename!r})
 stage = scene.sensors()[0].film().postprocess()[0]
 assert type(stage).__module__.startswith('_mitsuba_import_'), type(stage).__module__

@@ -93,11 +93,12 @@ class MitsubaRenderEngine(bpy.types.RenderEngine):
 
     def _render_layer(self, depsgraph, directory):
         from bpy_extras.io_utils import axis_conversion
+        from ..backend import activate_cuda
         from ..convert.export.region import RenderRegion
         from ..plugins import register_plugins
 
         scene = depsgraph.scene
-        mi.set_variant(scene.mitsuba.variant)
+        activate_cuda(scene.mitsuba.variant)
         register_plugins()
         layer_name = depsgraph.view_layer.name
         region = RenderRegion.from_render(scene.render)

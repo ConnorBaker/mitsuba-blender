@@ -69,19 +69,20 @@ def jit_variant(mi_addon):
     """Name of a JIT variant with the addon's plugins registered. Exported
     scenes bake the display transform into a ``filmic`` postprocess, which
     scalar variants cannot load."""
-    import mitsuba as mi
-    mi.set_variant('llvm_ad_rgb', 'cuda_ad_rgb', 'llvm_rgb')
+    from bl_ext.user_default.mitsuba_blender.backend import activate_cuda
+    variant = activate_cuda()
     sys.modules[mi_addon].plugins.register_plugins()
-    return mi.variant()
+    return variant
 
 
 @pytest.fixture(scope='session')
-def render_dict():
+def render_dict(mi_addon):
     """Loads a Mitsuba scene dict and renders it, returning a numpy array."""
     import mitsuba as mi
 
     def _render(scene_dict, spp=4, seed=0):
-        mi.set_variant('scalar_rgb')
+        from bl_ext.user_default.mitsuba_blender.backend import activate_cuda
+        activate_cuda()
         scene = mi.load_dict(scene_dict)
         return np.array(mi.render(scene, spp=spp, seed=seed))
 
@@ -121,10 +122,9 @@ def export_ctx(mi_addon, tmp_path):
 @pytest.fixture
 def hsr_cuda_scene(mi_addon, fresh_scene, monkeypatch):
     """Small paired-renderer scene shared by the direct and F12 checks."""
-    import mitsuba as mi
+    from bl_ext.user_default.mitsuba_blender.backend import activate_cuda
     monkeypatch.delenv('MITSUBA_BLENDER_ALLOW_LOSS', raising=False)
-    mi.set_variant('cuda_ad_rgb')
-    assert mi.variant() == 'cuda_ad_rgb'
+    variant = activate_cuda()
     addon = sys.modules[mi_addon]
     addon.plugins.register_plugins()
     scene = fresh_scene
@@ -137,7 +137,7 @@ def hsr_cuda_scene(mi_addon, fresh_scene, monkeypatch):
     scene.cycles.samples = 4
     scene.cycles.max_bounces = 2
     scene.cycles.pixel_filter_type = 'BOX'
-    scene.mitsuba.variant = 'cuda_ad_rgb'
+    scene.mitsuba.variant = variant
     scene.mitsuba.available_integrators.path.max_depth = 4
     scene.camera.data.mitsuba.samplers.independent.sample_count = 4
     scene.camera.data.mitsuba.active_rfilter = 'box'
@@ -145,3 +145,15 @@ def hsr_cuda_scene(mi_addon, fresh_scene, monkeypatch):
     scene.camera.rotation_euler = (0, 0, 0)
     bpy.context.view_layer.update()
     return addon.io.exporter, scene
+
+
+@pytest.fixture
+def scalar_plugin_metadata(mi_addon):
+    """Isolate plugin-registration probes that inspect the scalar registry."""
+    import mitsuba as mi
+    start = mi.variant()
+    try:
+        mi.set_variant('scalar_rgb')
+        yield
+    finally:
+        mi.set_variant(start)

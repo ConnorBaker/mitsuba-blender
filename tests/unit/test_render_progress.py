@@ -15,7 +15,8 @@ def _slow_scene(spp):
     """A scene whose render time scales with spp (about 5ms per spp unit
     at spp=1024 on a workstation)."""
     import mitsuba as mi
-    mi.set_variant('scalar_rgb')
+    from bl_ext.user_default.mitsuba_blender.backend import activate_cuda
+    activate_cuda()
     return mi.load_dict({
         'type': 'scene',
         'integrator': {'type': 'path', 'max_depth': 16},
@@ -82,7 +83,7 @@ def test_f12_cancel_does_not_deadlock(mi_addon, fresh_scene):
     final = _final_module(mi_addon)
     scene = fresh_scene
     scene.render.engine = 'MITSUBA'
-    scene.mitsuba.variant = 'scalar_rgb'
+    scene.mitsuba.variant = 'cuda_ad_rgb'
     scene.render.resolution_x = 512
     scene.render.resolution_y = 512
     scene.render.resolution_percentage = 100
@@ -116,9 +117,9 @@ def test_f12_cancel_does_not_deadlock(mi_addon, fresh_scene):
 def test_f12_spectral_lights_with_and_without_radius(mi_addon, fresh_scene):
     import mitsuba as mi
     variant = next((v for v in mi.variants()
-                    if v.startswith('scalar_spectral')), None)
+                    if v.startswith('cuda_') and 'spectral' in v), None)
     if variant is None:
-        pytest.skip('A scalar spectral variant is needed')
+        pytest.skip('A CUDA spectral variant is needed')
     previous = mi.variant()
     scene = fresh_scene
     scene.render.engine = 'MITSUBA'

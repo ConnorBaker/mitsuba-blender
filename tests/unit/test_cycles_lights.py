@@ -336,7 +336,8 @@ def test_spot_falloff(plugins):
 def test_render_under_the_light(plugins):
     """A diffuse floor right under the light receives E / pi * albedo."""
     import mitsuba as mi
-    mi.set_variant('scalar_rgb')
+    from bl_ext.user_default.mitsuba_blender.backend import activate_cuda
+    activate_cuda()
     plugins.register_plugins()
     power, radius, height = 100.0, 0.25, 1.0
     scene = mi.load_dict({
