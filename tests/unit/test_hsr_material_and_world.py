@@ -64,6 +64,8 @@ class _NodelessMaterial:
     node_tree = None
 
     def __init__(self, diffuse_color):
+        self.original = self
+        self.name_full = self.name
         self.diffuse_color = diffuse_color
 
 
