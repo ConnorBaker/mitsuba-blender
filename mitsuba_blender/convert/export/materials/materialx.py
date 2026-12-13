@@ -44,11 +44,16 @@ def convert_materialx(ctx, material):
             raise ConversionError('A Blender Volume connection cannot be replaced by a '
                                   'MaterialX surface. Keep the volume conversion explicit.')
     path = bpy.path.abspath(settings.materialx_file, library=material.library)
+    binding = {}
+    if settings.materialx_geometry or settings.materialx_look:
+        binding = {'geometry': settings.materialx_geometry or None,
+                   'look': settings.materialx_look or None}
     result = load_materialx(
         path, material=settings.materialx_material or None,
         translate_standard_surface=settings.translate_standard_surface,
         layer_model='cycles' if settings.use_cycles_layers else 'openpbr',
         luminance_scale=settings.luminance_scale or None,
+        **binding,
     )
     _copy_images(result, Path(ctx.directory), ctx.TEXTURES_FOLDER, {}, set())
     result.setdefault('emitter', None)

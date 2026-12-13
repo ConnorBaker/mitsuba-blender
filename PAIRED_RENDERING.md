@@ -32,8 +32,9 @@ Clear that variable before a strict run. Unsupported effects include mesh
 deformation, transparent glass compositing and spectral dispersion.
 
 **MaterialX File** replaces the selected material's exported surface only.
-Use native MaterialX 1.39.4 with its standard definitions. Select a material
-by name for multi-material files. Standard Surface translation and Cycles
+Use native MaterialX 1.39.4 with its standard definitions. In multi-material
+files choose a material by name or specify a MaterialX geometry path and
+look. A unique binding is required. Standard Surface translation and Cycles
 coat/fuzz attenuation require separate opt-ins. Emission needs a positive
 radiance per nit. The renderer's `PAIRED_SURFACES.md` lists graph limits.
 

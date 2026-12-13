@@ -434,6 +434,14 @@ class MitsubaMaterialSettings(PropertyGroup):
         name='Material Name',
         description='Material to select in a multi-material document')
 
+    materialx_geometry: StringProperty(
+        name='Geometry Path',
+        description='Select by MaterialX geometry binding instead of material name')
+
+    materialx_look: StringProperty(
+        name='Look',
+        description='MaterialX look for the geometry path. Optional for a single look')
+
     translate_standard_surface: BoolProperty(
         name='Translate Standard Surface',
         description='Allow the MaterialX library’s approximate conversion to OpenPBR',
