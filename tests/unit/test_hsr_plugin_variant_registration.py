@@ -31,6 +31,8 @@ not need a GPU.
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures('scalar_plugin_metadata')
+
 SECOND_VARIANT = 'scalar_spectral_polarized'
 
 

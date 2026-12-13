@@ -45,7 +45,7 @@ def test_import_never_touches_engine_or_cycles(mi_addon, fresh_scene):
 def test_integrator_settings_applied(mi_addon, fresh_scene):
     scene = _import('integrator_path.xml', import_render_settings=True)
 
-    assert scene.mitsuba.variant == 'scalar_rgb'
+    assert scene.mitsuba.variant == 'cuda_ad_rgb'
     assert scene.mitsuba.active_integrator == 'path'
     integrator = scene.mitsuba.available_integrators.path
     assert integrator.max_depth == 2

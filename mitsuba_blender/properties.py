@@ -314,13 +314,13 @@ class MitsubaAvailableRfilters(PropertyGroup):
 
 def _variant_items():
     import mitsuba
-    return [(v, v, '') for v in mitsuba.variants()]
+    # Preserve RNA indices for CUDA choices saved by earlier builds.
+    return [(v, v, '', i) for i, v in enumerate(mitsuba.variants()) if v.startswith('cuda_')]
 
 
 def _default_variant():
-    import mitsuba
-    variants = mitsuba.variants()
-    return 'scalar_rgb' if 'scalar_rgb' in variants else variants[0]
+    from .backend import DEFAULT_VARIANT
+    return DEFAULT_VARIANT
 
 
 INTEGRATOR_ITEMS = [

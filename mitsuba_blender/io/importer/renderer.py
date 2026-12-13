@@ -188,11 +188,8 @@ def apply_mi_film_properties(mi_context, mi_props):
 def init_mitsuba_variant(mi_context):
     '''Select the Mitsuba variant on the render properties. The importer
     never changes the active render engine.'''
-    import mitsuba
     if not mi_context.import_render_settings:
         return True
-    if 'scalar_rgb' not in mitsuba.variants():
-        mi_context.log('Mitsuba variant "scalar_rgb" not available.', 'ERROR')
-        return False
-    mi_context.bl_scene.mitsuba.variant = 'scalar_rgb'
+    from ...backend import DEFAULT_VARIANT
+    mi_context.bl_scene.mitsuba.variant = DEFAULT_VARIANT
     return True

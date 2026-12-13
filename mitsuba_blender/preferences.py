@@ -50,7 +50,8 @@ def init_mitsuba():
             if path not in sys.path:
                 sys.path.insert(0, path)
         import mitsuba
-        mitsuba.set_variant('scalar_rgb')
+        from .backend import activate_cuda
+        activate_cuda()
 
         mitsuba_version = mitsuba.__version__
         return True
