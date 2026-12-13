@@ -546,15 +546,20 @@ def _convert_image_texture(export_ctx, ref, out_socket):
 
 @texture_converter('TEX_CHECKER')
 def convert_checker_texture(export_ctx, ref, out_socket):
+    if export_ctx.use_cycles_surface:
+        from .spatial import checker
+        return checker(export_ctx, ref, out_socket)
+
     node = ref.node
+    factor = out_socket.identifier == 'Fac'
     params = {
         'type': 'checkerboard',
         # Once the UV flip is folded into to_uv below, Blender's Color1
         # cells land exactly on Mitsuba's color1 cells
-        'color1': eval_color(export_ctx, node.inputs['Color1'],
-                             stack=ref.stack),
-        'color0': eval_color(export_ctx, node.inputs['Color2'],
-                             stack=ref.stack),
+        'color1': 1.0 if factor else eval_color(export_ctx, node.inputs['Color1'],
+                                                stack=ref.stack),
+        'color0': 0.0 if factor else eval_color(export_ctx, node.inputs['Color2'],
+                                                stack=ref.stack),
     }
 
     scale_input = resolve(export_ctx, node.inputs['Scale'], stack=ref.stack)

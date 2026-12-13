@@ -131,5 +131,5 @@ def convert_occlusion(ctx, ref, output):
 def geometry(ctx, output):
     _require('blender_geometry')
     from mitsuba import ScalarTransform4f
-    return {'type': 'blender_geometry', 'channel': output.name,
+    return {'type': 'blender_geometry', 'channel': getattr(output, 'name', output),
             'to_blender': ScalarTransform4f([list(row) for row in ctx.axis_mat.inverted()])}
