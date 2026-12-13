@@ -446,6 +446,16 @@ def export_grid(ctx, instance):
     scale = float(sigma_t.max())
     if scale == 0. and not emission.any():
         return
+    # Cycles' optional biased integrator samples along the ray at a finite
+    # step size. Tracking the continuous density can give a different image
+    # at coarse steps, even with exactly the same grid and transform.
+    scene = ctx.volume_scene
+    cycles = scene.render.engine == 'CYCLES' or (
+        scene.render.engine == 'MITSUBA' and scene.mitsuba.use_cycles_path
+        and not scene.mitsuba.custom_integrator.strip())
+    if cycles and getattr(scene.cycles, 'volume_biased', False):
+        raise ConversionError(
+            f'{obj.name}: biased Cycles volume ray marching is unsupported for OpenVDB grids.')
     color = not np.all(sigma_t == sigma_t[0])
     colored_emission = not np.all(emission == emission[0])
     if color and 'spectral' in mi.variant():

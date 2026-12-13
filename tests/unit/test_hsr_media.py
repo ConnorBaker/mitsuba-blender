@@ -277,6 +277,21 @@ def _grid(fog, space):
 
 
 @pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')
+def test_openvdb_biased_cycles(fog, tmp_path):
+    _, scene, _, _ = fog
+    if not hasattr(scene.cycles, 'volume_biased'):
+        pytest.skip('Blender has no volume integrator switch')
+    _grid(fog, 'WORLD')
+    scene.cycles.volume_biased = True
+    with pytest.raises(Exception, match='biased Cycles volume ray marching'):
+        _export(fog, tmp_path, cycles=True)
+    # The explicit native volpath selection ignores unused Cycles settings.
+    assert _one(_export(fog, tmp_path), 'heterogeneous')
+    scene.cycles.volume_biased = False
+    assert _one(_export(fog, tmp_path, cycles=True), 'heterogeneous')
+
+
+@pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')
 @pytest.mark.parametrize('space', ['OBJECT', 'WORLD'])
 def test_openvdb_transform_sample_and_load(fog, tmp_path, space):
     import mitsuba as mi
