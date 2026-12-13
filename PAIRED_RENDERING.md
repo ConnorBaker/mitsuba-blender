@@ -51,7 +51,9 @@ deformation, transparent glass compositing and spectral dispersion.
 **MaterialX File** replaces the selected material's exported surface only.
 Use native MaterialX 1.39.4 with its standard definitions. In multi-material
 files choose a material by name or specify a MaterialX geometry path and
-look. A unique binding is required. Opt into Standard Surface translation
+look. Named looks apply inherited assignments first and the last matching
+assignment wins. Look groups use their active or default member. Leave the
+look blank only for a unique binding. Enable Standard Surface translation
 separately. For active layers select **Use OpenPBR Opaque Coat** for
 anisotropy and darkening on opaque bases, or **Use Cycles Coat and Fuzz**
 for Cycles attenuation. Emission needs a positive radiance per nit.
