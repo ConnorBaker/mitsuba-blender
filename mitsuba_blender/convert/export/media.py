@@ -19,7 +19,7 @@ from mathutils.bvhtree import BVHTree
 from ._identity import material_id
 from ._placement import material_scope
 from ._phase import translate as translate_phase
-from ._volume_grid import Grid, Source, coefficient_grids, emission_grid, lattice
+from ._volume_grid import Grid, Source, add_world, coefficient_grids, emission_grid, lattice
 
 from .. import ConversionError
 from ...compat import uses_nodes
@@ -583,7 +583,7 @@ def _grid_material(ctx, obj):
     return grid, sigma_t, albedo, phase
 
 
-def _volume_fields(obj, grid, sigma_t, albedo):
+def _volume_fields(obj, grid, sigma_t, albedo, *, with_world=False):
     # Bound both the raw fields and the padded output on the union of
     # all active regions. Reject disparate transforms before allocating.
     scale = float(sigma_t.max())
@@ -591,6 +591,9 @@ def _volume_fields(obj, grid, sigma_t, albedo):
     attributes = grid.attributes(scale)
     channels = (sum(term.channels for term in grid.coefficients)
                 if grid.coefficients else (3 if color else 1) + 3 * bool(grid.color))
+    if with_world:
+        # World extinction can turn even a scalar density into two RGB grids.
+        channels = 6
     channels += 3 * bool(grid.sources)
     budget = (64 * 1024 ** 2) // max(channels, sum(attributes.values()))
     fields = _read_fields(obj.data, bool(obj.modifiers), attributes, budget)
@@ -645,8 +648,6 @@ def export_grid(ctx, instance):
     grid, sigma_t, albedo, phase = material_spec
     if not sigma_t.any() and not grid.sources:
         return
-    if ctx.world_terms is not None:
-        raise ConversionError(f'{obj.name}: OpenVDB requires additive world coefficients.')
     # Cycles' optional biased integrator samples along the ray at a finite
     # step size. Tracking the continuous density can give a different image
     # at coarse steps, even with exactly the same grid and transform.
@@ -657,13 +658,15 @@ def export_grid(ctx, instance):
     if cycles and getattr(scene.cycles, 'volume_biased', False):
         raise ConversionError(
             f'{obj.name}: biased Cycles volume ray marching is unsupported for OpenVDB grids.')
-    if grid.coefficients and 'rgb' not in mi.variant():
+    with_world = ctx.world_terms is not None
+    if (grid.coefficients or with_world) and 'rgb' not in mi.variant():
         raise ConversionError('Independent coefficient fields require RGB transport.')
     if (grid.color or grid.density_rgb or not np.all(sigma_t == sigma_t[0])) and 'spectral' in mi.variant():
         raise ConversionError('Spectral extinction requires a physical spectral density model.')
     try:
         with np.errstate(over='raise', invalid='raise'):
-            unit, grids, scale, emission, peak = _volume_fields(obj, grid, sigma_t, albedo)
+            unit, grids, scale, emission, peak = _volume_fields(
+                obj, grid, sigma_t, albedo, with_world=with_world)
     except (FloatingPointError, ValueError) as e:
         raise ConversionError(f'{obj.name}: invalid OpenVDB fields: {e}') from e
     if not scale and not peak:
@@ -687,6 +690,19 @@ def export_grid(ctx, instance):
     if max(scale, peak) > np.finfo(np.float32).max:
         raise ConversionError(f'{obj.name}: invalid volume coefficient scale.')
 
+    if with_world:
+        wa, ws, wp, we = ctx.world_terms
+        try:
+            with np.errstate(over='raise', invalid='raise'):
+                grids, scale, emission, peak, local_scatter = add_world(
+                    grids, scale, emission, peak, wa, ws, we)
+        except (FloatingPointError, ValueError) as e:
+            raise ConversionError(f'{obj.name}: invalid OpenVDB world combination: {e}') from e
+        if ws.any():
+            if local_scatter and (phase or {'type': 'isotropic'}) != wp:
+                raise ConversionError(f'{obj.name}: OpenVDB needs spatial phase weights for this world.')
+            phase = wp
+
     def write(label, values):
         filename = Path('volumes') / f'{label}-{ctx.counter}.vol'
         path = Path(ctx.directory) / filename
@@ -708,11 +724,12 @@ def export_grid(ctx, instance):
     for field, values in grids.items():
         label = 'density' if field == 'sigma_t' else field
         medium[field] = _spectrum(ctx, values) if values.ndim == 1 else write(label, values)
-    if grid.cubic:
+    if grid.cubic or with_world:
         # The positive B-spline weights sum to one. Leave a rounding margin.
         medium['majorant_factor'] = 1.00001
     if emission is not None:
-        medium['emission'] = write('emission', emission)
+        medium['emission'] = (_spectrum(ctx, emission) if emission.ndim == 1
+                              else write('emission', emission))
         medium['emission_scale'] = peak
         extent = max(transform.to_3x3().col[i].length for i in range(3))
         medium['emission_sampling_rate'] = 2. / extent

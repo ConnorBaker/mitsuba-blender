@@ -131,11 +131,58 @@ def coefficient_grids(pair, data, shape, regions):
         gain = np.asarray(term.color[:term.channels], dtype=np.float32)
         np.multiply(field, gain, out=array[regions[term.attribute]])
         grids[name] = array
+    return _normalize_coefficients(grids)
+
+
+def _normalize_coefficients(grids):
     scale = max(float(grid.max()) for grid in grids.values())
     if scale:
         for grid in grids.values():
             grid /= scale
     return grids, scale
+
+
+def _with_offset(values, gain, offset):
+    """Apply a linear RGB transform without expanding neutral scalar fields."""
+    gain = np.broadcast_to(gain, (3,))
+    color = np.any(gain != gain[0]) or np.any(offset != offset[0])
+    channels = 3 if color else values.shape[-1]
+    result = np.empty((*values.shape[:-1], channels), dtype=np.float32)
+    np.multiply(values, gain[:channels].astype(np.float32), out=result)
+    result += offset[:channels].astype(np.float32)
+    return result
+
+
+def add_world(grids, scale, emission, peak, absorption, scattering, source):
+    """Add world terms *after* the object-space to world-space density correction.
+
+    Trilinear and cubic filters preserve constants. A product of two
+    filtered inputs is nonlinear and cannot be baked into these grids.
+    """
+    if 'sigma_a' in grids:
+        a = _with_offset(grids['sigma_a'], scale, absorption)
+        s = _with_offset(grids['sigma_s'], scale, scattering)
+        local_scatter = bool(grids['sigma_s'].any())
+    else:
+        density, albedo = grids['sigma_t'], grids['albedo']
+        if albedo.ndim != 1:
+            raise ValueError('World extinction with spatial OpenVDB albedo requires a product of fields.')
+        a = _with_offset(density, scale * (1. - albedo), absorption)
+        s = _with_offset(density, scale * albedo, scattering)
+        local_scatter = bool(scale and albedo.any())
+    grids, scale = _normalize_coefficients({'sigma_a': a, 'sigma_s': s})
+    if source.any():
+        if emission is None:
+            peak = float(np.max(np.abs(source)))
+            emission = source / peak
+        else:
+            emission = _with_offset(emission, peak, source)
+            peak = max(float(emission.max()), -float(emission.min()))
+            if peak:
+                emission /= peak
+            else:
+                emission = None
+    return grids, scale, emission, peak, local_scatter
 
 
 def emission_grid(sources, data, shape, regions, fit=None, rec709_to_scene=None):

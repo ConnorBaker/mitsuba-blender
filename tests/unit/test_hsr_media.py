@@ -106,9 +106,9 @@ def _world_coefficients(fog, *, absorption=(0.,) * 3, scatter=(0.,) * 3, source=
     _, scene, compat, _ = fog
     tree = compat.ensure_node_tree(scene.world)
     node = tree.nodes.new('ShaderNodeVolumeCoefficients')
-    node.inputs['Absorption Coefficients'].default_value = absorption
-    node.inputs['Scatter Coefficients'].default_value = scatter
-    node.inputs['Emission Coefficients'].default_value = source
+    node.inputs['Absorption Coefficients'].default_value = list(absorption)
+    node.inputs['Scatter Coefficients'].default_value = list(scatter)
+    node.inputs['Emission Coefficients'].default_value = list(source)
     tree.links.new(node.outputs[0], tree.get_output_node('CYCLES').inputs['Volume'])
     return node
 
@@ -620,6 +620,80 @@ def test_openvdb_clear_flame(fog, tmp_path):
     medium = target.shapes()[0].interior_medium()
     np.testing.assert_allclose(np.asarray(medium.eval_emission(sample)),
                                np.tile([.2, .1, .6], (3, 1)), atol=2e-6)
+
+
+@pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')
+@pytest.mark.parametrize('case', ['world_source', 'shared', 'separate'])
+def test_openvdb_and_world(fog, tmp_path, case):
+    import mitsuba as mi
+    _, scene, _, _ = fog
+    node = _grid(fog, 'OBJECT')
+    obj, = (o for o in scene.objects if o.type == 'VOLUME')
+    obj.material_slots[0].material.cycles.volume_interpolation = 'CUBIC'
+    wa = np.array([.25, .125, .25])
+    ws = np.array([.125, .25, 0.])
+    we = np.array([.375, .125, .25])
+    air = _world_coefficients(fog, absorption=wa, scatter=ws, source=we)
+    air.inputs['Anisotropy'].default_value = .6
+    tree = node.id_data
+    info = tree.nodes.new('ShaderNodeVolumeInfo')
+    x = np.array([-2.5, -2., -1.5, -1., -.5, 0., .25, .5, 1.])
+    coeff = _vdb_samples(x, 'CUBIC')
+    density = (coeff @ [0., .25, 0., 2., 0.])[:, None]
+    flame = (coeff @ [.5, 0., 0., .25, 1.5])[:, None]
+    if case == 'separate':
+        tree.nodes.remove(node)
+        node = tree.nodes.new('ShaderNodeVolumeCoefficients')
+        tree.links.new(node.outputs[0], tree.get_output_node('CYCLES').inputs['Volume'])
+        for name, field in [('Absorption', 'Color'), ('Scatter', 'Density'), ('Emission', 'Flame')]:
+            tree.links.new(info.outputs[field], node.inputs[name + ' Coefficients'])
+        rgb = np.zeros((5, 3))
+        rgb[1], rgb[3] = (.25, .5, .75), (1., .6, .2)
+        a, s, e = coeff @ rgb, density, flame
+    elif case == 'shared':
+        albedo = np.array([.25, .5, .75])
+        node.inputs['Color'].default_value = (*albedo, 1.)
+        node.inputs['Emission Color'].default_value = (.5, .25, .75, 1.)
+        tree.links.new(info.outputs['Flame'], node.inputs['Emission Strength'])
+        a, s, e = 3. * density * (1. - albedo), 3. * density * albedo, flame * [.5, .25, .75]
+    else:
+        a, s, e = 3. * density, 0., 0.
+    if case != 'world_source':
+        node.inputs['Anisotropy'].default_value = .6
+    converter = _export(fog, tmp_path)
+    medium = _one(converter, 'heterogeneous')
+    assert medium['phase'] == {'type': 'hg', 'g': pytest.approx(.6)}
+    assert medium['emission_sampling_rate'] > 0. and medium['majorant_factor'] >= 1.
+    boundary = _one(converter, 'cube')
+    assert _one(converter, 'orthographic')['medium'] == boundary['exterior']
+    sample = _vdb_interaction(mi, converter, obj, x)
+    loaded = converter.dict_to_scene()
+    xml = tmp_path / 'smoke.xml'
+    converter.dict_to_xml(str(xml))
+    # OBJECT halves only the local terms because object scale is two.
+    for target in (loaded, mi.load_file(str(xml))):
+        m = target.shapes()[0].interior_medium()
+        sigma_s, sigma_n, sigma_t = m.get_scattering_coefficients(sample)
+        assert np.asarray(sigma_n).min() >= -1e-6
+        np.testing.assert_allclose(np.asarray(sigma_t).T, wa + ws + (a + s) / 2., atol=3e-6)
+        np.testing.assert_allclose(np.asarray(sigma_s).T,
+                                   np.broadcast_to(ws + s / 2., (len(x), 3)), atol=3e-6)
+        np.testing.assert_allclose(np.broadcast_to(np.asarray(m.eval_emission(sample)).T, (len(x), 3)),
+                                   np.broadcast_to(we + e / 2., (len(x), 3)), atol=3e-6)
+
+
+@pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')
+def test_openvdb_incompatible_world(fog, tmp_path):
+    node = _grid(fog, 'WORLD')
+    node.inputs['Color'].default_value = (.5, .25, .75, 1.)
+    air = _world_coefficients(fog, scatter=(.5,) * 3)
+    air.inputs['Anisotropy'].default_value = .6
+    with pytest.raises(Exception, match='spatial phase weights'):
+        _export(fog, tmp_path / 'weights')
+    node.inputs['Anisotropy'].default_value = .6
+    node.inputs['Color Attribute'].default_value = 'color'
+    with pytest.raises(Exception, match='spatial OpenVDB albedo'):
+        _export(fog, tmp_path / 'color')
 
 
 @pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')
