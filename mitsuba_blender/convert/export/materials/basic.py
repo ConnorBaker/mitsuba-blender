@@ -32,10 +32,26 @@ def _eval_roughness(export_ctx, socket, stack):
 def convert_diffuse(export_ctx, ref):
     node = ref.node
     roughness = node.inputs['Roughness']
-    if roughness.is_linked or roughness.default_value > 0.0:
+    value = eval_float(export_ctx, roughness, stack=ref.stack)
+    if isinstance(value, dict) or value >= 1e-5:
+        if export_ctx.use_cycles_surface:
+            from .openpbr import _normal, require_rgb
+            require_rgb('blender_principled')
+            # Cycles uses the same compensated Oren-Nayar closure for
+            # Diffuse and Principled. Disable the dielectric lobe.
+            params = {
+                'type': 'blender_principled', 'two_sided': True,
+                'base_color': eval_color(export_ctx, node.inputs['Color'], stack=ref.stack),
+                'diffuse_roughness': value, 'spec_ior_level': 0.,
+                'bump_map_correction': export_ctx.bump_map_correction,
+            }
+            normal = _normal(export_ctx, ref, node.inputs['Normal'])
+            if normal is not None:
+                params['normalmap'] = normal
+            return params
         export_ctx.scene_loss('diffuse_roughness',
-            f'Mitsuba has no rough diffuse BSDF; ignoring the '
-            f'roughness of node "{node.name}".')
+            f'Ignoring roughness on Diffuse node "{node.name}". '
+            'The Cycles surface model supports rough diffuse shading.')
     bsdf = {
         'type': 'twosided',
         'bsdf': {

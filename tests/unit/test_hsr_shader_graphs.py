@@ -72,3 +72,32 @@ def test_math_input_conversion_before_power(hsr_cuda_scene, tmp_path, kind):
     si = _hit(loaded)
     dr.assert_allclose(field.eval_3(si, True), expected ** 2, atol=1e-6)
     dr.assert_allclose(field.eval_1(si, True), expected ** 2, atol=1e-6)
+
+
+@pytest.mark.parametrize('textured', [False, True])
+def test_diffuse_uses_compensated_rough_lobe(hsr_cuda_scene, tmp_path, textured):
+    import drjit as dr
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    material, node = _surface(scene, 'ShaderNodeBsdfDiffuse')
+    node.inputs['Color'].default_value = (.2, .4, .8, 1)
+    node.inputs['Roughness'].default_value = .6
+    if textured:
+        tree = material.node_tree
+        source = tree.nodes.new('ShaderNodeMath')
+        source.operation = 'ADD'
+        source.inputs[0].default_value = .4
+        source.inputs[1].default_value = .2
+        tree.links.new(source.outputs[0], node.inputs['Roughness'])
+    converter = _export(exporter, tmp_path)
+    params = converter.export_ctx.data_get('mat-Surface')
+    assert params['type'] == 'blender_principled'
+    assert params['spec_ior_level'] == 0. and params['two_sided']
+    assert isinstance(params['diffuse_roughness'], dict) == textured
+    loaded = converter.dict_to_scene()
+    si = _hit(loaded)
+    shader = mi.load_dict(params)
+    value, pdf = shader.eval_pdf(mi.BSDFContext(), si, si.wi, True)
+    dr.assert_allclose(pdf, dr.inv_pi, atol=1e-6)
+    assert dr.all(dr.isfinite(value)) and dr.all(value > 0)
