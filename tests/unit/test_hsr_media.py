@@ -238,8 +238,11 @@ def test_emission_blackbody(fog, tmp_path):
     # Compare against Blender's native blackbody conversion at 3000 K.
     light = bpy.data.lights.new('Temperature reference', 'POINT')
     try:
+        # rna_Light_temperature_color_get returns white when disabled.
+        light.use_temperature = True
         light.temperature = 3000.
         color = np.array(light.temperature_color)
+        assert color[0] > color[1] > color[2] > 0.
     finally:
         bpy.data.lights.remove(light)
     scale = 5.670373e-14 / math.pi * (.5 + .5 * 3000. ** 4)
