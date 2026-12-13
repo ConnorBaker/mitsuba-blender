@@ -52,6 +52,8 @@ def _requirements(tree, seen):
         elif (node.type == 'NORMAL_MAP' and node.space in ('OBJECT', 'BLENDER_OBJECT')
               and any(socket.is_linked for socket in node.outputs)):
             yield 'Matrix'
+        elif node.type == 'TEX_COORD' and node.outputs['Normal'].is_linked:
+            yield 'Matrix'
         elif node.type == 'OBJECT_INFO':
             for socket in node.outputs:
                 if socket.is_linked and socket.name != 'Material Index':
@@ -67,10 +69,11 @@ class Bindings:
     def __init__(self):
         self.dependencies = {}
         self.cameras = []
+        self.window = None
         self.obj = None
         self.material_index = None
 
-    def record_camera(self, ctx, instance):
+    def record_camera(self, ctx, instance, projection=None):
         # Cycles blender_camera_matrix() clears scale by normalizing each
         # basis column after choosing the camera convention, before film fit.
         camera = instance.object.data
@@ -87,6 +90,7 @@ class Bindings:
         frame = instance.matrix_world @ axes.to_4x4()
         frame.normalize()
         self.cameras.append(frame)
+        self.window = projection
 
     @contextmanager
     def object_scope(self, ctx, instance):

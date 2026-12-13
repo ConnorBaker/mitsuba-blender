@@ -114,6 +114,26 @@ def convert_vector_transform(ctx, ref, output):
             'vector': vector(ctx, node.inputs['Vector'], ref.stack)}
 
 
+def _surface_coordinate(ctx, channel):
+    _require('blender_surface_coordinate')
+    if ctx.bindings.obj is None:
+        raise ConversionError(f'{channel} requires a surface interaction.')
+    details = {}
+    destination = 'WORLD'
+    if channel == 'Window':
+        if ctx.bindings.window is None:
+            raise ConversionError('Window requires a perspective or orthographic camera.')
+        destination = 'CAMERA'
+        details = ctx.bindings.window
+    else:
+        if channel == 'Normal':
+            destination = 'OBJECT'
+        details = reference(ctx)
+    transform = ctx.axis_mat @ ctx.bindings.frame(destination)
+    return {'type': 'blender_surface_coordinate', 'channel': channel, **details,
+            'transform': _matrix(ctx.bindings.frame('WORLD'), transform)}
+
+
 @texture_converter('TEX_COORD', 'UVMAP')
 def convert_coordinate(ctx, ref, output):
     node = ref.node
@@ -121,6 +141,8 @@ def convert_coordinate(ctx, ref, output):
         raise ConversionError(f'Node "{node.name}" needs coordinates from its instancer.')
     if output.name == 'Camera':
         return convert_camera_data(ctx, ref, output)
+    if output.name in ('Normal', 'Window', 'Reflection'):
+        return _surface_coordinate(ctx, output.name)
     if node.type == 'UVMAP' or output.name == 'UV':
         if node.type == 'UVMAP' and node.uv_map:
             return {'type': 'blender_uv', 'uv_set': coordinates.uv_attribute(node.uv_map)}

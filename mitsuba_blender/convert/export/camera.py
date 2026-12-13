@@ -42,6 +42,27 @@ def principal_point_to_shift(offset_x, offset_y, res_x, res_y):
     return offset_x * res_x / fit, -offset_y * res_y / fit
 
 
+def window_projection(data, render, film):
+    """Cycles camera_to_ndc parameters for the full, uncropped image."""
+    if data.type not in ('PERSP', 'ORTHO'):
+        return None
+    x = film['width'] * render.pixel_aspect_x
+    y = film['height'] * render.pixel_aspect_y
+    fit = fit_dimension(data.sensor_fit, x, y)
+    if data.type == 'PERSP':
+        # AUTO always uses sensor width, even for a portrait render.
+        span = (data.sensor_height if data.sensor_fit == 'VERTICAL'
+                else data.sensor_width) / data.lens
+    else:
+        span = data.ortho_scale
+    return {
+        'perspective': data.type == 'PERSP',
+        'scale_x': fit / (x * span), 'scale_y': fit / (y * span),
+        'center_x': .5 - data.shift_x * fit / x,
+        'center_y': .5 - data.shift_y * fit / y,
+    }
+
+
 def fstop_to_aperture_radius(fstop, lens):
     '''Blender f-stop and focal length (mm) to an aperture radius in
     scene units, following the Cycles thin lens model.'''
@@ -373,7 +394,8 @@ def export_camera(export_ctx, camera_instance, b_scene):
                        f'{e}. Skipping it.', 'WARN')
         return
     if hasattr(export_ctx, 'bindings'):
-        export_ctx.bindings.record_camera(export_ctx, camera_instance)
+        projection = window_projection(b_camera.data, b_scene.render, params['film'])
+        export_ctx.bindings.record_camera(export_ctx, camera_instance, projection)
     if hasattr(export_ctx, 'medium_integrator'):
         from . import media
         media.sensor(export_ctx, params, camera_instance)
