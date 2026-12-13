@@ -56,8 +56,8 @@ look. Named looks apply inherited assignments first and the last matching
 assignment wins. Look groups use their active or default member. Leave the
 look blank only for a unique binding. OpenPBR supports maps for IOR and
 specular weight. Enable Standard Surface translation separately. For
-active layers select **Use OpenPBR Opaque Coat** for
-anisotropy and darkening on opaque bases, or **Use Cycles Coat and Fuzz**
+active layers select **Use OpenPBR Coat and Fuzz** for fuzz, anisotropy
+and darkening on opaque bases, or **Use Cycles Coat and Fuzz**
 for Cycles attenuation. Bulk OpenPBR emission faces outward and needs
 a positive radiance per nit. Cycles Principled emits on both faces.
 The renderer's `PAIRED_SURFACES.md` lists graph limits.

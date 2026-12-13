@@ -453,9 +453,9 @@ class MitsubaMaterialSettings(PropertyGroup):
         default=False)
 
     use_openpbr_coat: BoolProperty(
-        name='Use OpenPBR Opaque Coat',
-        description='Use OpenPBR 1.1 albedo scaling, darkening and two-way '
-                    'absorption for opaque bases without fuzz',
+        name='Use OpenPBR Coat and Fuzz',
+        description='Use OpenPBR 1.1 fuzz, coat darkening and two-way '
+                    'absorption on opaque bases',
         default=False)
 
     luminance_scale: FloatProperty(
