@@ -233,6 +233,23 @@ class SceneConverter:
                     camera_exported = True
             elif object_type == 'LIGHT':
                 lights.export_light(self.export_ctx, object_instance)
+            elif object_type == 'POINTCLOUD':
+                # Ignore empty containers and instancers with hidden source
+                # geometry. Their visible instances are checked separately.
+                if depsgraph.mode == 'RENDER':
+                    show_self = object_instance.show_self
+                else:
+                    show_self = (not evaluated_obj.is_instancer or
+                                 evaluated_obj.show_instancer_for_render)
+                if show_self and len(evaluated_obj.data.points):
+                    parent = object_instance.parent if object_instance.is_instance else None
+                    ray_flags = ('visible_camera', 'visible_diffuse', 'visible_glossy',
+                                 'visible_transmission', 'visible_shadow', 'visible_volume_scatter')
+                    if any(getattr(evaluated_obj, flag) and (parent is None or getattr(parent, flag))
+                           for flag in ray_flags):
+                        ctx.scene_loss('pointcloud_omitted',
+                                       f'Point cloud "{evaluated_obj.name_full}" is unsupported '
+                                       'and will be omitted.')
             elif object_type == 'VOLUME':
                 # Camera endpoints are known in the second pass.
                 pass
