@@ -21,7 +21,7 @@ def register(mi, dr):
 
         def eval_1(self, si, active=True):
             value = self.eval_3(si, active)
-            return (value.x + value.y) / 3.0
+            return (value[0] + value[1]) / 3.0
 
         def mean(self):
             return 1.0 / 3.0

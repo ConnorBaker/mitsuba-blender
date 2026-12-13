@@ -95,3 +95,34 @@ def test_two_named_uvs_share_a_mesh(hsr_cuda_scene, tmp_path):
     for params, expected in ((a, [.75, .25, 0.]), (b, [.25, .75, 0.])):
         field = mi.load_dict(params)
         np.testing.assert_allclose(np.asarray(field.eval_3(si)).ravel(), expected, atol=1.e-6)
+
+
+def test_named_uv_on_sampled_light(hsr_cuda_scene, tmp_path, mi_addon):
+    import drjit as dr
+    import mitsuba as mi
+    import mitsuba.python as backend
+
+    exporter, scene = hsr_cuda_scene
+    tree, shader = _uv_layers(scene, "Paint A")
+    tree.links.new(shader.inputs["Base Color"].links[0].from_socket,
+                   shader.inputs["Emission Color"])
+    shader.inputs["Emission Strength"].default_value = 1.
+    if not getattr(backend, "AREA_MESH_ATTRIBUTES", False):
+        import importlib
+        error = importlib.import_module(f"{mi_addon}.convert").ConversionError
+        with pytest.raises(error, match="per-vertex attributes"):
+            _export(exporter, tmp_path)
+        return
+    converter = _export(exporter, tmp_path)
+    loaded = converter.dict_to_scene()
+    lamp, = [s.emitter() for s in loaded.shapes() if s.is_emitter()]
+    it = dr.zeros(mi.Interaction3f)
+    it.p = mi.Point3f(2., 3., 4.)
+    u = mi.Point2f(dr.linspace(mi.Float, .05, .95, 16),
+                   dr.linspace(mi.Float, .07, .93, 16))
+    ds, weight = lamp.sample_direction(it, u)
+    active = ds.pdf > 0.
+    assert dr.any(active)
+    expected = dr.select(active, mi.Color3f(.2, .8, .1), 0.)
+    dr.assert_allclose(weight * ds.pdf, expected, atol=2.e-5)
+    dr.assert_allclose(lamp.eval_direction(it, ds), expected, atol=2.e-5)

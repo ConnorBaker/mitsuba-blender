@@ -85,6 +85,17 @@ def attach_coordinates(ctx, mesh, data, parts):
                 emitters[name] = attrs
     if not requested and not emitters:
         return parts
+    # On older renderers the emitter knows the sampled triangle but
+    # the interaction doesn't contain the mesh. Keep the analytic affine
+    # map for ordinary Object and Generated inputs on both versions.
+    sampled_fields = set()
+    if emitters:
+        import mitsuba.python as backend
+        if getattr(backend, 'AREA_MESH_ATTRIBUTES', False):
+            for name, attrs in emitters.items():
+                if attrs - {_GENERATED, _OBJECT}:
+                    requested.update(attrs)
+                    sampled_fields.add(name)
     available = {'vertex_' + name for name, _ in data.colors}
     _attach_uvs(ctx, mesh, data, requested, available)
     for attr in sorted(requested - {_GENERATED, _OBJECT} - available):
@@ -108,14 +119,13 @@ def attach_coordinates(ctx, mesh, data, parts):
     result = []
     for name, bsdf, emitter, visibility, mask in parts:
         attrs = emitters.get(name)
-        if attrs:
+        if attrs and name not in sampled_fields:
             if attrs - {_GENERATED, _OBJECT}:
                 raise ConversionError(f'Emitter "{name}" requires per-vertex attributes during light sampling.')
             if _GENERATED in attrs and not np.array_equal(undeformed, data.positions):
                 raise ConversionError(f'Emitter "{name}" requires undeformed coordinates during light sampling.')
-            # Direction samples on an area light carry a position and UVs,
-            # but have no primitive index. Reconstruct coordinates from the
-            # position once the actual transform of this occurrence is known.
+            # Reconstruct affine coordinates from the position once the
+            # actual transform of this occurrence is known.
             emitter = {**emitter, '_texspace': (scale, offset)}
         result.append((name, bsdf, emitter, visibility, mask))
     return result
