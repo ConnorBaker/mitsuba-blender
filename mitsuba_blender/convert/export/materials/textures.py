@@ -1018,15 +1018,6 @@ def convert_tex_noise(export_ctx: ExportContext, ref: NodeRef, out_socket):
 ##  Normal and bump map  ##
 ###########################
 
-def _texture_input(export_ctx, socket, stack):
-    result = resolve(export_ctx, socket, stack=stack)
-    if isinstance(result, Texture):
-        return result.params
-    if isinstance(result, Constant):
-        return None
-    raise ConversionError(result.reason)
-
-
 def _wrap_normalmap(export_ctx, ref, bsdf):
     import mitsuba as mi
 
@@ -1069,16 +1060,17 @@ def _wrap_normalmap(export_ctx, ref, bsdf):
         texture['raw'] = True
 
     params = texture
+    if getattr(node, 'convention', 'OPENGL') == 'DIRECTX':
+        params = _math('rgb(in[0].r, 1 - in[0].g, in[0].b)', texture)
     if node.inputs['Strength'].is_linked \
             or abs(node.inputs['Strength'].default_value - 1.0) > 1e-6:
-        # Cycles (svm_node_normal_map) lerps the shading normal towards the
-        # mapped one by the strength, clamped to zero from below, and
-        # renormalizes; the normalmap BSDF does the renormalization
+        # Cycles svm_node_normal_map saturates the tangent-space Z blend
+        # even when X and Y are amplified by a strength above one.
         strength = eval_float(export_ctx, node.inputs['Strength'], stack=ref.stack)
-        params = _math('tmp[0] = in[0] * 2 - 1; tmp[1] = max(in[1], 0); '
+        params = _math('tmp[0] = in[0] * 2 - 1; tmp[1] = in[1]; '
                        'rgb(tmp[0].r * tmp[1], tmp[0].g * tmp[1], '
-                       '1 + tmp[1] * (tmp[0].b - 1)) * 0.5 + 0.5',
-                       texture, strength)
+                       '1 + clip(tmp[1], 0, 1) * (tmp[0].b - 1)) * 0.5 + 0.5',
+                       params, strength)
 
     return {
         'type': 'normalmap',
@@ -1092,8 +1084,8 @@ def _wrap_bumpmap(export_ctx, ref, bsdf):
     # A chained perturbation on the Normal input becomes the outer plugin. The
     # bump texture then sees its result as the shading frame of the
     # interaction, which is the input normal that Cycles perturbs.
-    texture = _texture_input(export_ctx, node.inputs['Height'], ref.stack)
-    if texture is not None:
+    texture = eval_float(export_ctx, node.inputs['Height'], stack=ref.stack)
+    if isinstance(texture, dict):
         bsdf = _bump_bsdf(export_ctx, ref, texture, bsdf)
     return convert_normal_input(export_ctx, node.inputs['Normal'], bsdf,
                                 ref.stack)
@@ -1124,6 +1116,49 @@ def _bump_bsdf(export_ctx, ref, texture, bsdf):
     }
 
 
+def _combined_normal(ctx, ref, bsdf):
+    """Combine two normals expressed in the same orthonormal tangent frame."""
+    node = ref.node
+    if node.operation not in ('ADD', 'SUBTRACT'):
+        raise ConversionError(f'Vector Math "{node.name}" requires {node.operation} on normals')
+
+    def operand(socket):
+        source, output, stack = trace_source(socket, ref.stack)
+        neutral = (.5, .5, 1.)
+        marker = {}
+        if source is None:
+            raise ConversionError('Combining a normal with a world-space constant is unsupported')
+        child = NodeRef(source, stack)
+        if source.type == 'NORMAL_MAP':
+            wrapped = _wrap_normalmap(ctx, child, marker)
+        elif source.type == 'BUMP':
+            wrapped = _wrap_bumpmap(ctx, child, marker)
+        elif source.type == 'NEW_GEOMETRY' and output.name == 'Normal':
+            return neutral
+        else:
+            raise ConversionError(f'Expected a normal, found "{source.name}"')
+        if wrapped is marker:
+            return neutral
+        if wrapped.get('type') != 'normalmap' or wrapped['bsdf'] is not marker:
+            raise ConversionError('The graph combines normals from different tangent frames')
+        return wrapped['normalmap']
+
+    # Normal Map and Bump both emit normalized world-space vectors in
+    # Cycles. Rotate into a common basis, add and normalize before encoding.
+    # Handle cancelling and zero-length inputs as unperturbed normals.
+    sign = '+' if node.operation == 'ADD' else '-'
+    normal = _math(
+        'tmp[0] = 2 * in[0] - 1; tmp[1] = 2 * in[1] - 1; '
+        'tmp[2] = 3 * mean(tmp[0] * tmp[0]); tmp[3] = 3 * mean(tmp[1] * tmp[1]); '
+        'tmp[4] = tmp[2] > 0 ? tmp[0] / sqrt(tmp[2]) : rgb(0, 0, 1); '
+        'tmp[5] = tmp[3] > 0 ? tmp[1] / sqrt(tmp[3]) : rgb(0, 0, 1); '
+        f'tmp[6] = tmp[4] {sign} tmp[5]; tmp[7] = 3 * mean(tmp[6] * tmp[6]); '
+        'tmp[7] > 0 ? tmp[6] * (0.5 / sqrt(tmp[7])) + 0.5 : rgb(0.5, 0.5, 1)',
+        operand(node.inputs[0]), operand(node.inputs[1]))
+    return {'type': 'normalmap', 'normalmap': normal, 'use_shadowing_function': False,
+            'bsdf': bsdf}
+
+
 def convert_normal_input(export_ctx, socket, bsdf, stack=()):
     '''Wrap a converted BSDF dict in Mitsuba normalmap/bumpmap plugins
     according to what feeds the given Normal input socket. An unsupported
@@ -1137,6 +1172,8 @@ def convert_normal_input(export_ctx, socket, bsdf, stack=()):
             return _wrap_normalmap(export_ctx, ref, bsdf)
         if node.type == 'BUMP':
             return _wrap_bumpmap(export_ctx, ref, bsdf)
+        if node.type == 'VECT_MATH':
+            return _combined_normal(export_ctx, ref, bsdf)
         raise ConversionError(f'node "{node.name}" of type {node.type} is '
                               'not supported as a normal input')
     except ConversionError as e:
