@@ -48,12 +48,15 @@ class SceneConverter:
     Either save it as an XML or load it as a scene.
     '''
     def __init__(self, render=False, *, fail_on_scene_loss=False, use_cycles_surface=None,
-                 final_meshes=None):
+                 final_meshes=None, use_cycles_ribbons=None):
         """Report known scene differences, optionally refusing them before conversion.
 
         Source-only callers can select the paired surface shader without
         registering Blender UI settings. None reads the scene's setting,
         defaulting to the generic exporter when the UI is absent.
+
+        use_cycles_ribbons selects static particle strips independently of
+        the material model. None keeps the surface-dependent default.
 
         final_meshes accepts a mapping of original session IDs to object-space
         triangles, or a callback that validates the graph and returns that mapping.
@@ -63,6 +66,7 @@ class SceneConverter:
         self.use_cycles_surface = use_cycles_surface
         self.final_meshes = final_meshes
         self.export_ctx = export_context.ExportContext()
+        self.use_cycles_ribbons = use_cycles_ribbons
         self.fail_on_scene_loss = fail_on_scene_loss
         self.export_ctx.render = render
         # Blender applies the display transform itself to render results
@@ -148,6 +152,8 @@ class SceneConverter:
         ctx.use_cycles_surface = (getattr(settings, 'use_cycles_surface', False)
                                   if self.use_cycles_surface is None
                                   else self.use_cycles_surface)
+        ctx.use_cycles_ribbons = (ctx.use_cycles_surface if self.use_cycles_ribbons is None
+                                  else self.use_cycles_ribbons)
         override = layer.material_override
         if override is not None:
             ctx.material_override = override.evaluated_get(depsgraph)
@@ -212,7 +218,8 @@ class SceneConverter:
                     ctx.scene_loss('shadow_catcher', f'Shadow catcher "{evaluated_obj.name}" '
                                    'cannot be rendered as ordinary geometry.')
                 with ctx.bindings.object_scope(ctx, object_instance):
-                    geometry.count_instance(object_instance)
+                    if hair.show_surface(ctx, object_instance):
+                        geometry.count_instance(object_instance)
             elif object_type == 'CAMERA':
                 # When rendering inside blender, export only the active camera
                 render = self.export_ctx.render
@@ -243,9 +250,9 @@ class SceneConverter:
                     media.export_grid(ctx, object_instance)
             elif object_instance.object.type in {'MESH', 'FONT', 'SURFACE', 'META'}:
                 with ctx.bindings.object_scope(ctx, object_instance):
-                    if layer.use_solid:
+                    if layer.use_solid and hair.show_surface(ctx, object_instance):
                         geometry.export_instance(object_instance)
-                    if layer.use_strand and not object_instance.is_instance:
+                    if layer.use_strand:
                         hair.export_hair(self.export_ctx, object_instance)
         final.finish()
 

@@ -1,4 +1,4 @@
-'''Hair particle systems exported as Mitsuba ``linearcurve`` shapes.
+'''Hair particle systems exported to Mitsuba curves.
 
 Blender renders a hair particle system from a path cache that holds the parent
 strands followed by the interpolated children. The cache is only reachable one
@@ -10,12 +10,13 @@ container and one ``linearcurve`` shape. The points are written in world
 space with the scene's axis conversion already applied, because
 ``linearcurve`` leaves the control point radii untouched by ``to_world`` and
 a scaled object would otherwise keep the radii it had before scaling.
+The paired Cycles path can use camera-facing ``ribboncurve`` strips.
 '''
 
 import bpy
 import numpy as np
 
-from . import ray_visibility
+from . import ray_visibility, ribbons
 
 # Upper bound on the control points of one strand. The path cache holds
 # 2 ** display_step + 1 points for a parent strand and fewer for a child, so
@@ -101,18 +102,43 @@ def particle_material(export_ctx, b_object, settings):
     return default_bsdf_id(export_ctx), None
 
 
+def show_surface(ctx, inst):
+    """Cycles evaluates the instancer and its strands independently."""
+    if not ribbons.enabled(ctx, inst.object):
+        return True
+    if ctx.deg.mode == 'RENDER':
+        return inst.show_self
+    return inst.object.show_instancer_for_render
+
+
 def export_hair(export_ctx, deg_instance):
-    '''Add one ``linearcurve`` shape per hair particle system of the object.
+    '''Add one shape per hair particle system of the object.
 
     Systems that Blender does not draw as strands are left out. Those with a
     render type of OBJECT or COLLECTION already reach the exporter as
     depsgraph instances of the drawn object.
     '''
     b_object = deg_instance.object
+    paired = ribbons.enabled(export_ctx, b_object)
+    if deg_instance.is_instance and not paired:
+        return
+    if paired:
+        if not deg_instance.show_particles:
+            return
+        modifiers = {mod.particle_system.as_pointer(): mod for mod in b_object.modifiers
+                     if mod.type == 'PARTICLE_SYSTEM' and mod.particle_system is not None}
     for psys in b_object.particle_systems:
         settings = psys.settings
         if settings.type != 'HAIR' or settings.render_type != 'PATH':
             continue
+        if paired:
+            mod = modifiers.get(psys.as_pointer())
+            if mod is None or not mod.show_render:
+                continue
+            if export_ctx.deg.mode != 'RENDER' and not mod.show_viewport:
+                export_ctx.scene_loss('ribbon_viewport', 'A render-only hair modifier needs '
+                                      'the render dependency graph. Omitting these strands.')
+                continue
         if not psys.particles and not psys.child_particles:
             continue
 
@@ -126,7 +152,18 @@ def export_hair(export_ctx, deg_instance):
 
         name = bpy.path.clean_name(
             f'{b_object.name_full}-{psys.name}')
-        points, offsets = collect_curves(export_ctx, psys, b_object)
+        ribbon = ribbons.options(export_ctx, deg_instance, psys, emitter) if paired else None
+        if ribbon:
+            steps, scale, render = ribbon
+            placement = deg_instance.matrix_world if deg_instance.is_instance else None
+            points, offsets = ribbons.collect(export_ctx, b_object, psys, scale, render,
+                                             placement=placement)
+            if deg_instance.is_instance:
+                name += f'-instance-{export_ctx.curves_count}'
+        elif deg_instance.is_instance:
+            continue
+        else:
+            points, offsets = collect_curves(export_ctx, psys, b_object)
         written = len(offsets) - 1
         if written == 0:
             export_ctx.log(f'Particle system "{psys.name}" of object '
@@ -134,7 +171,7 @@ def export_hair(export_ctx, deg_instance):
                            'least two control points. Skipping it.', 'WARN')
             continue
 
-        if export_ctx.deg is not None and export_ctx.deg.mode == 'VIEWPORT' \
+        if not ribbon and export_ctx.deg is not None and export_ctx.deg.mode == 'VIEWPORT' \
                 and settings.child_type != 'NONE' \
                 and settings.child_percent != settings.rendered_child_count:
             export_ctx.log(
@@ -145,11 +182,14 @@ def export_hair(export_ctx, deg_instance):
                 'WARN')
 
         entry = {
-            'type': 'linearcurve',
+            'type': 'ribboncurve' if ribbon else 'linearcurve',
             'filename': export_ctx.curves_filename(),
             'index': export_ctx.add_packed_curves(name, points, offsets),
             'bsdf': export_ctx.create_ref(bsdf_id),
         }
+        if ribbon:
+            entry['steps'] = steps
+            ribbons.attach_coordinates(export_ctx, b_object, bsdf_id, entry, deg_instance.matrix_world)
         if emitter is not None:
             entry['emitter'] = emitter
         if visibility != 'all':
