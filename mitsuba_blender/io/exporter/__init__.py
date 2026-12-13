@@ -212,7 +212,8 @@ class SceneConverter:
                     ctx.scene_loss('shadow_catcher', f'Shadow catcher "{evaluated_obj.name}" '
                                    'cannot be rendered as ordinary geometry.')
                 with ctx.bindings.object_scope(ctx, object_instance):
-                    geometry.count_instance(object_instance)
+                    if hair.show_surface(ctx, object_instance):
+                        geometry.count_instance(object_instance)
             elif object_type == 'CAMERA':
                 # When rendering inside blender, export only the active camera
                 render = self.export_ctx.render
@@ -243,9 +244,9 @@ class SceneConverter:
                     media.export_grid(ctx, object_instance)
             elif object_instance.object.type in {'MESH', 'FONT', 'SURFACE', 'META'}:
                 with ctx.bindings.object_scope(ctx, object_instance):
-                    if layer.use_solid:
+                    if layer.use_solid and hair.show_surface(ctx, object_instance):
                         geometry.export_instance(object_instance)
-                    if layer.use_strand and not object_instance.is_instance:
+                    if layer.use_strand:
                         hair.export_hair(self.export_ctx, object_instance)
         final.finish()
 
