@@ -53,8 +53,9 @@ Use native MaterialX 1.39.4 with its standard definitions. In multi-material
 files choose a material by name or specify a MaterialX geometry path and
 look. Named looks apply inherited assignments first and the last matching
 assignment wins. Look groups use their active or default member. Leave the
-look blank only for a unique binding. Enable Standard Surface translation
-separately. For active layers select **Use OpenPBR Opaque Coat** for
+look blank only for a unique binding. OpenPBR supports maps for IOR and
+specular weight. Enable Standard Surface translation separately. For
+active layers select **Use OpenPBR Opaque Coat** for
 anisotropy and darkening on opaque bases, or **Use Cycles Coat and Fuzz**
 for Cycles attenuation. Emission needs a positive radiance per nit.
 The renderer's `PAIRED_SURFACES.md` lists graph limits.
