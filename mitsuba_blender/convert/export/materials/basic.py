@@ -65,9 +65,16 @@ def convert_diffuse(export_ctx, ref):
 @node_converter('BSDF_GLOSSY')
 def convert_glossy(export_ctx, ref):
     node = ref.node
+    if export_ctx.use_cycles_surface and node.distribution in ('BECKMANN', 'GGX', 'MULTI_GGX'):
+        from .reflection import has_microfacet_shader, microfacet_closure
+        if has_microfacet_shader('glossy'):
+            return microfacet_closure(export_ctx, ref, 'glossy')
     alpha = _eval_roughness(export_ctx, node.inputs['Roughness'], stack=ref.stack)
     anisotropy = scalar_from_socket(export_ctx, node.inputs['Anisotropy'], stack=ref.stack)
     anisotropy = min(max(anisotropy, -0.99), 0.99)
+    if abs(anisotropy) > 1e-4 and node.inputs['Tangent'].is_linked:
+        export_ctx.scene_loss('glossy_tangent',
+            f'Glossy node "{node.name}" requires a custom tangent.')
     rotation = node.inputs['Rotation']
     if rotation.is_linked or rotation.default_value != 0.0:
         export_ctx.scene_loss('glossy_rotation',
@@ -183,6 +190,10 @@ def _convert_dielectric(export_ctx, ref, transmission_only=False):
 
 @node_converter('BSDF_GLASS')
 def convert_glass(export_ctx, ref):
+    if export_ctx.use_cycles_surface:
+        from .reflection import has_microfacet_shader, microfacet_closure
+        if has_microfacet_shader('glass'):
+            return microfacet_closure(export_ctx, ref, 'glass')
     return _convert_dielectric(export_ctx, ref)
 
 

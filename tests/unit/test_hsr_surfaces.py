@@ -83,6 +83,16 @@ def test_glass_axes(hsr_cuda_scene, tmp_path, anisotropy, rotation, axes):
     shader.inputs['Color'].default_value = (.2, .7, .9, 1)
     converter = _export(exporter, tmp_path)
     bsdf = converter.export_ctx.data_get('mat-Surface')
+    if mi.PluginManager.instance().plugin_type('blender_glass') == mi.ObjectType.BSDF:
+        assert bsdf['type'] == 'blender_glass'
+        assert (bsdf['roughness'], bsdf['anisotropy'], bsdf['rotation']) == pytest.approx(
+            (.5, anisotropy, rotation))
+        assert bsdf['color']['value'] == pytest.approx([.2, .7, .9])
+        assert mi.load_dict(bsdf) is not None
+        shader.inputs['Rotation'].default_value = .1
+        converter = _export(exporter, tmp_path / 'arbitrary')
+        assert converter.export_ctx.data_get('mat-Surface')['rotation'] == pytest.approx(.1)
+        return
     assert bsdf['type'] == 'roughdielectric'
     assert (bsdf['alpha_u'], bsdf['alpha_v']) == pytest.approx(axes)
     assert bsdf['specular_reflectance'] == bsdf['specular_transmittance']

@@ -1,0 +1,166 @@
+"""5.3 standalone closure evaluation on the paired CUDA renderer."""
+
+import pytest
+
+from test_hsr_material_fields import _hit
+from test_hsr_render_features import _export
+from test_hsr_surfaces import _surface
+
+
+def test_principled_uses_cycles_tables(hsr_cuda_scene, tmp_path):
+    import drjit as dr
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    _, shader = _surface(scene)
+    shader.inputs['Metallic'].default_value = 1.
+    shader.inputs['Base Color'].default_value = (1., 1., 1., 1.)
+    shader.inputs['Roughness'].default_value = 1.
+    shader.distribution = 'MULTI_GGX'
+    converter = _export(exporter, tmp_path)
+    params = converter.export_ctx.data_get('mat-Surface')
+    assert params['cycles_tables']
+    loaded = converter.dict_to_scene()
+    si = _hit(loaded)
+    value = si.bsdf().eval(mi.BSDFContext(), si, si.wi)
+    dr.assert_allclose(value, 1. / (4 * dr.pi * .306853), rtol=1e-5)
+
+
+@pytest.mark.parametrize('model', ['F82', 'PHYSICAL_CONDUCTOR'])
+def test_metallic(hsr_cuda_scene, tmp_path, model):
+    import drjit as dr
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    _, shader = _surface(scene, 'ShaderNodeBsdfMetallic')
+    shader.distribution = 'MULTI_GGX'
+    shader.fresnel_type = model
+    shader.inputs['Roughness'].default_value = 0.
+    if model == 'F82':
+        expected = [.3, .4, .8]
+        shader.inputs['Base Color'].default_value = (*expected, 1.)
+        shader.inputs['Edge Tint'].default_value = (.2, .45, .6, 1.)
+    else:
+        eta, k = [1.5, .2, 2.3], [2.1, 3.3, 1.6]
+        shader.inputs['IOR'].default_value = eta
+        shader.inputs['Extinction'].default_value = k
+        expected = [((a - 1) ** 2 + b ** 2) / ((a + 1) ** 2 + b ** 2)
+                    for a, b in zip(eta, k)]
+    converter = _export(exporter, tmp_path)
+    params = converter.export_ctx.data_get('mat-Surface')
+    assert params['type'] == 'blender_metallic'
+    assert params['distribution'] == 'multi_ggx'
+    if model == 'F82':
+        assert params['edge_tint']['value'] == pytest.approx([.2, .45, .6])
+    else:
+        assert params['extinction']['unbounded']
+        assert params['extinction']['color'] == pytest.approx(k)
+    loaded = converter.dict_to_scene()
+    si = _hit(loaded)
+    bs, value = si.bsdf().sample(mi.BSDFContext(), si, .3, [.35, .65])
+    assert dr.all(bs.is_delta())
+    dr.assert_allclose(value, expected, atol=2e-6)
+
+
+@pytest.mark.parametrize('model', ['GGX', 'MULTI_GGX', 'BECKMANN'])
+def test_glossy_signed_axes(hsr_cuda_scene, tmp_path, model):
+    import drjit as dr
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    mat, shader = _surface(scene, 'ShaderNodeBsdfAnisotropic')
+    shader.distribution = model
+    shader.inputs['Roughness'].default_value = .4
+    shader.inputs['Anisotropy'].default_value = -.55
+    angle = mat.node_tree.nodes.new('ShaderNodeMath')
+    angle.operation = 'ADD'
+    angle.inputs[0].default_value = .1
+    angle.inputs[1].default_value = .05
+    mat.node_tree.links.new(angle.outputs[0], shader.inputs['Rotation'])
+    converter = _export(exporter, tmp_path)
+    params = converter.export_ctx.data_get('mat-Surface')
+    assert params['type'] == 'blender_glossy'
+    assert params['distribution'] == model.lower()
+    assert params['anisotropy'] == pytest.approx(-.55)
+    assert isinstance(params['rotation'], dict)
+    loaded = converter.dict_to_scene()
+    si = _hit(loaded)
+    ctx = mi.BSDFContext()
+    bs, weight = si.bsdf().sample(ctx, si, .3, [.35, .65])
+    assert dr.all((bs.pdf > 0.) & ~bs.is_delta())
+    dr.assert_allclose(weight * bs.pdf, si.bsdf().eval(ctx, si, bs.wo), rtol=5e-5)
+
+
+def test_standalone_sheen(hsr_cuda_scene, tmp_path):
+    import drjit as dr
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    _, shader = _surface(scene, 'ShaderNodeBsdfSheen')
+    shader.distribution = 'MICROFIBER'
+    shader.inputs['Roughness'].default_value = .65
+    shader.inputs['Color'].default_value = (.1, .3, .8, 1.)
+    converter = _export(exporter, tmp_path)
+    params = converter.export_ctx.data_get('mat-Surface')
+    assert params['sheen'] == 1. and params['sheen_roughness'] == pytest.approx(.65)
+    assert params['spec_ior_level'] == params['base_color'] == 0.
+    loaded = converter.dict_to_scene()
+    si = _hit(loaded)
+    wo = mi.Vector3f(.8, 0., .6)
+    value = si.bsdf().eval(mi.BSDFContext(), si, wo)
+    assert dr.all(dr.min(value) > 0.)
+    dr.assert_allclose(value / value[0], [1., 3., 8.], rtol=5e-5)
+
+
+@pytest.mark.parametrize('case,key', [('film', 'metallic_thin_film'), ('tangent', 'metallic_tangent')])
+def test_guard_unsupported_metallic(hsr_cuda_scene, tmp_path, case, key):
+    exporter, scene = hsr_cuda_scene
+    mat, shader = _surface(scene, 'ShaderNodeBsdfMetallic')
+    if case == 'film':
+        shader.inputs['Thin Film Thickness'].default_value = 425.
+    else:
+        shader.inputs['Anisotropy'].default_value = .6
+        tangent = mat.node_tree.nodes.new('ShaderNodeTangent')
+        mat.node_tree.links.new(tangent.outputs[0], shader.inputs['Tangent'])
+    with pytest.raises(exporter.export_context.ExportLoss) as exc:
+        _export(exporter, tmp_path)
+    assert exc.value.key == key
+
+
+@pytest.mark.parametrize('model', ['GGX', 'BECKMANN', 'MULTI_GGX'])
+def test_glass_dynamic_ior(hsr_cuda_scene, tmp_path, model):
+    import drjit as dr
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    mat, shader = _surface(scene, 'ShaderNodeBsdfGlass')
+    shader.distribution = model
+    shader.inputs['Roughness'].default_value = .5
+    shader.inputs['Anisotropy'].default_value = .5
+    shader.inputs['Rotation'].default_value = .15
+    ior = mat.node_tree.nodes.new('ShaderNodeMath')
+    ior.operation = 'ADD'
+    ior.inputs[0].default_value = 1.
+    ior.inputs[1].default_value = .5
+    mat.node_tree.links.new(ior.outputs[0], shader.inputs['IOR'])
+    converter = _export(exporter, tmp_path)
+    params = converter.export_ctx.data_get('mat-Surface')
+    assert params['type'] == 'blender_glass'
+    assert params['distribution'] == model.lower()
+    assert isinstance(params['ior'], dict)
+    loaded = converter.dict_to_scene()
+    si = _hit(loaded)
+    bs, value = si.bsdf().sample(mi.BSDFContext(), si, .5, [.45, .6])
+    assert dr.all((bs.pdf > 0.) & (bs.wo.z < 0.) & ~bs.is_delta())
+    dr.assert_allclose(bs.eta, 1.5)
+    dr.assert_allclose(bs.sampled_roughness_squared, .5 ** 4)
+    dr.assert_allclose(value * bs.pdf, si.bsdf().eval(mi.BSDFContext(), si, bs.wo), rtol=1e-4)
+
+
+def test_guard_glass_thinfilm(hsr_cuda_scene, tmp_path):
+    exporter, scene = hsr_cuda_scene
+    _, shader = _surface(scene, 'ShaderNodeBsdfGlass')
+    shader.inputs['Thin Film Thickness'].default_value = 490.
+    with pytest.raises(exporter.export_context.ExportLoss) as exc:
+        _export(exporter, tmp_path)
+    assert exc.value.key == 'glass_thin_film'

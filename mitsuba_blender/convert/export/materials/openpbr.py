@@ -22,6 +22,15 @@ def require_rgb(shader):
                               f'{mi.variant()!r}. Select the paired JIT RGB renderer.')
 
 
+def cycles_parameters():
+    """Keep dictionaries usable on the first paired renderer as well."""
+    require_rgb('blender_principled')
+    from mitsuba.python.ad.bsdfs.blender_principled import BlenderPrincipledBSDF
+    if getattr(BlenderPrincipledBSDF, 'supports_cycles_tables', False):
+        return {'cycles_tables': True}
+    return {}
+
+
 def _enabled(factor):
     return isinstance(factor, dict) or factor > 0.0
 
@@ -82,7 +91,7 @@ def _emission(ctx, ref, alpha, layered):
 
 
 def convert_cycles_principled(ctx, ref):
-    require_rgb('blender_principled')
+    profile = cycles_parameters()
     node = ref.node
 
     def scalar(name, default=None):
@@ -99,6 +108,7 @@ def convert_cycles_principled(ctx, ref):
         raise ConversionError('A spatially varying Principled IOR is unsupported.')
     params = {
         'type': 'blender_principled',
+        **profile,
         'eta': max(ior, 1e-5),
         'base_color': color('Base Color'),
         'metallic': scalar('Metallic'),
