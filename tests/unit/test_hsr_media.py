@@ -369,6 +369,8 @@ def test_scattering_phases(fog, tmp_path, kind, phase, parameters, expected):
         node.inputs['Color'].default_value = (.6, .6, .6, 1.)
     else:
         node.inputs['Scatter Coefficients'].default_value = (.3,) * 3
+        node.inputs['Absorption Coefficients'].default_value = (0.,) * 3
+        node.inputs['Emission Coefficients'].default_value = (0.,) * 3
     for k, v in parameters.items():
         node.inputs[k].default_value = v
 
