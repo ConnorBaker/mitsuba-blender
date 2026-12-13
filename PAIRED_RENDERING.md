@@ -14,6 +14,10 @@ set `converter.export_ctx.blender_triangulation = False` before export or
 disable **Triangulate non-triangular faces in Blender**. That faster fan can
 fill openings in concave faces. Both surface models support either split.
 
+Paired Principled evaluates linked IOR and Specular IOR Level independently.
+The native model uses one IOR for transmission and reflection. Strict export
+reports `principled_specular_transmission` if those controls conflict.
+
 The paired surface model converts **Bump Only** from a scalar Displacement
 node. Height, Scale, Midlevel and direction may use mapped fields. Bump
 changes shading only. Object space needs a known placement. Vector

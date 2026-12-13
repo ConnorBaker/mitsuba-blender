@@ -114,7 +114,7 @@ def test_explicit_bump_and_tangent_override(hsr_cuda_scene, tmp_path):
     bsdf = converter.export_ctx.data_get('mat-Surface')
     child = bsdf['normalmap']['normal']
     assert child['displacement_space'] == 'world'
-    assert bsdf['clearcoat_normalmap']['value'] == pytest.approx([.5, .5, 1.])
+    assert bsdf['clearcoat_normalmap']['normal']['value'] == pytest.approx([.5, .5, 1.])
     assert mi.load_dict(bsdf) is not None
 
 

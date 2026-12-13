@@ -1100,7 +1100,22 @@ def convert_tex_noise(export_ctx: ExportContext, ref: NodeRef, out_socket):
 ##  Normal and bump map  ##
 ###########################
 
-def _wrap_normalmap(export_ctx, ref, bsdf):
+def _paired_tangent(ctx, color):
+    """Express a tangent map in blender_principled's z-mirrored frame."""
+    from . import fields
+    if fields.available('blender_tangent'):
+        return {'type': 'blender_tangent', 'normal': color}
+    # Older paired builds can evaluate the same two sign tests through
+    # the existing geometry and arithmetic Fields.
+    return _math(
+        'tmp[0] = in[1] * in[2]; '
+        'tmp[1] = tmp[0].r + tmp[0].g + tmp[0].b < 0 ? 1 - in[0] : in[0]; '
+        'rgb(tmp[1].r, tmp[1].g, in[3].r > 0 ? 1 - tmp[1].b : tmp[1].b)',
+        color, fields.geometry(ctx, 'Incoming'), fields.geometry(ctx, 'True Normal'),
+        fields.geometry(ctx, 'Backfacing'))
+
+
+def _wrap_normalmap(export_ctx, ref, bsdf, *, paired_frame=False):
     import mitsuba as mi
 
     node = ref.node
@@ -1157,12 +1172,12 @@ def _wrap_normalmap(export_ctx, ref, bsdf):
 
     return {
         'type': 'normalmap',
-        'normalmap': params,
+        'normalmap': _paired_tangent(export_ctx, params) if paired_frame else params,
         'bsdf': bsdf,
     }
 
 
-def _wrap_bumpmap(export_ctx, ref, bsdf):
+def _wrap_bumpmap(export_ctx, ref, bsdf, *, paired_frame=False):
     node = ref.node
     # A chained perturbation on the Normal input becomes the outer plugin. The
     # bump texture then sees its result as the shading frame of the
@@ -1173,13 +1188,13 @@ def _wrap_bumpmap(export_ctx, ref, bsdf):
         if export_ctx.use_cycles_surface and available('bump'):
             from mitsuba.python.plugins.textures import bump
             if getattr(bump.Bump, 'supports_position_offsets', False):
-                return _cycles_bump(export_ctx, ref, texture, bsdf)
+                return _cycles_bump(export_ctx, ref, texture, bsdf, paired_frame=paired_frame)
         bsdf = _bump_bsdf(export_ctx, ref, texture, bsdf)
     return convert_normal_input(export_ctx, node.inputs['Normal'], bsdf,
-                                ref.stack)
+                                ref.stack, paired_frame=paired_frame)
 
 
-def _cycles_bump(ctx, ref, height, bsdf):
+def _cycles_bump(ctx, ref, height, bsdf, *, paired_frame=False):
     """Use the paired shader's full-pixel sampling and nested normal input."""
     node = ref.node
     params = {'type': 'bump', 'height': height, 'invert': bool(node.invert)}
@@ -1189,7 +1204,8 @@ def _cycles_bump(ctx, ref, height, bsdf):
             params[key.lower().replace(' ', '_')] = eval_float(ctx, socket, stack=ref.stack)
     if node.inputs['Normal'].is_linked or getattr(ctx, 'automatic_bump', None) is not None:
         marker = {}
-        child = convert_normal_input(ctx, node.inputs['Normal'], marker, ref.stack)
+        child = convert_normal_input(ctx, node.inputs['Normal'], marker, ref.stack,
+                                     paired_frame=paired_frame)
         if child is not marker:
             if child.get('type') != 'normalmap' or child['bsdf'] is not marker:
                 raise ConversionError('Nested bump inputs require one encoded tangent-space normal')
@@ -1223,7 +1239,7 @@ def _bump_bsdf(export_ctx, ref, texture, bsdf):
     }
 
 
-def _combined_normal(ctx, ref, bsdf):
+def _combined_normal(ctx, ref, bsdf, *, paired_frame=False):
     """Combine two normals expressed in the same orthonormal tangent frame."""
     node = ref.node
     if node.operation not in ('ADD', 'SUBTRACT'):
@@ -1237,9 +1253,9 @@ def _combined_normal(ctx, ref, bsdf):
             raise ConversionError('Combining a normal with a world-space constant is unsupported')
         child = NodeRef(source, stack)
         if source.type == 'NORMAL_MAP':
-            wrapped = _wrap_normalmap(ctx, child, marker)
+            wrapped = _wrap_normalmap(ctx, child, marker, paired_frame=paired_frame)
         elif source.type == 'BUMP':
-            wrapped = _wrap_bumpmap(ctx, child, marker)
+            wrapped = _wrap_bumpmap(ctx, child, marker, paired_frame=paired_frame)
         elif source.type == 'NEW_GEOMETRY' and output.name == 'Normal':
             return getattr(ctx, 'automatic_bump', None) or neutral
         else:
@@ -1266,7 +1282,7 @@ def _combined_normal(ctx, ref, bsdf):
             'bsdf': bsdf}
 
 
-def convert_normal_input(export_ctx, socket, bsdf, stack=()):
+def convert_normal_input(export_ctx, socket, bsdf, stack=(), *, paired_frame=False):
     '''Wrap a converted BSDF dict in Mitsuba normalmap/bumpmap plugins
     according to what feeds the given Normal input socket. An unsupported
     normal requires explicit acceptance when guarding scene losses.'''
@@ -1280,11 +1296,11 @@ def convert_normal_input(export_ctx, socket, bsdf, stack=()):
             return bsdf
         ref = NodeRef(node, node_stack)
         if node.type == 'NORMAL_MAP':
-            return _wrap_normalmap(export_ctx, ref, bsdf)
+            return _wrap_normalmap(export_ctx, ref, bsdf, paired_frame=paired_frame)
         if node.type == 'BUMP':
-            return _wrap_bumpmap(export_ctx, ref, bsdf)
+            return _wrap_bumpmap(export_ctx, ref, bsdf, paired_frame=paired_frame)
         if node.type == 'VECT_MATH':
-            return _combined_normal(export_ctx, ref, bsdf)
+            return _combined_normal(export_ctx, ref, bsdf, paired_frame=paired_frame)
         raise ConversionError(f'node "{node.name}" of type {node.type} is '
                               'not supported as a normal input')
     except ConversionError as e:
