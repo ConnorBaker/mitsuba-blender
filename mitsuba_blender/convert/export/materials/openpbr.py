@@ -138,11 +138,14 @@ def convert_cycles_principled(ctx, ref):
 
     ior = scalar('IOR')
     if isinstance(ior, dict):
-        raise ConversionError('A spatially varying Principled IOR is unsupported.')
+        from mitsuba.python.ad.bsdfs.blender_principled import BlenderPrincipledBSDF
+        if not getattr(BlenderPrincipledBSDF, 'supports_ior_fields', False):
+            raise ConversionError('A spatially varying Principled IOR requires the '
+                                  'paired renderer with IOR fields.')
     params = {
         'type': 'blender_principled',
         **profile,
-        'eta': max(ior, 1e-5),
+        'eta': ior if isinstance(ior, dict) else max(ior, 1e-5),
         'base_color': color('Base Color'),
         'metallic': scalar('Metallic'),
         'roughness': scalar('Roughness'),
