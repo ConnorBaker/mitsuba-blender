@@ -78,3 +78,16 @@ def test_conductor_unbounded(hsr_cuda_scene, mi_addon):
     assert shader.fresnel_type == 'PHYSICAL_CONDUCTOR'
     assert shader.inputs['IOR'].default_value[:] == pytest.approx([.2, 1.35, 2.4])
     assert shader.inputs['Extinction'].default_value[:] == pytest.approx([3., 2.7, 1.4])
+
+
+def test_thin_glass_is_principled(hsr_cuda_scene, mi_addon):
+    import mitsuba as mi
+    props = mi.Properties('blender_thin_glass')
+    props['ior'] = 1.67
+    props['spec_tint'] = mi.ScalarColor3f(.5, .3, .2)
+    _, shader = _import(mi_addon, props)
+    assert shader.bl_idname == 'ShaderNodeBsdfPrincipled'
+    assert shader.inputs['Thin Wall'].default_value
+    assert shader.inputs['IOR'].default_value == pytest.approx(1.67)
+    assert shader.inputs['Transmission Weight'].default_value == 1.
+    assert shader.inputs['Specular Tint'].default_value[:3] == pytest.approx([.5, .3, .2])

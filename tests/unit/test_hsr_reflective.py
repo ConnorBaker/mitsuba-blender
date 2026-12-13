@@ -164,3 +164,38 @@ def test_guard_glass_thinfilm(hsr_cuda_scene, tmp_path):
     with pytest.raises(exporter.export_context.ExportLoss) as exc:
         _export(exporter, tmp_path)
     assert exc.value.key == 'glass_thin_film'
+
+
+@pytest.mark.parametrize('metal,transmission,opacity', [
+    (0., 1., 1.), (0., .7, 1.), (.33, .5, 1.), (.33, .5, .8),
+])
+def test_uncoated_principled_thin_wall(hsr_cuda_scene, tmp_path, metal, transmission, opacity):
+    import drjit as dr
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    _, node = _surface(scene)
+    node.inputs['Thin Wall'].default_value = True
+    node.inputs['Base Color'].default_value = (1., 1., 1., 1.)
+    node.inputs['Specular Tint'].default_value = (1., 1., 1., 1.)
+    node.inputs['IOR'].default_value = 1.5
+    node.inputs['Roughness'].default_value = 0.
+    node.inputs['Metallic'].default_value = metal
+    node.inputs['Transmission Weight'].default_value = transmission
+    node.inputs['Alpha'].default_value = opacity
+    converter = _export(exporter, tmp_path)
+    params = converter.export_ctx.data_get('mat-Surface')
+    loaded = converter.dict_to_scene()
+    si = _hit(loaded)
+    si.ray_mask = mi.UInt32(int(mi.RayMask.Shadow))
+    t = (1. - opacity) + opacity * (1. - metal) * transmission * 12. / 13.
+    dr.assert_allclose(si.bsdf().eval_null(si), t, atol=1e-6)
+    if transmission == 1.:
+        assert params['type'] == 'blender_thin_glass'
+        si.ray_mask = mi.UInt32(int(mi.RayMask.Camera))
+        bs, value = si.bsdf().sample(mi.BSDFContext(), si, .5, [.4, .65])
+        assert dr.all(bs.is_delta() & ~bs.is_null())
+        dr.assert_allclose(bs.eta, 1.)
+        dr.assert_allclose(value, 1.)
+    else:
+        assert params['type'] == ('mask' if opacity < 1. else 'blendbsdf')

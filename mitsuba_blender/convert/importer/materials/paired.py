@@ -78,6 +78,20 @@ def convert_translucent(builder, props):
     return node.outputs['BSDF']
 
 
+@material_converter('blender_thin_glass')
+def convert_thin_glass(builder, props):
+    node = builder.node('ShaderNodeBsdfPrincipled')
+    if 'Thin Wall' not in node.inputs:
+        raise ConversionError('Thin Wall requires a supporting Blender release.')
+    node.inputs['Thin Wall'].default_value = True
+    node.inputs['Transmission Weight'].default_value = 1.
+    builder.set_float(node.inputs['IOR'], props, 'ior', default=1.5)
+    builder.set_float(node.inputs['Roughness'], props, 'roughness', default=.5)
+    builder.set_color(node.inputs['Base Color'], props, 'color', (1.,) * 3)
+    builder.set_color(node.inputs['Specular Tint'], props, 'spec_tint', (1.,) * 3)
+    return node.outputs['BSDF']
+
+
 @material_converter('blender_principled')
 def convert_principled(builder, props):
     node = builder.node('ShaderNodeBsdfPrincipled')

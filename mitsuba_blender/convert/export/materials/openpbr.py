@@ -35,23 +35,55 @@ def _enabled(factor):
     return isinstance(factor, dict) or factor > 0.0
 
 
-def check_transmission(ctx, ref, transmission, metallic):
+def check_transmission(ctx, ref, transmission, metallic, *, allow_thin_wall=False):
     """5.3 inputs can appear inside a nested group. Ignore inactive lobes."""
     if not _enabled(transmission) or metallic == 1.0:
-        return
+        return False
     inputs = ref.node.inputs
 
     def active(name):
         inp = inputs.get(name)
         return inp is not None and _enabled(eval_float(ctx, inp, stack=ref.stack))
 
-    if active('Thin Wall'):
+    socket = inputs.get('Thin Wall')
+    thin_wall = eval_float(ctx, socket, stack=ref.stack) if socket is not None else 0.
+    if _enabled(thin_wall):
+        from .reflection import has_microfacet_shader
+        if (allow_thin_wall and not isinstance(thin_wall, dict) and
+                has_microfacet_shader('thin_glass')):
+            return True
         ctx.scene_loss('principled_thin_wall',
                        f'Node "{ref.node.name}" requires Thin Wall transmission. '
-                       'A single thick interface would refract differently.')
+                       'The paired slab model supports a constant switch, '
+                       'with no coat, sheen or mapped normal.')
     elif active('Transmission Dispersion Scale') and active('Transmission Dispersion Abbe Number'):
         ctx.scene_loss('principled_dispersion',
                        f'Node "{ref.node.name}" requires wavelength-dependent dispersion.')
+    return False
+
+
+def _thin_wall(params, alpha):
+    """Layer the uncoated Principled metallic, opaque and thin-glass terms."""
+    def blend(weight, first, second):
+        if not isinstance(weight, dict):
+            if weight <= 0.:
+                return first
+            if weight >= 1.:
+                return second
+        return {'type': 'blendbsdf', 'weight': weight, 'bsdf1': first, 'bsdf2': second}
+
+    # Cycles computes the slab weights from the base color directly. Its
+    # two interfaces include absorption, with no directional IOR scaling.
+    glass = {'type': 'blender_thin_glass', 'color': params['base_color'],
+             'spec_tint': params['spec_tint'], 'ior': params['eta'],
+             'roughness': params['roughness']}
+    opaque = {**params, 'metallic': 0., 'transmission': 0., 'two_sided': True}
+    opaque.pop('alpha', None)
+    substrate = blend(params['transmission'], opaque, glass)
+    result = blend(params['metallic'], substrate, {**opaque, 'metallic': 1.})
+    if alpha != 1.:
+        result = {'type': 'mask', 'opacity': alpha, 'bsdf': result}
+    return result
 
 
 def _normal(ctx, ref, socket):
@@ -133,7 +165,10 @@ def convert_cycles_principled(ctx, ref):
         params['transmission'] = 0.0
     transmission = params['transmission']
     params['two_sided'] = not _enabled(transmission)
-    check_transmission(ctx, ref, transmission, params['metallic'])
+    layered = _enabled(params['clearcoat']) or _enabled(params['sheen'])
+    thin_wall = check_transmission(
+        ctx, ref, transmission, params['metallic'],
+        allow_thin_wall=not layered and not node.inputs['Normal'].is_linked)
     if params['metallic'] != 1.0 and transmission != 1.0 and _enabled(scalar('Subsurface Weight')):
         ctx.scene_loss('principled_subsurface', f'Node "{node.name}" needs a BSSRDF.')
     if _enabled(scalar('Thin Film Thickness', 0.0)):
@@ -154,5 +189,5 @@ def convert_cycles_principled(ctx, ref):
         normal = _normal(ctx, ref, node.inputs['Coat Normal'])
         if normal is not None:
             params['clearcoat_normalmap'] = normal
-    return {'bsdf': params, 'emitter': _emission(ctx, ref, alpha,
-                                                 coat or _enabled(params['sheen']))}
+    return {'bsdf': _thin_wall(params, alpha) if thin_wall else params,
+            'emitter': _emission(ctx, ref, alpha, layered)}
