@@ -45,7 +45,17 @@ int main(int argc, char **argv) {
     auto sdf = openvdb::FloatGrid::create(1.f);
     sdf->setName("distance");
     sdf->setGridClass(openvdb::GRID_LEVEL_SET);
+    auto thin = openvdb::FloatGrid::create(0.f);
+    thin->setGridClass(openvdb::GRID_FOG_VOLUME);
+    thin->setName("thin");
+    thin->setTransform(transform->copy());
+    // The second leaf has a different quantization range. Clipping at
+    // .006 removes its topology while leaving all six sample values.
+    const float profile[] = {.4987f, 1.f, .005f, .001f, .0005f};
+    for (int x = 0; x < 5; ++x)
+        thin->tree().setValue(openvdb::Coord(x, 3, 1), profile[x]);
+    thin->tree().setValue(openvdb::Coord(8, 3, 1), .004f);
     openvdb::io::File file(argv[1]);
-    file.write(openvdb::GridPtrVec{grid, negative, sdf, temperature, flame, shifted, color});
+    file.write(openvdb::GridPtrVec{grid, negative, sdf, temperature, flame, shifted, color, thin});
     file.close();
 }

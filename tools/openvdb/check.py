@@ -42,6 +42,28 @@ samples = struct.unpack("=135f", Path("samples.f32").read_bytes())
 assert samples[63:66] == (.25, .5, .75) and samples[69] == 1.
 assert math.isclose(samples[70], .6, abs_tol=1e-6) and math.isclose(samples[71], .2, abs_tol=1e-6)
 assert extract("density", 45, "--rgb").returncode != 0
+for mode, levels in (("FULL", 0), ("HALF", 65535), ("VARIABLE", 255)):
+    # The first leaf spans [0,1]. VARIABLE uses the smallest bit width
+    # satisfying NanoVDB's absolute tolerance .01 on every fog voxel.
+    run = extract("thin", 99, "--precision", mode, "--clipping", "0.006")
+    assert run.returncode == 0, run.stderr
+    meta = json.loads(run.stdout)
+    assert meta["active_xyz"] == [[1, 1, 1], [3, 2, 2]], meta
+    samples = struct.unpack("=99f", Path("samples.f32").read_bytes())
+    for i, source in enumerate((.4987, 1., .005, .001, .0005)):
+        value = round(source * levels) / levels if levels else source
+        assert math.isclose(samples[45+i], value, abs_tol=1e-7), (mode, i, samples[45+i], value)
+    assert math.isclose(samples[53], .004, abs_tol=1e-7)
+    run = extract("color", 45, "--rgb", "--precision", mode, "--clipping", "0.8")
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout)["active_xyz"] == [[3, 1, 1], [4, 2, 2]]
+    samples = struct.unpack("=135f", Path("samples.f32").read_bytes())
+    assert samples[63:66] == (.25, .5, .75)
+run = extract("thin", 99, "--clipping", "2.0")
+assert run.returncode == 0 and json.loads(run.stdout)["active_xyz"] is None
+for args in (("--precision", "low"), ("--clipping", "inf"), ("--clipping", "-.2"), ("--unknown",)):
+    assert extract("density", 45, *args).returncode != 0
+print("Verified full, half and variable leaf precision and clipping topology.")
 for grid, limit in (("missing", 45), ("invalid", 45), ("distance", 45), ("density", 44), ("color", 45)):
     run = extract(grid, limit)
     assert run.returncode != 0 and run.stderr, (grid, run)
