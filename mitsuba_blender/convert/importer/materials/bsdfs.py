@@ -188,6 +188,16 @@ def convert_thindielectric(builder, mi_props):
     return node.outputs['BSDF']
 
 
+@material_converter('blender_refraction')
+def convert_blender_refraction(builder, mi_props):
+    node = builder.node('ShaderNodeBsdfRefraction')
+    node.distribution = _DISTRIBUTIONS[mi_props.get('distribution', 'ggx')]
+    builder.set_color(node.inputs['Color'], mi_props, 'color', default=(1., 1., 1.))
+    builder.set_float(node.inputs['Roughness'], mi_props, 'roughness', default=0.)
+    builder.set_float(node.inputs['IOR'], mi_props, 'ior', default=1.45)
+    return node.outputs['BSDF']
+
+
 @material_converter('roughdielectric')
 def convert_roughdielectric(builder, mi_props):
     node = builder.node('ShaderNodeBsdfGlass')

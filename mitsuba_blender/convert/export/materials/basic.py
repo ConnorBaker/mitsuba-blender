@@ -188,10 +188,24 @@ def convert_glass(export_ctx, ref):
 
 @node_converter('BSDF_REFRACTION')
 def convert_refraction(export_ctx, ref):
+    if export_ctx.use_cycles_surface:
+        from ... import ConversionError
+        from .openpbr import require_rgb
+        require_rgb('blender_refraction')
+        node = ref.node
+        if node.distribution not in _HANDLED_DISTRIBUTION:
+            raise ConversionError(f'Unsupported refraction distribution {node.distribution!r}.')
+        params = {
+            'type': 'blender_refraction',
+            'distribution': _DISTRIBUTIONS[node.distribution],
+            'color': eval_color(export_ctx, node.inputs['Color'], stack=ref.stack),
+            'roughness': eval_float(export_ctx, node.inputs['Roughness'], stack=ref.stack),
+            'ior': eval_float(export_ctx, node.inputs['IOR'], stack=ref.stack),
+        }
+        return convert_normal_input(export_ctx, node.inputs['Normal'], params, stack=ref.stack)
     export_ctx.scene_loss('refraction_fresnel',
-        f'Refraction node "{ref.node.name}": Mitsuba has no '
-        'Fresnel-free refraction; the transmission keeps its '
-        '(1 - F) factor.')
+        f'Refraction node "{ref.node.name}" retains a (1 - F) factor '
+        'unless the paired Cycles surface model is enabled.')
     return _convert_dielectric(export_ctx, ref, transmission_only=True)
 
 

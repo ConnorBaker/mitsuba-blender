@@ -159,3 +159,42 @@ def test_transparent_gray_preserves_film_alpha(hsr_cuda_scene, tmp_path):
     assert params['type'] == 'mask'
     loaded = converter.dict_to_scene()
     dr.assert_allclose(mi.load_dict(params).eval_null(_hit(loaded)), .3, atol=1e-5)
+
+
+@pytest.mark.parametrize('distribution,roughness', [('GGX', 0.), ('GGX', .5), ('BECKMANN', .5)])
+def test_refraction_graph(hsr_cuda_scene, tmp_path, distribution, roughness):
+    import drjit as dr
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    material, node = _surface(scene, 'ShaderNodeBsdfRefraction')
+    node.distribution = distribution
+    node.inputs['Color'].default_value = (.2, .4, .8, 1)
+    node.inputs['Roughness'].default_value = roughness
+    tree = material.node_tree
+    source = tree.nodes.new('ShaderNodeMath')
+    source.operation = 'ADD'
+    source.inputs[0].default_value = 1.1
+    source.inputs[1].default_value = .4
+    tree.links.new(source.outputs[0], node.inputs['IOR'])
+    converter = _export(exporter, tmp_path)
+    params = converter.export_ctx.data_get('mat-Surface')
+    assert params['type'] == 'blender_refraction'
+    assert params['distribution'] == distribution.lower()
+    assert params['roughness'] == pytest.approx(roughness)
+    assert params['ior']['type'] == 'math'
+    loaded = converter.dict_to_scene()
+    si = _hit(loaded)
+    shader = mi.load_dict(params)
+    sample, value = shader.sample(mi.BSDFContext(), si, .3, [.35, .55])
+    dr.assert_allclose(sample.eta, 1.5)
+    if roughness == 0.:
+        assert dr.all(sample.is_delta() & ~sample.is_null())
+        dr.assert_allclose(value, [.2, .4, .8])
+    else:
+        assert dr.all(~sample.is_delta())
+        dr.assert_allclose(sample.sampled_roughness_squared, .5 ** 4)
+        dr.assert_allclose(value * sample.pdf, shader.eval(mi.BSDFContext(), si, sample.wo),
+                           rtol=5e-5)
+    image = mi.render(loaded, spp=2, seed=23)
+    assert dr.all(dr.isfinite(image.array), axis=None)
