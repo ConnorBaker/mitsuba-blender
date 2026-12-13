@@ -57,6 +57,53 @@ def _phase(ctx, ref):
     return {'type': 'hg', 'g': g} if g else {'type': 'isotropic'}
 
 
+def _density_source(socket, stack, grid):
+    node, out, _ = _resolve.trace_source(socket, stack=stack)
+    if node is None:
+        return False
+    if node.bl_idname == 'ShaderNodeVolumeInfo':
+        return grid == 'density' and out.name == 'Density'
+    return (node.bl_idname == 'ShaderNodeAttribute' and node.attribute_type == 'GEOMETRY'
+            and node.attribute_name == grid and out.name == 'Fac')
+
+
+def _emission_strength(ctx, ref, grid):
+    """Allow a direct density link or density times an unclamped constant.
+
+    Cycles does not implicitly multiply Principled emission by density.
+    Uniform emission on the extra interpolation halo would change its
+    physical support, so only density-driven VDB emission is representable.
+    """
+    socket = ref.node.inputs['Emission Strength']
+    if grid and socket.is_linked:
+        if _density_source(socket, ref.stack, grid):
+            return 1.
+        node, _, group = _resolve.trace_source(socket, stack=ref.stack)
+        if node and node.bl_idname == 'ShaderNodeMath' and node.operation == 'MULTIPLY' and not node.use_clamp:
+            for i in (0, 1):
+                if _density_source(node.inputs[i], group, grid):
+                    return max(0., _constant(ctx, _resolve.NodeRef(node, group), 1 - i))
+    value = max(0., _constant(ctx, ref, 'Emission Strength'))
+    if grid and value:
+        raise ConversionError('OpenVDB emission needs its density grid linked to Emission Strength.')
+    return value
+
+
+def _blackbody(ctx, ref, grid):
+    intensity = _constant(ctx, ref, 'Blackbody Intensity')
+    if intensity <= 0.:
+        return np.zeros(3)
+    attribute = ref.node.inputs.get('Temperature Attribute')
+    if grid or (attribute and (attribute.is_linked or attribute.default_value not in ('', 'temperature'))):
+        raise ConversionError('Blackbody emission with a temperature field requires spatial evaluation.')
+    from .blackbody import scene_linear
+    t = max(0., _constant(ctx, ref, 'Temperature'))
+    # Cycles svm_node_principled_volume uses micrometre radiometric units
+    # and linearly interpolates between 1 and T^4 before multiplying tint.
+    scale = 5.670373e-14 / math.pi * (1. + intensity * (t ** 4 - 1.))
+    return max(0., scale) * _constant(ctx, ref, 'Blackbody Tint') * scene_linear(t)
+
+
 def _coefficient_terms(ctx, socket, stack, factor, grid):
     if not factor:
         return
@@ -83,9 +130,12 @@ def _coefficient_terms(ctx, socket, stack, factor, grid):
 
     # Match Cycles kernel/svm/closure.h. The absorption-only node uses the
     # complement of the UI color. The scatter-only node has unit albedo.
-    if kind == 'ShaderNodeVolumeCoefficients':
-        if np.any(read('Emission Coefficients')):
-            raise ConversionError('Emissive media require volume emission support.')
+    e = np.zeros(3)
+    if kind == 'ShaderNodeEmission':
+        a, s = np.zeros(3), np.zeros(3)
+        e = read('Strength') * read('Color')
+    elif kind == 'ShaderNodeVolumeCoefficients':
+        e = read('Emission Coefficients')
         a = read('Absorption Coefficients')
         s = read('Scatter Coefficients')
     elif kind in {'ShaderNodeVolumeAbsorption', 'ShaderNodeVolumeScatter',
@@ -97,8 +147,10 @@ def _coefficient_terms(ctx, socket, stack, factor, grid):
         elif kind == 'ShaderNodeVolumeScatter':
             a, s = np.zeros(3), color * density
         else:
-            if read('Emission Strength') or read('Blackbody Intensity'):
-                raise ConversionError('Principled Volume emission and blackbody are unsupported.')
+            strength = _emission_strength(ctx, ref, grid)
+            if strength:
+                e = read('Emission Color') * strength
+            e += _blackbody(ctx, ref, grid)
             for name in ('Color Attribute', 'Density Attribute'):
                 slot = node.inputs.get(name)
                 if slot is None:
@@ -116,25 +168,35 @@ def _coefficient_terms(ctx, socket, stack, factor, grid):
             s = color * density
     else:
         raise ConversionError(f'Unsupported volume closure {kind!r}.')
-    if np.any(a < 0.) or np.any(s < 0.):
+    if np.any(a < 0.) or np.any(s < 0.) or np.any(e < 0.):
         raise ConversionError('Negative volume coefficients cannot be transported.')
-    yield a * factor, s * factor, _phase(ctx, ref) if s.any() else None
+    yield a * factor, s * factor, e * factor, _phase(ctx, ref) if s.any() else None
 
 
 def coefficients(ctx, socket, grid=None):
     absorption = np.zeros(3)
     scattering = np.zeros(3)
     phase = None
-    for a, s, p in _coefficient_terms(ctx, socket, (), 1., grid):
+    emission = np.zeros(3)
+    for a, s, e, p in _coefficient_terms(ctx, socket, (), 1., grid):
         if p is not None:
             if phase is not None and phase != p:
                 raise ConversionError('Mixed phase functions need spectral scattering weights.')
             phase = p
         absorption += a
         scattering += s
+        emission += e
+    if emission.any():
+        import mitsuba as mi
+        if not hasattr(mi.Medium, 'has_emission'):
+            raise ConversionError('Volume emission requires the paired renderer with emitting media.')
+        if 'rgb' not in mi.variant():
+            raise ConversionError('The Cycles emission coefficients require RGB transport.')
+        if not np.isfinite(emission).all() or emission.max() > np.finfo(np.float32).max:
+            raise ConversionError('Volume emission exceeds the supported radiance range.')
     sigma_t = scattering + absorption
     albedo = np.divide(scattering, sigma_t, out=np.zeros(3), where=sigma_t > 0.)
-    return sigma_t, albedo, phase
+    return sigma_t, albedo, phase, emission
 
 
 def _spectrum(ctx, color):
@@ -143,14 +205,20 @@ def _spectrum(ctx, color):
     return ctx.spectrum(color.tolist())
 
 
-def homogeneous(ctx, socket):
-    sigma_t, albedo, phase = coefficients(ctx, socket)
+def homogeneous(ctx, socket, *, infinite=False):
+    sigma_t, albedo, phase, emission = coefficients(ctx, socket)
     scale = float(sigma_t.max())
-    if not scale:
+    if not scale and not emission.any():
         return None
+    if infinite and np.any((sigma_t == 0.) & (emission > 0.)):
+        raise ConversionError('World volume emission needs extinction in every emitting channel.')
+    scale = scale or 1.
     params = {'type': 'homogeneous', 'scale': scale,
               'sigma_t': _spectrum(ctx, sigma_t / scale),
               'albedo': _spectrum(ctx, albedo)}
+    if emission.any():
+        params['emission_scale'] = float(emission.max())
+        params['emission'] = _spectrum(ctx, emission / emission.max())
     if phase:
         params['phase'] = phase
     return params
@@ -203,7 +271,7 @@ def _store(ctx, medium):
 def world(ctx, owner):
     socket = volume_socket(owner)
     if socket is not None and ctx.use_volumes:
-        params = homogeneous(ctx, socket)
+        params = homogeneous(ctx, socket, infinite=True)
         if params is not None:
             ctx.world_medium = _store(ctx, params)
 
@@ -345,7 +413,7 @@ def _grid_material(ctx, obj):
     mat = ctx.material_override or (slots[0].material if slots else None)
     if mat is None:
         # Cycles' default_volume is an unmodified PrincipledVolumeNode.
-        return 'density', np.ones(3), np.full(3, 0.5), None
+        return 'density', np.ones(3), np.full(3, 0.5), None, np.zeros(3)
     if getattr(getattr(mat, 'cycles', None), 'volume_interpolation', 'LINEAR') != 'LINEAR':
         raise ConversionError(f'{mat.name}: cubic volume interpolation is unsupported.')
     output = mat.node_tree.get_output_node('CYCLES') if uses_nodes(mat) else None
@@ -374,15 +442,17 @@ def export_grid(ctx, instance):
     material_spec = _grid_material(ctx, obj)
     if material_spec is None:
         return
-    attribute, sigma_t, albedo, phase = material_spec
+    attribute, sigma_t, albedo, phase, emission = material_spec
     scale = float(sigma_t.max())
-    if scale == 0.:
+    if scale == 0. and not emission.any():
         return
     color = not np.all(sigma_t == sigma_t[0])
+    colored_emission = not np.all(emission == emission[0])
     if color and 'spectral' in mi.variant():
         raise ConversionError('Spectral extinction requires a physical spectral density model.')
     data = obj.data
-    values, unit = _density(data, bool(obj.modifiers), attribute, 3 if color else 1)
+    channels = (3 if color else 1) + (3 if colored_emission else 1) * int(emission.any())
+    values, unit = _density(data, bool(obj.modifiers), attribute, channels)
     # A reflected VDB transform can be preserved with a sample-axis
     # reversal. The boundary itself must always point outward.
     transform = instance.matrix_world @ unit
@@ -396,13 +466,15 @@ def export_grid(ctx, instance):
     if maximum == 0.:
         return
     values /= maximum
+    source_values = values
     if color:
         values = values * np.asarray(sigma_t / scale, dtype=np.float32)
-    scale *= maximum
+    scale_factor = maximum
     if data.render.space == 'OBJECT':
         # Match Cycles scene/object.cpp::object_volume_density for nonuniform scale.
         diagonal = Vector((1., 1., 1.)).normalized()
-        scale /= (instance.matrix_world.to_3x3() @ diagonal).length
+        scale_factor /= (instance.matrix_world.to_3x3() @ diagonal).length
+    scale *= scale_factor
 
     # Mitsuba cube spans [-1,1]^3, gridvolume spans [0,1]^3. Use the
     # same affine map for both including the translated sample centers.
@@ -416,6 +488,16 @@ def export_grid(ctx, instance):
             'wrap_mode': 'clamp', 'raw': color, 'accel': False}
     medium = {'type': 'heterogeneous', 'sigma_t': grid, 'scale': scale,
               'albedo': _spectrum(ctx, albedo)}
+    if emission.any():
+        if colored_emission:
+            source_values = source_values * np.asarray(emission / emission.max(), dtype=np.float32)
+        emission_file = filename.with_name('emission-' + filename.name)
+        mi.VolumeGrid(source_values).write(str(Path(ctx.directory) / emission_file))
+        medium['emission'] = dict(grid, filename=emission_file.as_posix(), raw=colored_emission)
+        medium['emission_scale'] = float(emission.max()) * scale_factor
+        # Keep a nonzero collision rate even in a luminous but clear grid.
+        extent = max(transform.to_3x3().col[i].length for i in range(3))
+        medium['emission_sampling_rate'] = 2. / extent
     if phase:
         medium['phase'] = phase
     ref = _store(ctx, medium)

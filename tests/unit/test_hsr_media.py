@@ -145,14 +145,15 @@ def test_zero_and_layer_disable(fog, tmp_path):
 
 
 @pytest.mark.parametrize('case,reason', [
-    ('emission', 'emission'), ('open', 'closed'),
+    ('temperature', 'temperature field'), ('open', 'closed'),
     ('reversed', 'outward'), ('overlap', 'overlap')])
 def test_refuse_unrepresented_physics(fog, tmp_path, case, reason):
     import bmesh
     _, scene, compat, cube = fog
     node = _volume(compat, cube, 'Principled')
-    if case == 'emission':
-        node.inputs['Emission Strength'].default_value = 0.2
+    if case == 'temperature':
+        node.inputs['Blackbody Intensity'].default_value = 1.
+        node.inputs['Temperature Attribute'].default_value = 'custom_heat'
     elif case == 'overlap':
         other = cube.copy()
         scene.collection.objects.link(other)
@@ -171,10 +172,93 @@ def test_refuse_unrepresented_physics(fog, tmp_path, case, reason):
         _export(fog, tmp_path, cycles=True)
 
 
-@pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')
-@pytest.mark.parametrize('space', ['OBJECT', 'WORLD'])
-def test_openvdb_transform_sample_and_load(fog, tmp_path, space):
+@pytest.mark.parametrize('kind,density', [
+    ('Principled', 0.), ('Principled', .5), ('Coefficients', .5),
+    ('Emission', 0.), ('Mix', .5)])
+def test_emitting_slab(fog, tmp_path, kind, density):
     import mitsuba as mi
+    _, scene, compat, cube = fog
+    scene.world.node_tree.nodes['Background'].inputs['Strength'].default_value = 0.
+    radiance = np.array([3., .75, 1.5])
+    if kind == 'Principled':
+        node = _volume(compat, cube, kind, density=density)
+        node.inputs['Absorption Color'].default_value = (0., 0., 0., 1.)
+        node.inputs['Emission Strength'].default_value = 3.
+        node.inputs['Emission Color'].default_value = (1., .25, .5, 1.)
+    elif kind == 'Coefficients':
+        node = _volume(compat, cube, kind)
+        node.inputs['Scatter Coefficients'].default_value = (0.,) * 3
+        node.inputs['Absorption Coefficients'].default_value = (density,) * 3
+        node.inputs['Emission Coefficients'].default_value = tuple(radiance)
+    else:
+        absorb = _volume(compat, cube, density=1.)
+        tree = absorb.id_data
+        output = tree.get_output_node('CYCLES').inputs['Volume']
+        node = tree.nodes.new('ShaderNodeEmission')
+        node.inputs['Strength'].default_value = 3.
+        node.inputs['Color'].default_value = (1., .25, .5, 1.)
+        if kind == 'Mix':
+            mix = tree.nodes.new('ShaderNodeMixShader')
+            mix.inputs[0].default_value = .5
+            tree.links.new(absorb.outputs[0], mix.inputs[1])
+            tree.links.new(node.outputs[0], mix.inputs[2])
+            radiance *= .5
+            node = mix
+        tree.links.new(node.outputs[0], output)
+    if not hasattr(mi.Medium, 'has_emission'):
+        with pytest.raises(Exception, match='paired renderer'):
+            _export(fog, tmp_path, cycles=True)
+        return
+    converter = _export(fog, tmp_path, cycles=True)
+    medium = _one(converter, 'homogeneous')
+    assert medium['emission_scale'] == pytest.approx(radiance.max())
+    expected = radiance * (-math.expm1(-2. * density) / density if density else 2.)
+    loaded = converter.dict_to_scene()
+    converter.dict_to_xml(str(tmp_path / 'fog.xml'))
+    for index, scene in enumerate((loaded, mi.load_file(str(tmp_path / 'fog.xml')))):
+        rgb = np.asarray(mi.render(scene, spp=32, seed=17 + index))
+        assert np.isfinite(rgb).all()
+        np.testing.assert_allclose(rgb[..., :3].mean((0, 1)), expected, rtol=5e-4)
+
+
+def test_emission_blackbody(fog, tmp_path):
+    import mitsuba as mi
+    _, scene, compat, cube = fog
+    scene.world.node_tree.nodes['Background'].inputs['Strength'].default_value = 0.
+    node = _volume(compat, cube, 'Principled', density=0.)
+    node.inputs['Blackbody Intensity'].default_value = .5
+    node.inputs['Temperature'].default_value = 3000.
+    node.inputs['Temperature Attribute'].default_value = ''
+    node.inputs['Blackbody Tint'].default_value = (1., .5, .25, 1.)
+    if not hasattr(mi.Medium, 'has_emission'):
+        with pytest.raises(Exception, match='paired renderer'):
+            _export(fog, tmp_path)
+        return
+    converter = _export(fog, tmp_path)
+    # Compare against Blender's native blackbody conversion at 3000 K.
+    light = bpy.data.lights.new('Temperature reference', 'POINT')
+    try:
+        light.temperature = 3000.
+        color = np.array(light.temperature_color)
+    finally:
+        bpy.data.lights.remove(light)
+    scale = 5.670373e-14 / math.pi * (.5 + .5 * 3000. ** 4)
+    expected = 2. * scale * color * np.array([1., .5, .25])
+    rgb = np.asarray(mi.render(converter.dict_to_scene(), spp=16, seed=13))
+    np.testing.assert_allclose(rgb[..., :3].mean((0, 1)), expected, rtol=8e-4)
+
+
+def test_refuse_divergent_world(fog, tmp_path):
+    _, scene, compat, cube = fog
+    cube.hide_render = True
+    tree = compat.ensure_node_tree(scene.world)
+    node = tree.nodes.new('ShaderNodeEmission')
+    tree.links.new(node.outputs[0], tree.get_output_node('CYCLES').inputs['Volume'])
+    with pytest.raises(Exception, match='extinction|paired renderer'):
+        _export(fog, tmp_path)
+
+
+def _grid(fog, space):
     _, scene, compat, cube = fog
     cube.hide_render = True
     data = bpy.data.volumes.new('Smoke')
@@ -186,6 +270,14 @@ def test_openvdb_transform_sample_and_load(fog, tmp_path, space):
     data.render.space = space
     node = _volume(compat, obj, 'Principled', density=3.)
     node.inputs['Density Attribute'].default_value = 'density'
+    return node
+
+
+@pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')
+@pytest.mark.parametrize('space', ['OBJECT', 'WORLD'])
+def test_openvdb_transform_sample_and_load(fog, tmp_path, space):
+    import mitsuba as mi
+    _grid(fog, space)
     converter = _export(fog, tmp_path)
     medium = _one(converter, 'heterogeneous')
     assert medium['scale'] == pytest.approx(3. if space == 'OBJECT' else 6.)
@@ -198,6 +290,41 @@ def test_openvdb_transform_sample_and_load(fog, tmp_path, space):
         actual = np.array(grid['to_world'].matrix) @ coord
         expected = np.array(ctx.axis_mat) @ np.array([5.5, y * 2., 2.5, 1.])
         np.testing.assert_allclose(actual, expected, atol=1e-6)
+    assert len(converter.dict_to_scene().shapes()) == 1
+    converter.dict_to_xml(str(tmp_path / 'fog.xml'))
+    assert len(mi.load_file(str(tmp_path / 'fog.xml')).shapes()) == 1
+
+
+@pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')
+@pytest.mark.parametrize('space,weight', [('WORLD', 1.), ('OBJECT', .25)])
+def test_openvdb_emission(fog, tmp_path, space, weight):
+    import mitsuba as mi
+    node = _grid(fog, space)
+    node.inputs['Emission Color'].default_value = (.5, 1., .25, 1.)
+    node.inputs['Emission Strength'].default_value = 1.
+    with pytest.raises(Exception, match='density grid'):
+        _export(fog, tmp_path / 'unbound')
+    tree = node.id_data
+    density = tree.nodes.new('ShaderNodeVolumeInfo').outputs['Density']
+    if weight != 1.:
+        mul = tree.nodes.new('ShaderNodeMath')
+        mul.operation = 'MULTIPLY'
+        mul.inputs[0].default_value = weight
+        tree.links.new(density, mul.inputs[1])
+        density = mul.outputs[0]
+    tree.links.new(density, node.inputs['Emission Strength'])
+    if not hasattr(mi.Medium, 'has_emission'):
+        with pytest.raises(Exception, match='paired renderer'):
+            _export(fog, tmp_path)
+        return
+    converter = _export(fog, tmp_path)
+    medium = _one(converter, 'heterogeneous')
+    assert medium['emission_scale'] == pytest.approx(weight * (2. if space == 'WORLD' else 1.))
+    assert medium['emission_sampling_rate'] > 0.
+    source = medium['emission']
+    values = np.array(mi.VolumeGrid(str(tmp_path / source['filename'])))
+    profile = np.array((0, .125, 0, 1, 0))[:, None] * [.5, 1., .25]
+    np.testing.assert_allclose(values.reshape(3, 3, 5, 3)[1, 1], profile)
     assert len(converter.dict_to_scene().shapes()) == 1
     converter.dict_to_xml(str(tmp_path / 'fog.xml'))
     assert len(mi.load_file(str(tmp_path / 'fog.xml')).shapes()) == 1
