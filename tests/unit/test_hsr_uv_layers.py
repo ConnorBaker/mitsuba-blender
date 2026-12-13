@@ -103,6 +103,9 @@ def test_named_uv_on_sampled_light(hsr_cuda_scene, tmp_path, mi_addon):
     import mitsuba.python as backend
 
     exporter, scene = hsr_cuda_scene
+    # A finite-radius point light is also exported as an emitting shape.
+    # Leave the textured mesh as the only emitter for this estimator test.
+    bpy.data.objects["Light"].hide_render = True
     tree, shader = _uv_layers(scene, "Paint A")
     tree.links.new(shader.inputs["Base Color"].links[0].from_socket,
                    shader.inputs["Emission Color"])
