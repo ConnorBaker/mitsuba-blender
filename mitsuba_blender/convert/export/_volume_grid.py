@@ -12,23 +12,32 @@ class Source:
     color: np.ndarray
     temperature: float = 0.
     blackbody: float = 0.
+    rgb: bool = False
 
 
 @dataclass
 class Grid:
     density: str
     cubic: bool = False
+    density_rgb: bool = False
     color: str = ''
     sources: list = field(default_factory=list)
     closures: int = 0
 
     def attributes(self, scale):
-        fields = {self.density: 1} if scale else {}
-        fields.update((s.attribute, 1) for s in self.sources)
-        if self.color:
-            if self.color in fields:
+        fields = {}
+
+        def require(name, rgb):
+            channels = 3 if rgb else 1
+            if fields.setdefault(name, channels) != channels:
                 raise ValueError('A volume attribute cannot supply both scalar and RGB data.')
-            fields[self.color] = 3
+
+        if scale:
+            require(self.density, self.density_rgb)
+        for s in self.sources:
+            require(s.attribute, s.rgb)
+        if self.color:
+            require(self.color, True)
         return fields
 
 
@@ -108,7 +117,7 @@ def emission_grid(sources, data, shape, regions, fit=None, rec709_to_scene=None)
     """Sum independently sourced emission in physical units before normalization."""
     if not sources:
         return None, 0.
-    colored = any(s.blackbody or np.any(s.color != s.color[0]) for s in sources)
+    colored = any(s.rgb or s.blackbody or np.any(s.color != s.color[0]) for s in sources)
     result = np.zeros((*shape, 3 if colored else 1), dtype=np.float32)
     for source in sources:
         values, _ = data[source.attribute]

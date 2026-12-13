@@ -574,3 +574,92 @@ def test_openvdb_density_link(fog, tmp_path, kind):
     assert params['scale'] == pytest.approx(1.5)
     assert params['albedo'] == (1. if kind == 'Scatter' else 0.)
     assert len(converter.dict_to_scene().shapes()) == 1
+
+
+@pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')
+@pytest.mark.parametrize('density', ['Density', 'Color'])
+def test_openvdb_coefficient_links(fog, tmp_path, density):
+    """Both transport coefficients can share a field with an independent source."""
+    import mitsuba as mi
+    _, scene, _, _ = fog
+    node = _grid(fog, 'WORLD')
+    tree = node.id_data
+    tree.nodes.remove(node)
+    obj, = (o for o in scene.objects if o.type == 'VOLUME')
+    obj.data.render.precision = 'FULL'
+    obj.data.render.clipping = 0.
+    closure = tree.nodes.new('ShaderNodeVolumeCoefficients')
+    info = tree.nodes.new('ShaderNodeVolumeInfo')
+    vec = tree.nodes.new('ShaderNodeVectorMath')
+    vec.operation = 'SCALE'
+    vec.inputs['Scale'].default_value = 2.
+    source = 'Color' if density == 'Density' else 'Density'
+    tree.links.new(info.outputs[density], vec.inputs[0])
+    tree.links.new(vec.outputs['Vector'], closure.inputs['Absorption Coefficients'])
+    tree.links.new(info.outputs[density], closure.inputs['Scatter Coefficients'])
+    tree.links.new(info.outputs[source], closure.inputs['Emission Coefficients'])
+    tree.links.new(closure.outputs[0], tree.get_output_node('CYCLES').inputs['Volume'])
+    converter = _export(fog, tmp_path / 'linked')
+    params = _one(converter, 'heterogeneous')
+    assert params['albedo'] == pytest.approx(1. / 3.)
+    target = converter.dict_to_scene()
+    medium = target.shapes()[0].interior_medium()
+    x = np.array([-2., -1.5, -1., -.5, 0.])
+    sample = _vdb_interaction(mi, converter, obj, x)
+    coeff = _vdb_samples(x, 'LINEAR')
+    rgb = np.zeros((5, 3))
+    rgb[1], rgb[3] = (.25, .5, .75), (1., .6, .2)
+    profiles = {'Density': np.tile(coeff @ [0., .25, 0., 2., 0.], (3, 1)),
+                'Color': (coeff @ rgb).T}
+    sigma_s, _, sigma_t = medium.get_scattering_coefficients(sample)
+    np.testing.assert_allclose(np.asarray(sigma_t), 3. * profiles[density], atol=2e-5)
+    np.testing.assert_allclose(np.asarray(sigma_s), profiles[density], atol=2e-5)
+    np.testing.assert_allclose(np.asarray(medium.eval_emission(sample)), profiles[source], atol=2e-5)
+    # This graph needs the ratio of two filtered fields at each query point.
+    tree.links.new(info.outputs[source], closure.inputs['Scatter Coefficients'])
+    with pytest.raises(Exception, match='shared density field'):
+        _export(fog, tmp_path / 'mixed')
+
+
+@pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')
+def test_openvdb_color_emission_link(fog, tmp_path):
+    import mitsuba as mi
+    _, scene, _, _ = fog
+    node = _grid(fog, 'WORLD')
+    obj, = (o for o in scene.objects if o.type == 'VOLUME')
+    tree = node.id_data
+    info = tree.nodes.new('ShaderNodeVolumeInfo')
+    tree.links.new(info.outputs['Density'], node.inputs['Density'])
+    node.inputs['Emission Strength'].default_value = .75
+    tree.links.new(info.outputs['Color'], node.inputs['Emission Color'])
+    # The default attribute and the explicit input would square the density.
+    with pytest.raises(Exception, match='cannot multiply two fields'):
+        _export(fog, tmp_path / 'squared')
+    node.inputs['Density Attribute'].default_value = ''
+    converter = _export(fog, tmp_path / 'direct')
+    target = converter.dict_to_scene()
+    medium = target.shapes()[0].interior_medium()
+    sample = _vdb_interaction(mi, converter, obj, [-2., 0.])
+    expected = .75 * np.array([[.25, .5, .75], [1., .6, .2]])
+    np.testing.assert_allclose(np.asarray(medium.eval_emission(sample)).T, expected, atol=2e-5)
+    tree.links.new(info.outputs['Flame'], node.inputs['Emission Strength'])
+    with pytest.raises(Exception, match='two spatial inputs'):
+        _export(fog, tmp_path / 'product')
+
+
+def test_emission_blackbody_signed(fog, tmp_path):
+    import mitsuba as mi
+    _, _, compat, cube = fog
+    node = _volume(compat, cube, 'Principled', density=0.)
+    node.inputs['Blackbody Intensity'].default_value = 1.
+    node.inputs['Temperature Attribute'].default_value = ''
+    node.inputs['Temperature'].default_value = 1200.
+    converter = _export(fog, tmp_path)
+    target = converter.dict_to_scene()
+    xml = tmp_path / 'signed.xml'
+    converter.dict_to_xml(str(xml))
+    expected = np.array([3.965532868, .227897341, -.087813011]) * (5.670373e-14 / math.pi * 1200. ** 4)
+    for scene in (target, mi.load_file(str(xml))):
+        m = scene.shapes()[0].interior_medium()
+        observed = np.asarray(m.eval_emission(mi.MediumInteraction3f())).ravel()
+        np.testing.assert_allclose(observed, expected, rtol=4e-5, atol=2e-6)
