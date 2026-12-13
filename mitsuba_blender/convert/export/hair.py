@@ -1,4 +1,4 @@
-'''Hair particle systems exported as Mitsuba ``linearcurve`` shapes.
+'''Hair particle systems exported to Mitsuba curves.
 
 Blender renders a hair particle system from a path cache that holds the parent
 strands followed by the interpolated children. The cache is only reachable one
@@ -10,12 +10,13 @@ container and one ``linearcurve`` shape. The points are written in world
 space with the scene's axis conversion already applied, because
 ``linearcurve`` leaves the control point radii untouched by ``to_world`` and
 a scaled object would otherwise keep the radii it had before scaling.
+The paired Cycles path can use camera-facing ``ribboncurve`` strips.
 '''
 
 import bpy
 import numpy as np
 
-from . import ray_visibility
+from . import ray_visibility, ribbons
 
 # Upper bound on the control points of one strand. The path cache holds
 # 2 ** display_step + 1 points for a parent strand and fewer for a child, so
@@ -102,7 +103,7 @@ def particle_material(export_ctx, b_object, settings):
 
 
 def export_hair(export_ctx, deg_instance):
-    '''Add one ``linearcurve`` shape per hair particle system of the object.
+    '''Add one shape per hair particle system of the object.
 
     Systems that Blender does not draw as strands are left out. Those with a
     render type of OBJECT or COLLECTION already reach the exporter as
@@ -126,7 +127,12 @@ def export_hair(export_ctx, deg_instance):
 
         name = bpy.path.clean_name(
             f'{b_object.name_full}-{psys.name}')
-        points, offsets = collect_curves(export_ctx, psys, b_object)
+        ribbon = ribbons.options(export_ctx, b_object, psys, emitter)
+        if ribbon:
+            steps, scale, render = ribbon
+            points, offsets = ribbons.collect(export_ctx, b_object, psys, scale, render)
+        else:
+            points, offsets = collect_curves(export_ctx, psys, b_object)
         written = len(offsets) - 1
         if written == 0:
             export_ctx.log(f'Particle system "{psys.name}" of object '
@@ -134,7 +140,7 @@ def export_hair(export_ctx, deg_instance):
                            'least two control points. Skipping it.', 'WARN')
             continue
 
-        if export_ctx.deg is not None and export_ctx.deg.mode == 'VIEWPORT' \
+        if not ribbon and export_ctx.deg is not None and export_ctx.deg.mode == 'VIEWPORT' \
                 and settings.child_type != 'NONE' \
                 and settings.child_percent != settings.rendered_child_count:
             export_ctx.log(
@@ -145,11 +151,13 @@ def export_hair(export_ctx, deg_instance):
                 'WARN')
 
         entry = {
-            'type': 'linearcurve',
+            'type': 'ribboncurve' if ribbon else 'linearcurve',
             'filename': export_ctx.curves_filename(),
             'index': export_ctx.add_packed_curves(name, points, offsets),
             'bsdf': export_ctx.create_ref(bsdf_id),
         }
+        if ribbon:
+            entry['steps'] = steps
         if emitter is not None:
             entry['emitter'] = emitter
         if visibility != 'all':
