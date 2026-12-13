@@ -11,10 +11,10 @@ import pytest
 
 @pytest.fixture
 def exporter(mi_addon):
-    import mitsuba as mi
+    from bl_ext.user_default.mitsuba_blender.backend import activate_cuda
 
     def _export(directory):
-        mi.set_variant('scalar_rgb')
+        activate_cuda()
         bpy.context.scene.render.engine = 'MITSUBA'
         # The default AgX view transform would add a warning
         bpy.context.scene.view_settings.view_transform = 'Standard'
@@ -125,7 +125,11 @@ def test_height_texture(fresh_scene, exporter, tmp_path):
     # The image is written with 8 bits per channel
     assert np.allclose(p[p[:, 0] < 0, 2], 0.2 * 0.05, atol=1e-4)
     assert np.allclose(p[p[:, 0] > 0, 2], 0.8 * 0.05, atol=1e-4)
-    assert converter.export_ctx.warnings == []
+    # The generic path still displaces vertices. It must explicitly report
+    # that it dropped the automatic bump requested by BOTH.
+    warning, = converter.export_ctx.warnings
+    assert '[displacement_bump/Disp]' in warning
+    assert 'requires the paired Cycles surface model' in warning
 
 
 def test_bump_method_is_not_displaced(fresh_scene, exporter, tmp_path):
