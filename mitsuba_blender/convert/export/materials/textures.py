@@ -1114,7 +1114,8 @@ def _wrap_normalmap(export_ctx, ref, bsdf):
             f'Normal Map "{node.name}" requests UV layer "{node.uv_map}". '
             'The tangent frame uses the active render UV layer.')
     texture = eval_color(export_ctx, node.inputs['Color'], stack=ref.stack)
-    if texture['type'] == 'rgb' and tuple(texture['value']) == (0.5, 0.5, 1.0):
+    if (texture['type'] == 'rgb' and tuple(texture['value']) == (0.5, 0.5, 1.0)
+            and getattr(export_ctx, 'automatic_bump', None) is None):
         return bsdf
 
     if texture.get('type') == 'bitmap' and texture.get('filename'):
@@ -1186,7 +1187,7 @@ def _cycles_bump(ctx, ref, height, bsdf):
         socket = node.inputs.get(key)
         if socket is not None:
             params[key.lower().replace(' ', '_')] = eval_float(ctx, socket, stack=ref.stack)
-    if node.inputs['Normal'].is_linked:
+    if node.inputs['Normal'].is_linked or getattr(ctx, 'automatic_bump', None) is not None:
         marker = {}
         child = convert_normal_input(ctx, node.inputs['Normal'], marker, ref.stack)
         if child is not marker:
@@ -1240,7 +1241,7 @@ def _combined_normal(ctx, ref, bsdf):
         elif source.type == 'BUMP':
             wrapped = _wrap_bumpmap(ctx, child, marker)
         elif source.type == 'NEW_GEOMETRY' and output.name == 'Normal':
-            return neutral
+            return getattr(ctx, 'automatic_bump', None) or neutral
         else:
             raise ConversionError(f'Expected a normal, found "{source.name}"')
         if wrapped is marker:
@@ -1270,8 +1271,12 @@ def convert_normal_input(export_ctx, socket, bsdf, stack=()):
     according to what feeds the given Normal input socket. An unsupported
     normal requires explicit acceptance when guarding scene losses.'''
     try:
-        node, _, node_stack = trace_source(socket, stack)
-        if node is None:
+        node, output, node_stack = trace_source(socket, stack)
+        if node is None or (node.type == 'NEW_GEOMETRY' and output.name == 'Normal'):
+            auto = getattr(export_ctx, 'automatic_bump', None)
+            if auto is not None:
+                return {'type': 'normalmap', 'normalmap': auto,
+                        'use_shadowing_function': False, 'bsdf': bsdf}
             return bsdf
         ref = NodeRef(node, node_stack)
         if node.type == 'NORMAL_MAP':

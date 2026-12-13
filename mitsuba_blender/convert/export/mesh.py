@@ -346,8 +346,9 @@ class GeometryExporter:
         export_ctx = self.export_ctx
         to_world = export_ctx.transform_matrix(deg_instance.matrix_world)
         converted = self.convert_parts(deg_instance.object, name_clean, deg_instance.matrix_world)
-        if (self.final_meshes is not None and self.final_meshes.local_shading and
-                deg_instance.object.original.session_uid in self.final_meshes.local_shading):
+        final = (self.final_meshes is not None and self.final_meshes.used and
+                 deg_instance.object.original.session_uid in self.final_meshes.used)
+        if final and deg_instance.object.original.session_uid in self.final_meshes.local_shading:
             # Preserve interpolation in object space even for a single
             # occurrence. An emitter cannot be instanced by Mitsuba.
             group = {'type': 'shapegroup'}
@@ -357,7 +358,7 @@ class GeometryExporter:
                     raise ConversionError(
                         f'Nonuniform smooth final mesh "{name_clean}" cannot be an emitter.')
                 group[export_ctx.sanitize(name)] = self.make_entry(
-                    name, bsdf_id, None, visibility, mi_mesh, disp)
+                    name, bsdf_id, None, visibility, mi_mesh, disp, final_placement=to_world)
             if len(group) > 1:
                 group_id = f'mesh-{name_clean}'
                 export_ctx.data_add(group, name=group_id)
@@ -366,7 +367,8 @@ class GeometryExporter:
             return
         for name, bsdf_id, emitter, visibility, mi_mesh, disp in converted:
             entry = self.make_entry(name, bsdf_id, emitter, visibility,
-                                    mi_mesh, disp, to_world)
+                                    mi_mesh, disp, to_world,
+                                    final_placement=to_world if final else None)
             if export_ctx.export_ids:
                 export_ctx.data_add(entry, name=f'mesh-{name}')
             else:
@@ -567,7 +569,7 @@ class GeometryExporter:
         return converted
 
     def make_entry(self, name, bsdf_id, emitter, visibility, mi_mesh,
-                   displacement, to_world=None):
+                   displacement, to_world=None, *, final_placement=None):
         '''Return the scene dict entry of a converted mesh part.'''
         export_ctx = self.export_ctx
         # Every mesh goes into one shared .packed container, addressed by
@@ -581,7 +583,11 @@ class GeometryExporter:
             from .materials.displacement import displaced_entry
             entry = displaced_entry(export_ctx, entry, displacement, to_world,
                                     name)
-        entry['bsdf'] = export_ctx.create_ref(bsdf_id)
+        from .materials.autobump import specialize_bump
+        final = final_placement is not None
+        placement = final_placement if final else to_world
+        surface_id = specialize_bump(export_ctx, bsdf_id, placement, name, final=final)
+        entry['bsdf'] = export_ctx.create_ref(surface_id)
         if getattr(export_ctx, 'volume_materials', None):
             media.bind_boundary(export_ctx, entry, bsdf_id)
         if to_world is not None:

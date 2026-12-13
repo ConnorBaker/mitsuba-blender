@@ -5,6 +5,7 @@ from . import node_converter
 from ._resolve import eval_color, eval_float
 from .openpbr import _enabled, _normal, cycles_parameters, require_rgb
 from .textures import convert_normal_input
+from .autobump import reference
 
 
 def has_microfacet_shader(kind):
@@ -79,6 +80,7 @@ def convert_sheen(ctx, ref):
         'sheen_tint': eval_color(ctx, node.inputs['Color'], stack=ref.stack),
         'sheen_roughness': eval_float(ctx, node.inputs['Roughness'], stack=ref.stack),
         'bump_map_correction': ctx.bump_map_correction,
+        **reference(ctx),
     }
     normal = _normal(ctx, ref, node.inputs['Normal'])
     if normal is not None:

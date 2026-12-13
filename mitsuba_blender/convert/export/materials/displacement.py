@@ -4,9 +4,8 @@ Cycles moves the vertices of a mesh when the Displacement input of the
 Material Output is linked and the material's displacement method is
 "Displacement Only" or "Displacement and Bump". The exporter reproduces
 this with the ``displace`` shape, which wraps the exported mesh and reads
-the Height, Scale and Midlevel of the Displacement node. With the "Bump
-Only" method Cycles uses the socket for bump mapping instead, which is not
-exported.
+the Height, Scale and Midlevel of the Displacement node. The paired shader
+handles automatic bump in autobump.py.
 
 The exporter does not tessellate. Like Cycles without adaptive subdivision,
 it displaces the vertices of the evaluated mesh, so a Subdivision modifier

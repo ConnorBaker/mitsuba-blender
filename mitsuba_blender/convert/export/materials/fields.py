@@ -3,6 +3,7 @@
 from ... import ConversionError
 from . import texture_converter
 from . import coordinates
+from .autobump import reference
 from ._resolve import eval_color, eval_float, eval_vector, trace_source
 
 
@@ -110,6 +111,7 @@ def convert_layer_weight(ctx, ref, output):
     if ref.node.inputs['Normal'].is_linked:
         raise ConversionError('Layer Weight with a custom normal needs a different shading frame.')
     return {'type': 'layer_weight', 'weight_type': output.name.upper(),
+            **reference(ctx),
             'blend': eval_float(ctx, ref.node.inputs['Blend'], stack=ref.stack)}
 
 
@@ -120,6 +122,7 @@ def convert_occlusion(ctx, ref, output):
     if node.only_local or node.inputs['Normal'].is_linked:
         raise ConversionError('Ambient Occlusion requires global tracing around the shading normal.')
     result = {'type': 'ambient_occlusion', 'channel': output.name,
+              **reference(ctx),
               'samples': int(node.samples), 'inside': bool(node.inside),
               'distance': eval_float(ctx, node.inputs['Distance'], stack=ref.stack)}
     if output.name == 'Color':
@@ -131,5 +134,7 @@ def convert_occlusion(ctx, ref, output):
 def geometry(ctx, output):
     _require('blender_geometry')
     from mitsuba import ScalarTransform4f
-    return {'type': 'blender_geometry', 'channel': getattr(output, 'name', output),
+    channel = getattr(output, 'name', output)
+    return {'type': 'blender_geometry', 'channel': channel,
+            **(reference(ctx) if channel == 'Normal' else {}),
             'to_blender': ScalarTransform4f([list(row) for row in ctx.axis_mat.inverted()])}
