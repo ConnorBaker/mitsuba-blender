@@ -633,6 +633,17 @@ def test_openvdb_independent_fields(fog, tmp_path, method, binding):
         with pytest.raises(Exception, match='color cannot multiply two fields'):
             _export(fog, tmp_path / 'double')
         node.inputs['Color Attribute'].default_value = ''
+        heat = tree.nodes.new('ShaderNodeMath')
+        heat.operation = 'MULTIPLY'
+        heat.inputs[1].default_value = 4800.
+        tree.links.new(info.outputs['Temperature'], heat.inputs[0])
+        tree.links.new(heat.outputs[0], node.inputs['Temperature'])
+        with pytest.raises(Exception, match='temperature cannot multiply two fields'):
+            _export(fog, tmp_path / 'double_heat')
+        node.inputs['Temperature Attribute'].default_value = ''
+        tree.links.new(info.outputs['Temperature'], node.inputs['Emission Strength'])
+        with pytest.raises(Exception, match='dedicated scalar field'):
+            _export(fog, tmp_path / 'shared_heat')
     mul = tree.nodes.new('ShaderNodeMath')
     mul.operation = 'MULTIPLY'
     mul.inputs[1].default_value = 2.25

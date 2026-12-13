@@ -27,6 +27,7 @@ class Grid:
     density_rgb: bool = False
     color: str = ''
     sources: list = field(default_factory=list)
+    linked_temperatures: set[str] = field(default_factory=set)
     closures: int = 0
     absorption: list[Source] = field(default_factory=list)
     scattering: list[Source] = field(default_factory=list)
@@ -46,6 +47,15 @@ class Grid:
             self.density, self.density_rgb = fields.pop()
             self.absorption.clear()
             self.scattering.clear()
+
+    def check_temperatures(self):
+        # ShaderGraph::optimize_volume_output disables stochastic sampling
+        # on shared Attribute nodes when any use is nonlinear. A different
+        # sampling rule would move T^4 to the other side of the filter.
+        others = {s.attribute for s in self.sources if not s.blackbody}
+        others.update(t.attribute for t in self.absorption + self.scattering)
+        if self.linked_temperatures.intersection(others):
+            raise ValueError('A linked OpenVDB temperature needs a dedicated scalar field.')
 
     @property
     def coefficients(self):

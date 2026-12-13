@@ -137,14 +137,25 @@ def _grid_sources(ctx, ref, grid, factor):
     if intensity <= 0.:
         return
     slot = ref.node.inputs.get('Temperature Attribute')
-    if slot is None or slot.is_linked or not slot.default_value:
+    if slot is None or slot.is_linked:
         raise ConversionError('OpenVDB blackbody emission needs a named temperature field.')
     tint = _constant(ctx, ref, 'Blackbody Tint')
     if np.any(tint < 0.):
         raise ConversionError('Expected a nonnegative Blackbody Tint.')
     if tint.any():
-        temperature = max(0., _constant(ctx, ref, 'Temperature'))
-        grid.sources.append(Source(slot.default_value, tint * factor, temperature, intensity))
+        linked, _, temperature = _grid_term(ctx, ref, 'Temperature')
+        if linked:
+            if slot.default_value:
+                raise ConversionError('OpenVDB temperature cannot multiply two fields.')
+            node, _, _ = _resolve.trace_source(ref.node.inputs['Temperature'], stack=ref.stack)
+            if (node.bl_idname == 'ShaderNodeMath'
+                    and sum(s.is_linked for s in node.inputs) != 1):
+                raise ConversionError('Linked temperature can only be scaled by an unlinked value.')
+            grid.linked_temperatures.add(linked)
+        name = linked or slot.default_value
+        if not name:
+            raise ConversionError('OpenVDB blackbody emission needs a named temperature field.')
+        grid.sources.append(Source(name, tint * factor, max(0., temperature), intensity))
 
 
 def _blackbody(ctx, ref):
@@ -286,6 +297,10 @@ def _transport_terms(ctx, socket, grid=None):
     if grid:
         if grid.color and grid.closures > 1:
             raise ConversionError('Spatial OpenVDB albedo requires a single extinction closure.')
+        try:
+            grid.check_temperatures()
+        except ValueError as e:
+            raise ConversionError(str(e)) from e
         grid.share_density()
     if emission.any() or (grid and grid.sources):
         import mitsuba as mi
