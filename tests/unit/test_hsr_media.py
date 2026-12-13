@@ -71,7 +71,7 @@ def test_absorbing_slab(fog, tmp_path, inside):
     assert ('medium' in camera) == inside
     loaded = converter.dict_to_scene()
     assert mi.variant() == 'cuda_ad_rgb'
-    assert (loaded.sensors()[0].medium() is not None) == inside
+    assert (loaded.sensors()[0].get_medium() is not None) == inside
     # The nearest wall is at z=1 for a camera outside. An interior
     # orthographic camera starts at its near clip, not its origin.
     distance = 1. - scene.camera.data.clip_start if inside else 2.
@@ -97,7 +97,7 @@ def test_world_and_local_media(fog, tmp_path):
     assert local['scale'] == .5 and air['scale'] == .125
     assert air['phase'] == {'type': 'hg', 'g': pytest.approx(0.6)}
     assert _one(converter, 'orthographic')['medium'] == boundary['exterior']
-    assert converter.dict_to_scene().sensors()[0].medium() is not None
+    assert converter.dict_to_scene().sensors()[0].get_medium() is not None
 
 
 @pytest.mark.parametrize('kind', ['Principled', 'Coefficients', 'Scatter'])
