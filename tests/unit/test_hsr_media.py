@@ -908,6 +908,40 @@ def test_openvdb_density_link(fog, tmp_path, kind):
 
 
 @pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')
+@pytest.mark.parametrize('source', ['Color', 'Density'])
+def test_openvdb_scatter_color(fog, tmp_path, source):
+    """A pure scatter closure can use a scalar or RGB scattering field."""
+    import mitsuba as mi
+    _, scene, _, _ = fog
+    original = _grid(fog, 'OBJECT')
+    tree = original.id_data
+    tree.nodes.remove(original)
+    obj, = (o for o in scene.objects if o.type == 'VOLUME')
+    info = tree.nodes.new('ShaderNodeVolumeInfo')
+    scatter = tree.nodes.new('ShaderNodeVolumeScatter')
+    scatter.inputs['Density'].default_value = 1.5
+    tree.links.new(info.outputs[source], scatter.inputs['Color'])
+    tree.links.new(scatter.outputs[0], tree.get_output_node('CYCLES').inputs['Volume'])
+    converter = _export(fog, tmp_path)
+    x = np.array([-2., -1.5, -1., -.5, 0.])
+    sample = _vdb_interaction(mi, converter, obj, x)
+    kernel = _vdb_samples(x, 'LINEAR')
+    profile = np.tile([0., .25, 0., 2., 0.], (3, 1)).T
+    if source == 'Color':
+        profile = np.zeros((5, 3))
+        profile[1] = [.25, .5, .75]
+        profile[3] = [1., .6, .2]
+    expected = .75 * (kernel @ profile)
+    medium = converter.dict_to_scene().shapes()[0].interior_medium()
+    sigma_s, _, sigma_t = medium.get_scattering_coefficients(sample)
+    np.testing.assert_allclose(np.asarray(sigma_s).T, expected, atol=2e-6)
+    np.testing.assert_allclose(np.asarray(sigma_t).T, expected, atol=2e-6)
+    tree.links.new(info.outputs['Flame'], scatter.inputs['Density'])
+    with pytest.raises(Exception, match='scattering cannot multiply'):
+        _export(fog, tmp_path / 'product')
+
+
+@pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')
 @pytest.mark.parametrize('method', ['LINEAR', 'CUBIC'])
 @pytest.mark.parametrize('kind', ['Absorption', 'Scatter'])
 def test_openvdb_mixed_closures(fog, tmp_path, method, kind):

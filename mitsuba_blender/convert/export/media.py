@@ -216,7 +216,7 @@ def _coefficient_terms(ctx, socket, stack, factor, grid):
             s = read('Scatter Coefficients')
     elif kind in {'ShaderNodeVolumeAbsorption', 'ShaderNodeVolumeScatter',
                   'ShaderNodeVolumePrincipled'}:
-        density_input = ''
+        density_input, density_rgb = '', False
         if grid:
             density_input, _, strength = _grid_term(ctx, ref, 'Density')
             density = max(0., strength)
@@ -227,6 +227,14 @@ def _coefficient_terms(ctx, socket, stack, factor, grid):
             color_field, rgb, color = _grid_term(ctx, ref, 'Color')
             if color_field and not rgb:
                 raise ConversionError('Linked OpenVDB albedo requires an RGB field.')
+        elif grid and kind == 'ShaderNodeVolumeScatter':
+            # A pure scatter closure has sigma_s = sigma_t = Color * Density.
+            # Either factor can supply the field when the other is constant.
+            color_field, rgb, color = _grid_term(ctx, ref, 'Color')
+            if color_field and density:
+                if density_input:
+                    raise ConversionError('OpenVDB scattering cannot multiply two fields.')
+                density_input, density_rgb = color_field, rgb
         else:
             color = read('Color')
         if kind == 'ShaderNodeVolumeAbsorption':
@@ -273,7 +281,8 @@ def _coefficient_terms(ctx, socket, stack, factor, grid):
         if grid and density:
             if not density_input:
                 raise ConversionError('OpenVDB requires one named density attribute.')
-            grid.add(Source(density_input, a * factor), Source(density_input, s * factor))
+            grid.add(Source(density_input, a * factor, rgb=density_rgb),
+                     Source(density_input, s * factor, rgb=density_rgb))
     else:
         raise ConversionError(f'Unsupported volume closure {kind!r}.')
     if np.any(a < 0.) or np.any(s < 0.) or np.any(e < 0.):
