@@ -489,7 +489,13 @@ def test_openvdb_precision_and_clipping(fog, tmp_path, mode, levels, cubic):
     sample = _vdb_interaction(mi, converter, obj, x)
     loaded = converter.dict_to_scene()
     _, _, actual = loaded.shapes()[0].interior_medium().get_scattering_coefficients(sample)
-    np.testing.assert_allclose(np.asarray(actual), np.tile(expected, (3, 1)), atol=2e-6)
+    # The world-to-grid affine transform precedes interpolation in float32.
+    # Allow a relative rounding budget at bright sites while retaining the
+    # absolute budget at dark sites and the separate raw-grid assertion.
+    np.testing.assert_allclose(
+        np.asarray(actual), np.tile(expected, (3, 1)),
+        atol=2e-6, rtol=8 * np.finfo(np.float32).eps,
+    )
 
 
 @pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')
