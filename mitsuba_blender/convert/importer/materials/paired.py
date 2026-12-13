@@ -97,6 +97,15 @@ def convert_principled(builder, props):
     from mitsuba import Properties
     node = builder.node('ShaderNodeBsdfPrincipled')
     node.distribution = 'MULTI_GGX' if props.get('multiscatter', True) else 'GGX'
+    if 'thin_subsurface' in props:
+        if 'Thin Wall' not in node.inputs:
+            raise ConversionError('Blender lacks Thin Wall subsurface support.')
+        if 'thin_subsurface_color' in props:
+            raise ConversionError('Principled uses Base Color for thin subsurface scattering.')
+        node.inputs['Thin Wall'].default_value = True
+        builder.set_float(node.inputs['Subsurface Weight'], props, 'thin_subsurface')
+        builder.set_float(node.inputs['Subsurface Anisotropy'], props,
+                          'thin_subsurface_anisotropy', default=0.)
     for name, key, default in (
         ('IOR', 'eta', 1.5), ('Roughness', 'roughness', .5),
         ('Metallic', 'metallic', 0.), ('Specular IOR Level', 'spec_ior_level', .5),

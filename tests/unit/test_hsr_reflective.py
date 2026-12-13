@@ -199,3 +199,39 @@ def test_uncoated_principled_thin_wall(hsr_cuda_scene, tmp_path, metal, transmis
         dr.assert_allclose(value, 1.)
     else:
         assert params['type'] == ('mask' if opacity < 1. else 'blendbsdf')
+
+
+@pytest.mark.parametrize('glass', [0., .3])
+@pytest.mark.parametrize('g', [-.6, .4])
+def test_principled_thin_subsurface(hsr_cuda_scene, tmp_path, glass, g):
+    import drjit as dr
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    _, node = _surface(scene)
+    node.inputs['Thin Wall'].default_value = True
+    node.inputs['Base Color'].default_value = (.2, .6, .8, 1.)
+    node.inputs['Specular IOR Level'].default_value = 0.
+    node.inputs['Roughness'].default_value = 0.
+    node.inputs['Subsurface Weight'].default_value = .7
+    node.inputs['Subsurface Anisotropy'].default_value = g
+    node.inputs['Transmission Weight'].default_value = glass
+    converter = _export(exporter, tmp_path)
+    params = converter.export_ctx.data_get('mat-Surface')
+    if glass:
+        assert params['type'] == 'blendbsdf'
+        params = params['bsdf1']
+    assert params['type'] == 'blender_principled'
+    assert params['thin_subsurface'] == pytest.approx(.7)
+    assert params['thin_subsurface_anisotropy'] == pytest.approx(g)
+    assert params['transmission'] == 0.
+    loaded = converter.dict_to_scene()
+    si = _hit(loaded)
+    color = mi.Color3f(.2, .6, .8)
+    assert mi.variant() == 'cuda_ad_rgb'
+    # The smooth thin glass only adds discrete events. The residual
+    # continuous density is the two diffuse lobes of the sheet.
+    forward = .7 * .5 * (1. + g)
+    for sign, weight in [(1., 1. - forward), (-1., forward)]:
+        value = si.bsdf().eval(mi.BSDFContext(), si, sign * si.wi)
+        dr.assert_allclose(value, (1. - glass) * color * weight * dr.inv_pi, atol=2.e-6)

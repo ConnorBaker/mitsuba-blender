@@ -91,3 +91,16 @@ def test_thin_glass_is_principled(hsr_cuda_scene, mi_addon):
     assert shader.inputs['IOR'].default_value == pytest.approx(1.67)
     assert shader.inputs['Transmission Weight'].default_value == 1.
     assert shader.inputs['Specular Tint'].default_value[:3] == pytest.approx([.5, .3, .2])
+
+
+def test_thin_subsurface_is_principled(hsr_cuda_scene, mi_addon):
+    import mitsuba as mi
+    props = mi.Properties('blender_principled')
+    props['cycles_tables'] = True
+    props['thin_subsurface'] = .7
+    props['thin_subsurface_anisotropy'] = -.35
+    _, shader = _import(mi_addon, props)
+    assert shader.inputs['Thin Wall'].default_value
+    assert shader.inputs['Subsurface Weight'].default_value == pytest.approx(.7)
+    assert shader.inputs['Subsurface Anisotropy'].default_value == pytest.approx(-.35)
+    assert shader.inputs['Transmission Weight'].default_value == 0.

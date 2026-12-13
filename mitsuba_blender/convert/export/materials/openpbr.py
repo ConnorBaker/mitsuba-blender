@@ -186,8 +186,22 @@ def convert_cycles_principled(ctx, ref):
         ctx, ref, transmission, params['metallic'],
         allow_thin_wall=not layered and not node.inputs['Normal'].is_linked
         and 'bump_reference' not in params)
-    if params['metallic'] != 1.0 and transmission != 1.0 and _enabled(scalar('Subsurface Weight')):
-        ctx.scene_loss('principled_subsurface', f'Node "{node.name}" needs a BSSRDF.')
+    if params['metallic'] != 1.0 and transmission != 1.0:
+        subsurface = scalar('Subsurface Weight')
+        if _enabled(subsurface):
+            # Thin Wall also affects opaque surfaces with no glass lobe.
+            # It selects a diffuse two-hemisphere model in Cycles 5.3.1.
+            sheet = thin_wall if _enabled(transmission) else scalar('Thin Wall', 0.)
+            if isinstance(sheet, dict) or not sheet:
+                ctx.scene_loss('principled_subsurface', f'Node "{node.name}" needs a BSSRDF '
+                               'or a constant Thin Wall switch.')
+            else:
+                from mitsuba.python.ad.bsdfs.blender_principled import BlenderPrincipledBSDF
+                if not getattr(BlenderPrincipledBSDF, 'supports_thin_subsurface', False):
+                    raise ConversionError('Thin Wall subsurface requires the paired '
+                                          'renderer with diffuse sheet support.')
+                params['thin_subsurface'] = subsurface
+                params['thin_subsurface_anisotropy'] = scalar('Subsurface Anisotropy')
     if _enabled(scalar('Thin Film Thickness', 0.0)):
         ctx.scene_loss('principled_thin_film', f'Node "{node.name}" needs thin-film interference.')
     if _enabled(params['anisotropic']) and node.inputs['Tangent'].is_linked:
