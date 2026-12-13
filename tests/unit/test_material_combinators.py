@@ -279,10 +279,10 @@ def test_mix_two_emissions(fresh_scene, exporter, tmp_path):
         {'type': 'rgb', 'value': pytest.approx([0.75, 0.5, 0.0])}
 
 
-def test_mix_bsdf_with_emission_falls_back(fresh_scene, exporter, tmp_path,
-                                           registry):
-    b_mat = make_material('BadMix')
+def test_mix_bsdf_with_emission(fresh_scene, exporter, tmp_path):
+    b_mat = make_material('GlowMix')
     mix = b_mat.node_tree.nodes.new('ShaderNodeMixShader')
+    mix.inputs['Fac'].default_value = 0.25
     b_mat.node_tree.links.new(add_emission(b_mat).outputs['Emission'],
                               mix.inputs[1])
     b_mat.node_tree.links.new(add_diffuse(b_mat).outputs['BSDF'],
@@ -291,7 +291,13 @@ def test_mix_bsdf_with_emission_falls_back(fresh_scene, exporter, tmp_path,
     assign_material(b_mat)
 
     ctx = exporter(tmp_path).export_ctx
-    assert ctx.data_get('mat-BadMix') == registry.ERROR_BSDF
+    bsdf = ctx.data_get('mat-GlowMix')
+    assert bsdf['type'] == 'blendbsdf'
+    assert bsdf['weight'] == pytest.approx(.25)
+    assert bsdf['bsdf1']['reflectance']['value'] == 0
+    assert bsdf['bsdf2'] == diffuse_dict([.2, .4, .6])
+    assert ctx.exported_mats['mat-GlowMix']['emitter']['radiance']['value'] == \
+        pytest.approx([1.5, .75, .375])
 
 
 def test_mix_transparent_first_exports_mask(fresh_scene, exporter, tmp_path):
