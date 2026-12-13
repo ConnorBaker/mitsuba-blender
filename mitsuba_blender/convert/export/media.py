@@ -300,6 +300,9 @@ def materialx_interior(ctx, owner, params):
     if key in ctx.volume_materials or volume_socket(owner) is not None:
         raise ConversionError('A MaterialX interior conflicts with the Blender Volume connection.')
     if ctx.use_volumes:
+        if ctx.world_medium is not None:
+            raise ConversionError('A MaterialX interior and world volume need combined '
+                                  'extinction, scattering and emission coefficients.')
         ctx.volume_materials[key] = _store(ctx, params)
     else:
         ctx.log(f'View Layer volumes are disabled. Omitting the interior of "{owner.name}".', 'INFO')

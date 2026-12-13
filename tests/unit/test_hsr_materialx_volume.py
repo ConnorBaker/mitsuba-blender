@@ -93,16 +93,22 @@ def test_subsurface_finite_slab(fog, tmp_path):
 @pytest.mark.parametrize('case,reason', [
     ('missing_units', 'scene_units_per_meter'), ('open', 'closed'),
     ('overlap', 'overlap'), ('two_media', 'conflicts with the Blender Volume'),
+    ('world', 'MaterialX interior and world volume'),
 ])
 def test_materialx_boundary_requirements(fog, tmp_path, case, reason):
     import bmesh
 
-    _, scene, _, cube = fog
+    _, scene, compat, cube = fog
     material = _solid(fog, tmp_path, units=0. if case == 'missing_units' else 100.)
     if case == 'two_media':
         tree = material.node_tree
         absorption = tree.nodes.new('ShaderNodeVolumeAbsorption')
         tree.links.new(absorption.outputs[0], tree.nodes['Material Output'].inputs['Volume'])
+    elif case == 'world':
+        tree = compat.ensure_node_tree(scene.world)
+        scatter = tree.nodes.new('ShaderNodeVolumeScatter')
+        scatter.inputs['Density'].default_value = .125
+        tree.links.new(scatter.outputs[0], tree.get_output_node('CYCLES').inputs['Volume'])
     elif case == 'overlap':
         other = cube.copy()
         scene.collection.objects.link(other)
