@@ -90,3 +90,26 @@ def convert_voronoi(ctx, ref, output):
             and params['detail'] != 0. and params['roughness'] != 0.):
         raise ConversionError('Fractal Voronoi position and edge outputs need nonzero lacunarity.')
     return params
+
+
+@texture_converter('TEX_GABOR')
+def convert_gabor(ctx, ref, output):
+    fields._require('blender_gabor')
+    node = ref.node
+    channel = output.identifier.lower()
+    if channel not in ('value', 'phase', 'intensity') or node.gabor_type not in ('2D', '3D'):
+        raise ConversionError(f'Unsupported Gabor shader {node.gabor_type!r} {output.identifier!r}.')
+    dim = int(node.gabor_type[0])
+    params = {'type': 'blender_gabor', 'dimensions': dim, 'channel': channel,
+              'vector': fields._procedural_coordinate(ctx, ref)}
+    _scalars(ctx, ref, params, ('Scale', 'Frequency', 'Anisotropy'))
+    # Blender displays both sockets as "Orientation". The identifiers
+    # distinguish an angle in radians from a signed direction vector.
+    orientation = next((s for s in node.inputs if s.identifier == f'Orientation {dim}D'), None)
+    if orientation is None:
+        raise ConversionError(f'Gabor shader is missing Orientation {dim}D.')
+    if dim == 2:
+        params['orientation'] = eval_float(ctx, orientation, stack=ref.stack)
+    else:
+        params['orientation'] = fields.vector(ctx, orientation, ref.stack)
+    return params

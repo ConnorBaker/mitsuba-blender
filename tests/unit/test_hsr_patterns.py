@@ -157,3 +157,31 @@ def test_voronoi_collapsed_octave(hsr_cuda_scene, tmp_path):
     node.inputs['Detail'].default_value = 0.
     field, _ = _evaluate(exporter, tmp_path, node, shader, 'Distance')
     assert np.all(np.isfinite(field))
+
+
+@pytest.mark.parametrize('output', ['Value', 'Phase', 'Intensity'])
+@pytest.mark.parametrize('dimension', ['2D', '3D'])
+def test_gabor(hsr_cuda_scene, tmp_path, dimension, output):
+    import mitsuba as mi
+    exporter, scene = hsr_cuda_scene
+    mat, shader = _surface(scene)
+    tree = mat.node_tree
+    node = tree.nodes.new('ShaderNodeTexGabor')
+    node.gabor_type = dimension
+    node.inputs['Scale'].default_value = 1.75
+    node.inputs['Anisotropy'].default_value = .375
+    angle = next(s for s in node.inputs if s.identifier == f'Orientation {dimension}')
+    angle.default_value = -.5 if dimension == '2D' else (-.25, .5, .125)
+    uvw = tree.nodes.new('ShaderNodeTexCoord')
+    tree.links.new(uvw.outputs['Generated'], node.inputs['Frequency'])
+    values, params = _evaluate(exporter, tmp_path, node, shader, output)
+    assert mi.variant() == 'cuda_ad_rgb'
+    assert params['type'] == 'blender_gabor' and params['dimensions'] == int(dimension[0])
+    assert params['anisotropy'] == .375 and params['scale'] == 1.75
+    assert isinstance(params['frequency'], dict)
+    if dimension == '2D':
+        assert params['orientation'] == -.5
+    else:
+        np.testing.assert_allclose(params['orientation']['value'], [-.25, .5, .125])
+    assert np.all(np.isfinite(values))
+    np.testing.assert_allclose(values, values[0])
