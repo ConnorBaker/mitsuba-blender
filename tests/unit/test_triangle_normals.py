@@ -79,7 +79,7 @@ def test_sharp_and_smooth_triangles(hsr_cuda_scene, tmp_path, render, triangles,
     converter = _export(exporter, tmp_path, render=render)
     with converter.bound_scene() as loaded:
         for p, ng, ns, uv, tint in probes:
-            ray = mi.Ray3f(mi.Point3f(p[0], p[1], 3.), mi.Vector3f(0., 0., -1.))
+            ray = mi.Ray3f(mi.Point3f(float(p[0]), float(p[1]), 3.), mi.Vector3f(0., 0., -1.))
             si = loaded.ray_intersect(ray)
             assert dr.all(si.is_valid())
             color = si.shape.eval_attribute_3('vertex_Tint', si)

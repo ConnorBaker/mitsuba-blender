@@ -73,7 +73,7 @@ def test_mirrored_named_uv(hsr_cuda_scene, tmp_path, render, quad, convention):
             mapped = (.3 * t + ymap * side * np.cross(n, t) + .86 * n) / scale
             mapped /= np.linalg.norm(mapped)
             for face in (-1., 1.):
-                ray = mi.Ray3f(mi.Point3f(x, y, face), mi.Vector3f(0., 0., -face))
+                ray = mi.Ray3f(mi.Point3f(float(x), float(y), face), mi.Vector3f(0., 0., -face))
                 si = loaded.ray_intersect(ray)
                 assert dr.all(si.is_valid())
                 np.testing.assert_allclose(np.array(si.uv).ravel(), center[:2], atol=3e-6)
