@@ -492,3 +492,105 @@ def test_ies_profile_on_area_light_uses_axis_value(fresh_scene, export_ctx,
         pytest.approx([radiance] * 3, rel=1e-4)
     assert any('along the light axis' in m for level, m in log_capture
                if level == 'WARN')
+
+
+@pytest.mark.parametrize('kelvin', [500., 800., 965., 1449., 2500., 3315., 6365., 12000., 20000.])
+def test_blackbody_node_matches_blender(fresh_scene, export_ctx, lights, kelvin):
+    obj = make_light('POINT', energy=4.0 * math.pi, shadow_soft_size=0.0,
+                     use_temperature=True, temperature=kelvin)
+    # Let RNA apply its own bounds and use Blender's native color conversion as oracle.
+    kelvin = obj.data.temperature
+    expected = tuple(obj.data.temperature_color)
+    obj.data.use_temperature = False
+    tree, emission = light_nodes(obj)
+    blackbody = tree.nodes.new('ShaderNodeBlackbody')
+    value = tree.nodes.new('ShaderNodeValue')
+    value.outputs[0].default_value = kelvin
+    tree.links.new(value.outputs[0], blackbody.inputs['Temperature'])
+    tree.links.new(blackbody.outputs[0], emission.inputs['Color'])
+    params = lights.convert_light(export_ctx, obj)
+    np.testing.assert_allclose(params['intensity']['value'], expected, atol=1.0e-5)
+
+
+@pytest.mark.parametrize('kind', ['POINT', 'SPOT', 'SUN', 'AREA'])
+def test_light_properties_multiply_node_strength(fresh_scene, export_ctx, lights, kind):
+    obj = make_light(kind, energy=1.0, exposure=-1.0, color=(1.0, 0.5, 0.75),
+                     use_temperature=True, temperature=2600., normalize=False,
+                     scale=(2.0, 3.0, 1.0))
+    data = obj.data
+    _, emission = light_nodes(obj)
+    emission.inputs['Strength'].default_value = 4.0
+    if kind == 'AREA':
+        data.shape = 'ELLIPSE'
+        data.size, data.size_y = 4.0, 6.0
+    elif kind == 'SUN':
+        data.angle = 0.2
+    else:
+        data.shadow_soft_size = 0.0
+    params = lights.convert_light(export_ctx, obj)
+    power = 2.0 * np.array(data.color) * np.array(data.temperature_color)
+    if kind == 'AREA':
+        actual = params['emitter']['radiance']['value']
+        expected = power / math.pi
+    elif kind == 'SUN':
+        actual = params['irradiance']['value']
+        expected = power * math.pi * math.sin(0.1)**2
+    else:
+        actual = params['intensity']['value']
+        expected = power / math.pi
+    np.testing.assert_allclose(actual, expected, rtol=2.e-6)
+
+
+@pytest.mark.parametrize('kind', ['POINT', 'SPOT', 'AREA'])
+def test_angular_light_on_gpu(hsr_cuda_scene, lights, kind):
+    import mitsuba as mi
+    exporter, _ = hsr_cuda_scene
+    ctx = exporter.export_context.ExportContext()
+    ctx.axis_mat = Matrix.Identity(4)
+    ctx.fail_on_scene_loss = True
+    obj = make_light(kind, energy=4.0 * math.pi, location=(0, 0, 2))
+    if kind == 'AREA':
+        obj.data.size = 2.0
+        obj.data.spread = math.pi / 2
+        expected = 1.0 / (1.0 - math.pi / 4)
+    else:
+        obj.data.shadow_soft_size = 0.5
+        obj.data.use_soft_falloff = False
+        if kind == 'SPOT':
+            obj.data.spot_size = math.pi / 2
+            obj.data.spot_blend = 0.5
+        expected = 4.0 / math.pi
+    params = lights.convert_light(ctx, obj)
+    scene = mi.load_dict({'type': 'scene', 'lamp': params})
+    # A primary ray on the centerline sees unit angular attenuation
+    # (times the normalized area spread for a flat lamp).
+    si = scene.ray_intersect(mi.Ray3f([0, 0, 0], [0, 0, 1]))
+    lamp = scene.emitters()[0]
+    np.testing.assert_allclose(np.asarray(lamp.eval(si)), expected, rtol=2.e-5)
+    if kind == 'AREA':
+        direction = np.array([2., 0., 1.]) / math.sqrt(5.)
+        si = scene.ray_intersect(mi.Ray3f([-4, 0, 0], direction))
+        np.testing.assert_allclose(np.asarray(lamp.eval(si)), 0., atol=1.e-6)
+    if kind == 'SPOT':
+        si = scene.ray_intersect(mi.Ray3f([-2, 0, 2], [1, 0, 0]))
+        np.testing.assert_allclose(np.asarray(lamp.eval(si)), 0., atol=1.e-6)
+
+
+def test_light_loss_reaches_strict_caller(fresh_scene, export_ctx, lights, mi_addon,
+                                         monkeypatch):
+    module = importlib.import_module(f'{mi_addon}.io.exporter.export_context')
+    monkeypatch.delenv('MITSUBA_BLENDER_ALLOW_LOSS', raising=False)
+    export_ctx.fail_on_scene_loss = True
+    obj = make_light('AREA', energy=10.)
+    tree, emission = light_nodes(obj)
+    noise = tree.nodes.new('ShaderNodeTexNoise')
+    tree.links.new(noise.outputs['Color'], emission.inputs['Color'])
+    instance = types.SimpleNamespace(object=obj, matrix_world=obj.matrix_world)
+    with pytest.raises(module.ExportLoss, match='light_node'):
+        lights.export_light(export_ctx, instance)
+    monkeypatch.setenv('MITSUBA_BLENDER_ALLOW_LOSS', 'light_node')
+    lights.export_light(export_ctx, instance)
+    assert export_ctx.accepted_losses == {'light_node': 1}
+    obj.data.use_shadow = False
+    with pytest.raises(module.ExportLoss, match='light_shadow'):
+        lights.export_light(export_ctx, instance)

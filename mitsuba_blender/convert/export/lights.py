@@ -131,6 +131,9 @@ def ies_light_properties(profile):
 
 def _gray(rgb):
     '''Cycles converts colors to floats by their luminance.'''
+    if rgb[0] == rgb[1] == rgb[2]:
+        # Preserve float socket values exactly, including Blackbody knots.
+        return rgb[0]
     return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
 
 
@@ -186,6 +189,9 @@ def _socket_value(export_ctx, b_light, matrix_world, socket, ies=None):
                              node.inputs[0], ies)
     elif kind in ('ShaderNodeValue', 'ShaderNodeRGB'):
         return _rgb(output.default_value)
+    elif kind == 'ShaderNodeBlackbody':
+        from .blackbody import scene_linear
+        return scene_linear(_gray(value('Temperature')))
     elif kind == 'ShaderNodeTexIES':
         strength = _gray(value('Strength'))
         profile = _ies_profile(export_ctx, b_light, node)
@@ -198,24 +204,26 @@ def _socket_value(export_ctx, b_light, matrix_world, socket, ies=None):
             reason = 'only one IES profile per light is supported'
         else:
             reason = 'only point and spot lights can carry an IES profile'
-        export_ctx.log(f'Light "{b_light.name_full}": {reason}. Using the '
-                       'value of the profile along the light axis.', 'WARN')
+        export_ctx.scene_loss('light_ies', f'Light "{b_light.name_full}": {reason}. '
+                              'Using the profile along the light axis.')
         return _rgb(strength * light_direction_factor(profile, (0, 0, -1)))
     elif kind == 'ShaderNodeLightFalloff':
         strength, smooth = _gray(value('Strength')), _gray(value('Smooth'))
         # Cycles ignores the node for distant lights
-        if b_light.data.type == 'SUN':
+        if (b_light.data.type == 'SUN' or
+                (output.identifier == 'Quadratic' and smooth <= 0.0)):
             return _rgb(strength)
         distance = _falloff_distance(export_ctx, b_light, matrix_world)
         if distance is None:
-            export_ctx.log(f'Light "{b_light.name_full}": no surface found '
-                           'along the light axis to evaluate its Light Falloff '
-                           'node. Ignoring the falloff.', 'WARN')
+            export_ctx.scene_loss('light_falloff', f'Light "{b_light.name_full}": '
+                                  'no surface found along the light axis. '
+                                  'Ignoring the falloff.')
             return _rgb(strength)
         # Mitsuba's emitters cannot vary with the distance to the shaded
         # point, so the node is evaluated at the distance to the lit surface
-        export_ctx.log(f'Light "{b_light.name_full}": evaluating its Light '
-                       f'Falloff node at a distance of {distance:.3g}.', 'INFO')
+        export_ctx.scene_loss('light_falloff', f'Light "{b_light.name_full}": '
+                              'evaluating its Light Falloff node at a '
+                              f'distance of {distance:.3g}.')
         exponent = {'Quadratic': 0, 'Linear': 1, 'Constant': 2}[output.identifier]
         strength *= distance ** exponent
         if smooth > 0.0:
@@ -225,9 +233,9 @@ def _socket_value(export_ctx, b_light, matrix_world, socket, ies=None):
         fac = min(max(_gray(value('Fac')), 0.0), 1.0)
         color = node.color_ramp.evaluate(fac)
         return _rgb(color[3]) if output.identifier == 'Alpha' else _rgb(color)
-    export_ctx.log(f'Light "{b_light.name_full}": node "{node.name}" in its node '
-                   'tree is not supported. Using the default value of the '
-                   f'socket "{socket.name}" it feeds.', 'WARN')
+    export_ctx.scene_loss('light_node', f'Light "{b_light.name_full}": node '
+                          f'"{node.name}" is unsupported. Using the default '
+                          f'value of the socket "{socket.name}" it feeds.')
     return default
 
 
@@ -243,9 +251,9 @@ def light_node_factor(export_ctx, b_light, matrix_world, ies=None):
         return (1.0, 1.0, 1.0)
     shader = output.inputs['Surface'].links[0].from_node
     if shader.bl_idname != 'ShaderNodeEmission':
-        export_ctx.log(f'Light "{b_light.name_full}": only an Emission shader '
-                       'is supported in light node trees. Ignoring the node '
-                       'tree.', 'WARN')
+        export_ctx.scene_loss('light_shader', f'Light "{b_light.name_full}": '
+                              'only an Emission shader is supported in light '
+                              'node trees. Ignoring the node tree.')
         return (1.0, 1.0, 1.0)
     color = _socket_value(export_ctx, b_light, matrix_world,
                           shader.inputs['Color'], ies)
@@ -270,10 +278,10 @@ def _cycles_light(export_ctx, b_light, matrix_world, color, profile):
     light with an IES profile carries the resampled table and its local
     frame, in which the shape evaluates the profile.'''
     data = b_light.data
-    if not getattr(data, 'use_soft_falloff', True):
-        export_ctx.log(f'Light "{b_light.name_full}" has "Soft Falloff" '
-                       'disabled. It is exported as if it were enabled.',
-                       'WARN')
+    if not getattr(data, 'use_soft_falloff', True) and data.shadow_soft_size > 0.0:
+        export_ctx.scene_loss('light_sphere', f'Light "{b_light.name_full}" '
+                              'needs a sphere with angular emission. '
+                              'Approximating it with a facing disk.')
     radius = data.shadow_soft_size
     if radius <= 0.0:
         export_ctx.log(f'Light "{b_light.name_full}": only lights with a '
@@ -293,8 +301,43 @@ def _cycles_light(export_ctx, b_light, matrix_world, color, profile):
     return light
 
 
+def _supports_lamp():
+    import mitsuba as mi
+    return not mi.variant().startswith('scalar') and not mi.is_polarized
+
+
+def _sphere_light(export_ctx, data, matrix_world, color):
+    """Cycles uses a sphere for a bulb with Soft Falloff disabled."""
+    radius = data.shadow_soft_size
+    radiance = _colored(power_to_radiance(data.energy, sphere_area(radius)), color)
+    lamp = {'type': 'area', 'radiance': export_ctx.spectrum(radiance)}
+    transform = export_ctx.transform_matrix(matrix_world)
+    if data.type == 'SPOT':
+        cosine = math.cos(data.spot_size / 2.0)
+        width = (1.0 - cosine) * data.spot_blend
+        flip = Matrix.Rotation(math.pi, 4, 'X')
+        lamp.update({
+            'type': 'blender_lamp',
+            'mode': 'SPOT',
+            'to_object': export_ctx.transform_matrix(matrix_world @ flip).inverse(),
+            'cos_half_spot_angle': cosine,
+            # Keep the hard edge finite, including when written to XML.
+            'spot_smooth': 1.0 / max(width, 1.e-30),
+        })
+    return {
+        'type': 'sphere',
+        'center': list(transform.translation()),
+        'radius': radius,
+        'bsdf': {'type': 'null'},
+        'emitter': lamp,
+    }
+
+
 def _convert_point(export_ctx, b_light, matrix_world, color, profile=None):
     data = b_light.data
+    if (data.shadow_soft_size > 0.0 and profile is None and
+            not getattr(data, 'use_soft_falloff', True)):
+        return _sphere_light(export_ctx, data, matrix_world, color)
     if data.shadow_soft_size > 0.0 or profile is not None:
         return _cycles_light(export_ctx, b_light, matrix_world, color,
                              profile)
@@ -309,6 +352,9 @@ def _convert_point(export_ctx, b_light, matrix_world, color, profile=None):
 
 def _convert_spot(export_ctx, b_light, matrix_world, color, profile=None):
     data = b_light.data
+    if (data.shadow_soft_size > 0.0 and profile is None and
+            not getattr(data, 'use_soft_falloff', True) and _supports_lamp()):
+        return _sphere_light(export_ctx, data, matrix_world, color)
     if data.shadow_soft_size > 0.0 or profile is not None:
         light = _cycles_light(export_ctx, b_light, matrix_world, color,
                               profile)
@@ -374,13 +420,25 @@ def _convert_area(export_ctx, b_light, matrix_world, color):
         area = math.pi / 4.0 * (size_x * sx) * (size_y * sy)
     if area == 0.0:
         raise ConversionError('the area light is degenerate')
-    if data.spread < math.pi - 1e-5:
-        export_ctx.log(f'Light "{b_light.name_full}" has a spread angle, '
-                       'which Mitsuba does not support. Ignoring it.', 'WARN')
-
     # Mitsuba rectangles and disks span [-1, 1] locally
     local = Matrix.Diagonal((size_x / 2.0, size_y / 2.0, 1.0)).to_4x4()
     radiance = _colored(power_to_radiance(data.energy, area), color)
+    emitter = {'type': 'area', 'radiance': export_ctx.spectrum(radiance)}
+    if data.spread < math.pi - 1e-6:
+        if not _supports_lamp() or data.spread <= 0.0:
+            export_ctx.scene_loss('light_spread', f'Light "{b_light.name_full}": '
+                                  'this variant cannot sample the requested spread. '
+                                  'Using 180 degrees.')
+        else:
+            # See AreaLight::copy_to_kernel. For very small a, subtracting
+            # tan(a) - a loses precision. Cycles uses its leading term.
+            a = data.spread * 0.5
+            tangent = math.tan(a)
+            emitter.update({
+                'type': 'blender_lamp', 'mode': 'AREA_SPREAD',
+                'tan_half_spread': tangent,
+                'normalize_spread': 1.0 / (tangent - a) if a > 0.05 else 3.0 / a**3,
+            })
     # Cycles area lights emit from their front side only and never occlude:
     # shadow rays ignore them, and other rays collect their emission and
     # continue. A one-sided emitter on a null BSDF behaves the same way.
@@ -389,10 +447,7 @@ def _convert_area(export_ctx, b_light, matrix_world, color):
         # Blender area lights emit along -Z, Mitsuba shapes along +Z
         'flip_normals': True,
         'to_world': export_ctx.transform_matrix(matrix_world @ local),
-        'emitter': {
-            'type': 'area',
-            'radiance': export_ctx.spectrum(radiance),
-        },
+        'emitter': emitter,
         'bsdf': {'type': 'null'},
     }
 
@@ -474,8 +529,26 @@ def convert_light(export_ctx, b_light, matrix_world=None):
         return None
     # Only the cycles_lights shape evaluates IES profiles per direction
     ies = [] if b_light.data.type in ('POINT', 'SPOT') else None
+    data = b_light.data
     factor = light_node_factor(export_ctx, b_light, matrix_world, ies)
-    color = [c * f for c, f in zip(b_light.data.color, factor)]
+    # Cycles applies both the light properties and its emission node tree.
+    gain = 2.0 ** float(getattr(data, 'exposure', 0.0))
+    if not getattr(data, 'normalize', True):
+        # Light.area() implements BKE_light_area, including the special
+        # cases for sun disks, zero-radius lights and scaled ellipses.
+        if hasattr(data, 'area'):
+            gain *= data.area(matrix_world=matrix_world)
+        else:
+            export_ctx.scene_loss('light_normalization', f'Light "{data.name}": '
+                                  'this Blender has no Light.area(). Using normalized power.')
+    temperature = (data.temperature_color if getattr(data, 'use_temperature', False)
+                   else (1.0, 1.0, 1.0))
+    color = [gain * c * f * t for c, f, t in zip(data.color, factor, temperature)]
+    if not getattr(data, 'use_shadow', True):
+        export_ctx.scene_loss('light_shadow', f'Light "{data.name}" has shadows '
+                              'disabled. Mitsuba will cast shadows.')
+    if data.energy < 0.0 or any(c < 0 or not math.isfinite(c) for c in color):
+        raise ConversionError('negative or nonfinite light emission is unsupported')
     if max(color) <= 0.0:
         export_ctx.log(f'Light "{b_light.name_full}" emits nothing through its '
                        'node tree. Skipping it.', 'INFO')
@@ -499,14 +572,17 @@ def convert_light(export_ctx, b_light, matrix_world=None):
 
 def export_light(export_ctx, light_instance):
     '''Convert a depsgraph light instance and add it to the scene dict.
-    Never raises: failures produce a warning and the light is skipped.'''
+    In strict mode, never silently skip an unsupported light.'''
+    from ...io.exporter.export_context import ExportLoss
     b_light = light_instance.object
     try:
         params = convert_light(export_ctx, b_light,
                                light_instance.matrix_world.copy())
+    except ExportLoss:
+        raise
     except Exception as e:
-        export_ctx.log(f'Failed to export light "{b_light.name_full}": {e}. '
-                       'Skipping it.', 'WARN')
+        export_ctx.scene_loss('light_dropped', f'Failed to export light '
+                              f'"{b_light.name_full}": {e}. Skipping it.')
         return
     if params is None:
         return
