@@ -28,7 +28,30 @@ class Grid:
     color: str = ''
     sources: list = field(default_factory=list)
     closures: int = 0
-    coefficients: tuple[Source, Source] | None = None
+    absorption: list[Source] = field(default_factory=list)
+    scattering: list[Source] = field(default_factory=list)
+
+    def add(self, a, s):
+        if a.color.any() or s.color.any():
+            self.closures += 1
+        if a.color.any():
+            self.absorption.append(a)
+        if s.color.any():
+            self.scattering.append(s)
+
+    def share_density(self):
+        """Use one density and a constant albedo whenever they factor exactly."""
+        fields = {(term.attribute, term.rgb) for term in self.absorption + self.scattering}
+        if len(fields) == 1:
+            self.density, self.density_rgb = fields.pop()
+            self.absorption.clear()
+            self.scattering.clear()
+
+    @property
+    def coefficients(self):
+        if self.absorption or self.scattering:
+            return self.absorption, self.scattering
+        return None
 
     def attributes(self, scale):
         fields = {}
@@ -39,7 +62,7 @@ class Grid:
                 raise ValueError('A volume attribute cannot supply both scalar and RGB data.')
 
         if self.coefficients:
-            for source in self.coefficients:
+            for source in self.absorption + self.scattering:
                 require(source.attribute, source.rgb)
         elif scale:
             require(self.density, self.density_rgb)
@@ -139,14 +162,20 @@ def _radiance(t, source, fit, rec709_to_scene):
     return color * ((5.670373e-14 / math.pi) * intensity)[..., None]
 
 
+def coefficient_channels(terms):
+    return max((term.channels for term in terms), default=1)
+
+
 def coefficient_grids(pair, data, shape, regions):
     """Normalize independent absorption and scattering with one physical scale."""
     grids = {}
-    for name, term in zip(('sigma_a', 'sigma_s'), pair):
-        array = np.zeros((*shape, term.channels), dtype=np.float32)
-        field = data[term.attribute][0]
-        gain = np.asarray(term.color[:term.channels], dtype=np.float32)
-        np.multiply(field, gain, out=array[regions[term.attribute]])
+    for name, terms in zip(('sigma_a', 'sigma_s'), pair):
+        channels = coefficient_channels(terms)
+        array = np.zeros((*shape, channels), dtype=np.float32)
+        for term in terms:
+            field = data[term.attribute][0]
+            gain = np.asarray(term.color[:channels], dtype=np.float32)
+            array[regions[term.attribute]] += field * gain
         grids[name] = array
     return _normalize_coefficients(grids)
 

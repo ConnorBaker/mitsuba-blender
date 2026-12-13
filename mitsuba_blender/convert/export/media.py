@@ -19,7 +19,8 @@ from mathutils.bvhtree import BVHTree
 from ._identity import material_id
 from ._placement import material_scope
 from ._phase import translate as translate_phase
-from ._volume_grid import Grid, Source, add_world, coefficient_grids, emission_grid, lattice
+from ._volume_grid import (Grid, Source, add_world, coefficient_channels,
+                           coefficient_grids, emission_grid, lattice)
 
 from .. import ConversionError
 from ...compat import uses_nodes
@@ -97,14 +98,6 @@ def _grid_term(ctx, ref, name):
     return '', False, _constant(ctx, ref, name)
 
 
-def _bind_density(grid, name, rgb=False):
-    if not name:
-        raise ConversionError('OpenVDB requires one named density attribute.')
-    if grid.density and (grid.density, grid.density_rgb) != (name, rgb):
-        raise ConversionError('Mixed volume closures need a shared density field.')
-    grid.density, grid.density_rgb = name, rgb
-
-
 def _grid_coefficients(ctx, ref, grid, factor):
     coeffs = []
     for name in ('Absorption Coefficients', 'Scatter Coefficients', 'Emission Coefficients'):
@@ -117,23 +110,16 @@ def _grid_coefficients(ctx, ref, grid, factor):
     (an, ar, a), (sn, sr, s), (en, er, e) = coeffs
     if e.any():
         grid.sources.append(Source(en, e * factor, rgb=er))
-    if a.any() or s.any():
-        grid.closures += 1
-        if a.any() and s.any() and (an, ar) != (sn, sr):
-            # A ratio of filtered fields differs from a filtered ratio.
-            # Preserve both fields and let the medium sum them after lookup.
-            grid.coefficients = (Source(an, a * factor, rgb=ar), Source(sn, s * factor, rgb=sr))
-        elif a.any():
-            _bind_density(grid, an, ar)
-        else:
-            _bind_density(grid, sn, sr)
+    grid.add(Source(an, a * factor, rgb=ar), Source(sn, s * factor, rgb=sr))
     return a, s
 
 
-def _grid_sources(ctx, ref, grid, factor):
-    strength_attr, _, scale = _grid_term(ctx, ref, 'Emission Strength')
+def _grid_light(ctx, ref, grid, factor, prefix):
+    strength_attr, _, scale = _grid_term(ctx, ref, prefix + 'Strength')
+    if not prefix and scale < 0.:
+        raise ConversionError('Negative emission strength cannot be transported.')
     if scale > 0.:
-        color_attr, rgb, color = _grid_term(ctx, ref, 'Emission Color')
+        color_attr, rgb, color = _grid_term(ctx, ref, prefix + 'Color')
         if np.any(color < 0.):
             raise ConversionError('Negative volume emission coefficients cannot be transported.')
         if color.any():
@@ -143,6 +129,10 @@ def _grid_sources(ctx, ref, grid, factor):
             if not name:
                 raise ConversionError('OpenVDB emission needs a density grid or another attribute.')
             grid.sources.append(Source(name, color * (scale * factor), rgb=rgb))
+
+
+def _grid_sources(ctx, ref, grid, factor):
+    _grid_light(ctx, ref, grid, factor, 'Emission ')
     intensity = _constant(ctx, ref, 'Blackbody Intensity')
     if intensity <= 0.:
         return
@@ -193,10 +183,6 @@ def _coefficient_terms(ctx, socket, stack, factor, grid):
             yield from _coefficient_terms(ctx, branch, group, factor * w, grid)
         return
 
-    if grid and kind not in {'ShaderNodeVolumePrincipled', 'ShaderNodeVolumeAbsorption',
-                             'ShaderNodeVolumeScatter', 'ShaderNodeVolumeCoefficients'}:
-        raise ConversionError(f'Unsupported OpenVDB closure {kind!r}.')
-
     def read(name):
         return _constant(ctx, ref, name)
 
@@ -206,7 +192,10 @@ def _coefficient_terms(ctx, socket, stack, factor, grid):
     thermal = np.zeros(3)
     if kind == 'ShaderNodeEmission':
         a, s = np.zeros(3), np.zeros(3)
-        e = read('Strength') * read('Color')
+        if grid:
+            _grid_light(ctx, ref, grid, factor, '')
+        else:
+            e = read('Strength') * read('Color')
     elif kind == 'ShaderNodeVolumeCoefficients':
         if grid:
             a, s = _grid_coefficients(ctx, ref, grid, factor)
@@ -220,13 +209,15 @@ def _coefficient_terms(ctx, socket, stack, factor, grid):
         if grid:
             density_input, _, strength = _grid_term(ctx, ref, 'Density')
             density = max(0., strength)
-            if density:
-                grid.closures += 1
-                if density_input or kind != 'ShaderNodeVolumePrincipled':
-                    _bind_density(grid, density_input)
         else:
             density = max(0., read('Density'))
-        color = read('Color')
+        color_field = ''
+        if grid and kind == 'ShaderNodeVolumePrincipled':
+            color_field, rgb, color = _grid_term(ctx, ref, 'Color')
+            if color_field and not rgb:
+                raise ConversionError('Linked OpenVDB albedo requires an RGB field.')
+        else:
+            color = read('Color')
         if kind == 'ShaderNodeVolumeAbsorption':
             a, s = (1. - color) * density, np.zeros(3)
         elif kind == 'ShaderNodeVolumeScatter':
@@ -248,6 +239,10 @@ def _coefficient_terms(ctx, socket, stack, factor, grid):
                 attr = slot.default_value
                 if slot.is_linked or (not grid and name == 'Color Attribute' and attr):
                     raise ConversionError(f'Unsupported volume attribute {name!r}.')
+                if grid and name == 'Color Attribute' and color_field:
+                    if attr:
+                        raise ConversionError('OpenVDB color cannot multiply two fields.')
+                    attr = color_field
                 if grid and density and name == 'Color Attribute' and attr:
                     # With black absorption color, sigma_t = density and
                     # sigma_s = density * filtered albedo. The two Cycles
@@ -259,11 +254,15 @@ def _coefficient_terms(ctx, socket, stack, factor, grid):
                     if grid and density:
                         if density_input and attr:
                             raise ConversionError('OpenVDB density cannot multiply two fields.')
-                        _bind_density(grid, attr or density_input)
+                        density_input = attr or density_input
                     if not grid and attr not in ('', 'density'):
                         raise ConversionError(f'Unknown volume density attribute {attr!r}.')
             a = np.maximum(1. - color, 0.) * np.maximum(1. - absorb, 0.) * density
             s = color * density
+        if grid and density:
+            if not density_input:
+                raise ConversionError('OpenVDB requires one named density attribute.')
+            grid.add(Source(density_input, a * factor), Source(density_input, s * factor))
     else:
         raise ConversionError(f'Unsupported volume closure {kind!r}.')
     if np.any(a < 0.) or np.any(s < 0.) or np.any(e < 0.):
@@ -284,8 +283,10 @@ def _transport_terms(ctx, socket, grid=None):
         absorption += a
         scattering += s
         emission += e
-    if grid and (grid.color or grid.coefficients) and grid.closures > 1:
-        raise ConversionError('Spatial OpenVDB albedo requires a single extinction closure.')
+    if grid:
+        if grid.color and grid.closures > 1:
+            raise ConversionError('Spatial OpenVDB albedo requires a single extinction closure.')
+        grid.share_density()
     if emission.any() or (grid and grid.sources):
         import mitsuba as mi
         if not hasattr(mi.Medium, 'has_emission'):
@@ -596,7 +597,7 @@ def _volume_fields(obj, grid, sigma_t, albedo, *, with_world=False):
     scale = float(sigma_t.max())
     color = grid.density_rgb or not np.all(sigma_t == sigma_t[0])
     attributes = grid.attributes(scale)
-    channels = (sum(term.channels for term in grid.coefficients)
+    channels = (sum(map(coefficient_channels, grid.coefficients))
                 if grid.coefficients else (3 if color else 1) + 3 * bool(grid.color))
     if with_world:
         # World extinction can turn even a scalar density into two RGB grids.

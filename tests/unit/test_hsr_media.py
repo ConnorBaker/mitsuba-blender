@@ -602,7 +602,8 @@ def _vdb_expected_source():
 
 @pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')
 @pytest.mark.parametrize('method', ['LINEAR', 'CUBIC'])
-def test_openvdb_independent_fields(fog, tmp_path, method):
+@pytest.mark.parametrize('binding', ['named', 'linked'])
+def test_openvdb_independent_fields(fog, tmp_path, method, binding):
     import mitsuba as mi
     assert mi.variant() == 'cuda_ad_rgb'
     _, scene, _, _ = fog
@@ -621,7 +622,17 @@ def test_openvdb_independent_fields(fog, tmp_path, method):
     node.inputs['Blackbody Tint'].default_value = (1., .65, .75, 1.)
     node.inputs['Emission Color'].default_value = (.2, .5, .9, 1.)
     tree = node.id_data
-    field = tree.nodes.new('ShaderNodeVolumeInfo').outputs['Flame']
+    info = tree.nodes.new('ShaderNodeVolumeInfo')
+    field = info.outputs['Flame']
+    if binding == 'linked':
+        color = tree.nodes.new('ShaderNodeVectorMath')
+        color.operation = 'MULTIPLY'
+        color.inputs[1].default_value = (.9, .75, .5)
+        tree.links.new(info.outputs['Color'], color.inputs[0])
+        tree.links.new(color.outputs['Vector'], node.inputs['Color'])
+        with pytest.raises(Exception, match='color cannot multiply two fields'):
+            _export(fog, tmp_path / 'double')
+        node.inputs['Color Attribute'].default_value = ''
     mul = tree.nodes.new('ShaderNodeMath')
     mul.operation = 'MULTIPLY'
     mul.inputs[1].default_value = 2.25
@@ -823,6 +834,60 @@ def test_openvdb_density_link(fog, tmp_path, kind):
     assert params['scale'] == pytest.approx(1.5)
     assert params['albedo'] == (1. if kind == 'Scatter' else 0.)
     assert len(converter.dict_to_scene().shapes()) == 1
+
+
+@pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')
+@pytest.mark.parametrize('method', ['LINEAR', 'CUBIC'])
+@pytest.mark.parametrize('kind', ['Absorption', 'Scatter'])
+def test_openvdb_mixed_closures(fog, tmp_path, method, kind):
+    """Mix different density fields, then add an independently bound emitter."""
+    import mitsuba as mi
+    _, scene, _, _ = fog
+    original = _grid(fog, 'OBJECT')
+    tree = original.id_data
+    tree.nodes.remove(original)
+    obj, = (o for o in scene.objects if o.type == 'VOLUME')
+    obj.material_slots[0].material.cycles.volume_interpolation = method
+    info = tree.nodes.new('ShaderNodeVolumeInfo')
+    left = tree.nodes.new('ShaderNodeVolumeAbsorption')
+    right = tree.nodes.new('ShaderNodeVolume' + kind)
+    left.inputs['Color'].default_value = (.25, .5, .75, 1.)
+    right.inputs['Color'].default_value = (.75, .25, .5, 1.)
+    tree.links.new(info.outputs['Density'], left.inputs['Density'])
+    tree.links.new(info.outputs['Flame'], right.inputs['Density'])
+    mixture = tree.nodes.new('ShaderNodeMixShader')
+    mixture.inputs[0].default_value = .4
+    tree.links.new(left.outputs[0], mixture.inputs[1])
+    tree.links.new(right.outputs[0], mixture.inputs[2])
+    source = tree.nodes.new('ShaderNodeEmission')
+    source.inputs['Color'].default_value = (.2, .5, .8, 1.)
+    tree.links.new(info.outputs['Temperature'], source.inputs['Strength'])
+    combined = tree.nodes.new('ShaderNodeAddShader')
+    tree.links.new(mixture.outputs[0], combined.inputs[0])
+    tree.links.new(source.outputs[0], combined.inputs[1])
+    tree.links.new(combined.outputs[0], tree.get_output_node('CYCLES').inputs['Volume'])
+    converter = _export(fog, tmp_path)
+    x = np.array([-3., -2.5, -2., -1.5, -1., -.5, 0., .25, .5, 1.])
+    sample = _vdb_interaction(mi, converter, obj, x)
+    kernel = _vdb_samples(x, method)
+    absorb = (.6 * (kernel @ [0., .25, 0., 2., 0.]))[:, None] * [.75, .5, .25]
+    second = (.4 * (kernel @ [.5, 0., 0., .25, 1.5]))[:, None]
+    scatter = np.zeros_like(absorb)
+    if kind == 'Scatter':
+        scatter = second * [.75, .25, .5]
+    else:
+        absorb += second * [.25, .75, .5]
+    source = (kernel @ [0., 0., .25, .625, 1.])[:, None] * [.2, .5, .8]
+    loaded = converter.dict_to_scene()
+    xml = tmp_path / 'mixture.xml'
+    converter.dict_to_xml(str(xml))
+    for target in (loaded, mi.load_file(str(xml))):
+        m = target.shapes()[0].interior_medium()
+        sigma_s, sigma_n, sigma_t = m.get_scattering_coefficients(sample)
+        assert np.min(np.asarray(sigma_n)) >= -1e-6
+        np.testing.assert_allclose(np.asarray(sigma_t).T, .5 * (absorb + scatter), atol=3e-6)
+        np.testing.assert_allclose(np.asarray(sigma_s).T, .5 * scatter, atol=3e-6)
+        np.testing.assert_allclose(np.asarray(m.eval_emission(sample)).T, .5 * source, atol=3e-6)
 
 
 @pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')
