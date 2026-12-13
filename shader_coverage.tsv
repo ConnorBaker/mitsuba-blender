@@ -29,7 +29,7 @@ ShaderNodeEeveeSpecular	absent	absent	absent	Eevee specular closure	No Cycles or
 ShaderNodeEmission	partial	partial	partial	Color and Strength, including Mix and Add branches	Sampled emitter radiance cannot depend on path history	hsr_material_fields material_combinators
 ShaderNodeFloatCurve	absent	absent	mapped	Factor and Value with a CurveMapping	Current paired lookup evaluates 257 samples in the curve domain	hsr_curves
 ShaderNodeFresnel	absent	absent	absent	IOR and Normal	Layer Weight Fresnel uses different controls	-
-ShaderNodeGamma	partial	partial	partial	Color and Gamma power	Review zero and negative bases before using HDR signed signals	material_eval
+ShaderNodeGamma	partial	partial	mapped	Color and Gamma power	Current route preserves signed components and returns white for zero gamma	material_eval hsr_arithmetic
 ShaderNodeGroup	mapped	mapped	mapped	Trace active output through nested group sockets, defaults and reroutes	Only internal nodes with available mappings can resolve	material_groups
 ShaderNodeHairInfo	absent	absent	absent	Strand intercept, tangent, thickness and random	No strand metadata field	-
 ShaderNodeHoldout	loss	loss	loss	Explicit holdout loss	A null crossing does not cut alpha like a holdout	!material_combinators
@@ -43,11 +43,11 @@ ShaderNodeLightInfo	loss	loss	loss	5.3 per-light outputs	No light iteration cont
 ShaderNodeLightIterInternalInput	loss	loss	loss	5.3 light-loop input	No light iteration context	-
 ShaderNodeLightIterInternalOutput	loss	loss	loss	5.3 light-loop output	No light iteration context	-
 ShaderNodeLightPath	partial	partial	partial	Camera, Shadow, Diffuse, Glossy, Transmission and Volume Scatter events	Requires a tagged path or volpath. Other outputs fall back via a loss. Unavailable for sampled emission	hsr_material_fields
-ShaderNodeMapRange	partial	partial	partial	Scalar linear, stepped, smoothstep and smootherstep, reversed bounds	Vector socket names overlap scalar names. Steps_FLOAT3 is not resolved separately	material_eval
+ShaderNodeMapRange	partial	partial	mapped	Linear, stepped, smoothstep, smootherstep and reversed bounds	Current route uses separate scalar and vector sockets and honors per-axis steps and collapsed ranges	material_eval hsr_arithmetic
 ShaderNodeMapping	mapped	mapped	mapped	Point, Texture, Vector and Normal, translation, rotation and scale	World environment mappings accept a more restricted transform	hsr_material_fields world_export
 ShaderNodeMath	mapped	mapped	mapped	41 of 41 RNA operations in the expression table plus output clamp	Operation registration alone does not establish domain or precision parity	material_eval hsr_shader_graphs
-ShaderNodeMix	partial	partial	partial	Float and color, clamp flags, 10 of 19 color modes	No vector or rotation. Lighten differs from Cycles on fractional factors	material_eval
-ShaderNodeMixRGB	absent	absent	absent	Legacy color inputs, blend and clamp flags	No legacy dispatcher	-
+ShaderNodeMix	partial	partial	partial	03 and 04 cover scalar and 10 of 19 color modes	Current route covers all 19 color modes, scalar and vector mixing, including per-axis factors. Rotation unsupported	material_eval hsr_arithmetic
+ShaderNodeMixRGB	absent	absent	mapped	Legacy color inputs and blend and clamp flags	Current route follows Cycles legacy color mixing with clamped factor and optional result clamp	hsr_arithmetic
 ShaderNodeMixShader	mapped	mapped	mapped	Blend closures and two-sided emission, transparent masks	Volume mixes require a constant factor	material_combinators hsr_material_fields
 ShaderNodeNewGeometry	partial	partial	partial	Position, Incoming, Normal, True Normal and selected backface graphs	Pointiness and unresolved backfaces use explicit losses. Other outputs lack a general route	hsr_material_fields
 ShaderNodeNormal	absent	absent	absent	Constant normal and dot output	No dedicated node mapping	-
@@ -93,7 +93,7 @@ ShaderNodeValToRGB	partial	partial	mapped	Color and Alpha through ramp stops or 
 ShaderNodeValue	mapped	mapped	mapped	Constant scalar output	Captures the evaluated frame	material_eval
 ShaderNodeVectorCurve	absent	absent	mapped	Factor and Vector with a CurveMapping	Current paired lookup evaluates each channel over the union of the three domains	hsr_curves
 ShaderNodeVectorDisplacement	absent	absent	absent	Space, vector, midlevel and scale	Scalar displacement route rejects vector input graphs	!displacement
-ShaderNodeVectorMath	partial	partial	partial	21 of 30 RNA operations plus limited normal combinations	Missing project, reflect, refract, faceforward, power, sign, round, wrap and snap	material_eval hsr_material_fields
+ShaderNodeVectorMath	partial	partial	mapped	03 and 04 cover 21 of 30 RNA operations	Current route adds the other nine modes. Normal-combination restrictions still apply	material_eval hsr_material_fields hsr_arithmetic
 ShaderNodeVectorRotate	absent	absent	absent	Rotation type, center, angle and inversion	No general vector rotation node	-
 ShaderNodeVectorTransform	absent	absent	absent	Space conversion of points, vectors or normals, 5.3 LightIndex	Per-light transforms report shader_light_evaluation. No general space converter	-
 ShaderNodeVertexColor	partial	partial	partial	Named mesh color attribute	No Alpha output or implicit active attribute	texture_export

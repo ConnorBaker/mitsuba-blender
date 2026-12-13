@@ -87,7 +87,7 @@ def registrations(repo, revision):
             if isinstance(item, ast.Assign):
                 key = getattr(item.targets[0], 'id', None)
                 if key in MODE_TABLES:
-                    tables[MODE_TABLES[key]] = set(ast.literal_eval(item.value))
+                    tables[MODE_TABLES[key]] = {ast.literal_eval(k) for k in item.value.keys}
                 continue
             for dec in getattr(item, 'decorator_list', []):
                 if not isinstance(dec, ast.Call):

@@ -251,11 +251,11 @@ def test_mix_color_blend(export_ctx, ev, tree, probe, blend_type, factor, expect
     tex = mi.load_dict(texture(result))
     assert list(tex.eval_3(SI)) == pytest.approx(expected)
 
-def test_mix_color_unsupported_blend(export_ctx, ev, tree, probe):
-    _, out = mix_node(tree, 'RGBA', 0.5, (1, 0, 0, 1), (0, 1, 0, 1), 'BURN')
+def test_mix_burn_zero_denominator(export_ctx, ev, tree, probe):
+    _, out = mix_node(tree, 'RGBA', 1., (1, .25, 0, 1), (0, 1, 0, 1), 'BURN')
     result = fold_color(export_ctx, ev, tree, probe, out)
-    assert isinstance(result, ev.Unsupported)
-    assert 'BURN' in result.reason
+    tex = mi.load_dict(texture(result))
+    assert list(tex.eval_3(SI)) == pytest.approx((0., .25, 0.))
 
 
 def test_invert(export_ctx, ev, tree, probe):
@@ -366,7 +366,7 @@ def test_vector_to_float_takes_mean(export_ctx, ev, tree, probe):
     ('SCREEN', (0.4, 0.7, 0.74)),
     ('DIFFERENCE', (0.25, 0.5, 0.35)),
     ('DARKEN', (0.2, 0.4, 0.6)),
-    ('LIGHTEN', (0.25, 0.5, 0.6)),
+    ('LIGHTEN', (0.35, 0.7, 0.65)),
     ('OVERLAY', (0.2, 0.6, 0.68)),
 ])
 def test_mix_color(export_ctx, ev, tree, probe, blend_type, expected):
