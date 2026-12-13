@@ -41,7 +41,7 @@ def test_f12_with_warnings_still_renders(mi_addon, fresh_scene, tmp_path):
     scene = fresh_scene
     bpy.ops.object.armature_add()
     scene.render.engine = 'MITSUBA'
-    scene.mitsuba.variant = 'scalar_rgb'
+    scene.mitsuba.variant = 'cuda_ad_rgb'
     scene.render.resolution_x = 32
     scene.render.resolution_y = 32
     scene.render.resolution_percentage = 100

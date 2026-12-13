@@ -226,7 +226,8 @@ def test_eta_scale_single_pane(mi_addon):
     node's export keeps only the (1 - F) transmission."""
     import mitsuba as mi
     import drjit as dr
-    mi.set_variant('scalar_rgb')
+    from bl_ext.user_default.mitsuba_blender.backend import activate_cuda
+    activate_cuda()
 
     def render(bsdf):
         scene = mi.load_dict({

@@ -15,7 +15,8 @@ REFS_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'refs')
 
 def render_current_scene(mi_addon, tmp_path, spp=16):
     import mitsuba as mi
-    mi.set_variant('scalar_rgb')
+    from bl_ext.user_default.mitsuba_blender.backend import activate_cuda
+    activate_cuda()
     bpy.context.scene.render.engine = 'MITSUBA'
     bpy.context.scene.render.resolution_x = 64
     bpy.context.scene.render.resolution_y = 64

@@ -47,7 +47,7 @@ def test_export_writes_into_target_dir(mi_addon, jit_variant, fresh_scene, tmp_p
 def test_render_leaves_cwd_clean(mi_addon, fresh_scene, tmp_path):
     scene = fresh_scene
     scene.render.engine = 'MITSUBA'
-    scene.mitsuba.variant = 'scalar_rgb'
+    scene.mitsuba.variant = 'cuda_ad_rgb'
     scene.render.resolution_x = 32
     scene.render.resolution_y = 32
     scene.render.resolution_percentage = 100

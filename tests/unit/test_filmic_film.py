@@ -11,8 +11,7 @@ import pytest
 
 
 def _variants():
-    import mitsuba as mi
-    return [v for v in ('llvm_ad_rgb', 'cuda_ad_rgb') if v in mi.variants()]
+    return ['cuda_ad_rgb']
 
 
 def _activate(mi_addon, variant):

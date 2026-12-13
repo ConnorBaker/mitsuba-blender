@@ -163,10 +163,9 @@ def test_sampling_and_evaluation_follow_the_nested_bsdf(plugins, variant):
     assert dr.all(bsdf.pdf(ctx, si, wo) == 0.0)
 
 
-@pytest.mark.parametrize('variant', variants())
-def test_render_keeps_the_light_and_shows_the_shape(plugins, variant):
+def test_render_keeps_the_light_and_shows_the_shape(plugins, jit_variant):
     import mitsuba as mi
-    use_variant(plugins, variant)
+    use_variant(plugins, jit_variant)
 
     def render(occluder):
         scene = mi.load_dict(occluder_scene(occluder))
