@@ -19,12 +19,12 @@ ShaderNodeBsdfSheen	absent	partial	partial	04 supports Microfiber color, roughne
 ShaderNodeBsdfToon	absent	absent	absent	Diffuse or glossy, Size and Smooth	No matching stylized closure	!material_registry
 ShaderNodeBsdfTranslucent	mapped	mapped	mapped	Diffuse transmission, color and normal	Requires the paired RGB closure	hsr_material_fields
 ShaderNodeBsdfTransparent	partial	partial	partial	White or colored straight-through events	Colored null transmittance cannot supply transparent film alpha exactly	hsr_shader_graphs
-ShaderNodeBump	partial	partial	partial	Height, Strength, Distance, inversion and nested tangent normals	Finite differences. Arbitrary normal combinations and frames are restricted	hsr_material_fields texture_export
+ShaderNodeBump	partial	partial	partial	Height, Strength, Distance, Filter Width, inversion and nested tangent normals	Finite differences. Arbitrary normal combinations and frames are restricted	hsr_material_fields hsr_displacement_bump texture_export
 ShaderNodeCameraData	absent	absent	absent	View vector, depth and distance	No camera-space field	-
 ShaderNodeClamp	mapped	mapped	mapped	MINMAX and RANGE with scalar bounds	Source casts depend on the socket type	material_eval
 ShaderNodeCombineColor	mapped	mapped	mapped	RGB, HSV and HSL components	Three channels only	material_eval hsr_shader_graphs
 ShaderNodeCombineXYZ	mapped	mapped	mapped	X, Y and Z to a vector	Stored in RGB lanes	material_eval
-ShaderNodeDisplacement	partial	partial	partial	Height, midlevel and scale on the active material output	Custom normals and adaptive tessellation restricted. Current geometry uses Blender corner triangles by default	displacement hsr_subdivision hsr_triangulation
+ShaderNodeDisplacement	partial	partial	partial	Height, Midlevel and Scale. Paired BUMP samples mapped fields and linked directions in object or world space	Unknown placements, nested direction bumps and vector displacement restricted. BOTH requires an undisplaced surface	displacement hsr_displacement_bump hsr_subdivision hsr_triangulation
 ShaderNodeEeveeSpecular	absent	absent	absent	Eevee specular closure	No Cycles or renderer equivalent in this path	-
 ShaderNodeEmission	partial	partial	partial	Surface color and strength, including Mix and Add. 04 adds constant RGB volume emission	Sampled emitter radiance cannot depend on path history	hsr_material_fields material_combinators hsr_media
 ShaderNodeFloatCurve	absent	mapped	mapped	Factor and Value with a CurveMapping	Current paired lookup evaluates 257 samples in the curve domain	hsr_curves
@@ -51,7 +51,7 @@ ShaderNodeMixRGB	absent	mapped	mapped	Legacy color inputs and blend and clamp fl
 ShaderNodeMixShader	mapped	mapped	mapped	Blend closures and two-sided emission, transparent masks	Volume mixes require a constant factor	material_combinators hsr_material_fields
 ShaderNodeNewGeometry	partial	partial	partial	Position, Incoming, Normal, True Normal and selected backface graphs	Pointiness and unresolved backfaces use explicit losses. Other outputs lack a general route	hsr_material_fields
 ShaderNodeNormal	absent	mapped	mapped	Direction output and dot against normalized input	Requires a nonzero authored direction. Surface normal sockets have their own restrictions	hsr_spatial
-ShaderNodeNormalMap	partial	partial	partial	Tangent color and Strength, OpenGL or DirectX convention	No custom tangent UV layer, object or world space. Base selection is unverified	hsr_material_fields texture_export
+ShaderNodeNormalMap	partial	partial	partial	Tangent color and Strength, OpenGL or DirectX convention	No custom tangent UV layer, object or world space. Base selection on displaced meshes is unverified	hsr_material_fields hsr_displacement_bump texture_export
 ShaderNodeObjectInfo	loss	loss	loss	Per-instance color, random, indices and transforms	Constant substitution explicitly reports object_info	-
 ShaderNodeOutputAOV	absent	absent	absent	Named color and scalar passes	Separate output disconnected from the active material path. Strict traversal can miss it	-
 ShaderNodeOutputLight	context	context	context	Active Cycles light output and emission input	Restricted light graph evaluation	light_export

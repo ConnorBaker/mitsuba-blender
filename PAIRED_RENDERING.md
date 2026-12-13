@@ -14,6 +14,12 @@ set `converter.export_ctx.blender_triangulation = False` before export or
 disable **Triangulate non-triangular faces in Blender**. That faster fan can
 fill openings in concave faces. Both surface models support either split.
 
+The paired surface model converts **Bump Only** from a scalar Displacement
+node. Height, Scale, Midlevel and direction may use mapped fields. Bump
+changes shading only. Object space needs a known placement. Vector
+Displacement, nested bump directions and missing instance transforms raise
+losses. **Displacement and Bump** also requires an undisplaced surface.
+
 ```python
 from pathlib import Path
 import bpy
