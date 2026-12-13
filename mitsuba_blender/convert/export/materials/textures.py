@@ -304,6 +304,24 @@ def _image_coordinates(export_ctx, ref, params):
     """Fold affine UV chains and keep nonlinear coordinates as Fields."""
     from . import fields
     node = ref.node
+    if node.projection != 'FLAT':
+        if (node.projection in ('BOX', 'SPHERE', 'TUBE') and
+                fields.available('blender_projection')):
+            socket = node.inputs['Vector']
+            source, terminal, _ = trace_source(socket, ref.stack)
+            # Blender uses the active UV layer for an unlinked Image
+            # Texture input. The unconnected group input case is different.
+            vector = ({'type': 'blender_uv'} if source is None and terminal == socket
+                      else fields.vector(export_ctx, socket, ref.stack))
+            projected = {'type': 'blender_projection', 'projection': node.projection,
+                         'image': params, 'vector': vector}
+            if node.projection == 'BOX':
+                from . import coordinates
+                projected.update(normal_attribute=coordinates.box_normal(),
+                                 blend=node.projection_blend)
+            return projected
+        export_ctx.scene_loss('image_projection', f'Image "{node.name}" uses '
+                              f'{node.projection} projection. Falling back to UV coordinates.')
     try:
         matrix = _uv_chain_matrix(export_ctx, node.inputs['Vector'], ref.stack)
     except ConversionError as e:
@@ -436,9 +454,6 @@ def _convert_image_texture(export_ctx, ref, out_socket):
 
     params: dict[str, object] = {'type': 'bitmap'}
 
-    if node.projection != 'FLAT':
-        export_ctx.scene_loss('image_projection', f'Image "{node.name}" uses '
-                              f'{node.projection} projection instead of UV coordinates.')
     if image.source in ('TILED', 'MOVIE', 'SEQUENCE'):
         export_ctx.scene_loss('image_source', f'Image "{image.name}" uses '
                               f'{image.source}, which needs per-tile or per-frame export.')

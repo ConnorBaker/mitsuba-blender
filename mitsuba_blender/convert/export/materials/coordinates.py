@@ -8,6 +8,7 @@ from ... import ConversionError
 
 _GENERATED = 'vertex_hsr_generated'
 _OBJECT = 'vertex_hsr_object'
+_NORMAL = 'vertex_hsr_local_normal'
 _UV = 'vertex_hsr_uv_'
 
 
@@ -47,6 +48,10 @@ def local_coordinate(generated):
             'generated_attribute': _GENERATED if generated else _OBJECT}
 
 
+def box_normal():
+    return _NORMAL
+
+
 def _attributes(params, ctx, seen):
     if not isinstance(params, dict) or id(params) in seen:
         return
@@ -60,6 +65,8 @@ def _attributes(params, ctx, seen):
     elif params.get('type') == 'blender_uv' and 'uv_set' in params:
         yield params['uv_set']
     else:
+        if params.get('type') == 'blender_projection' and params.get('projection') == 'BOX':
+            yield params['normal_attribute']
         for child in params.values():
             yield from _attributes(child, ctx, seen)
 
@@ -98,6 +105,11 @@ def attach_coordinates(ctx, mesh, data, parts):
                     sampled_fields.add(name)
     available = {'vertex_' + name for name, _ in data.colors}
     _attach_uvs(ctx, mesh, data, requested, available)
+    if _NORMAL in requested:
+        if _NORMAL in available:
+            raise ConversionError(f'Mesh "{mesh.name}" uses the reserved attribute "{_NORMAL}".')
+        data.colors.append((_NORMAL.removeprefix('vertex_'), data.normals))
+        available.add(_NORMAL)
     for attr in sorted(requested - {_GENERATED, _OBJECT} - available):
         # Loading a graph referencing a nonexistent attribute would fail
         # during shading. Replacing it requires a per-mesh shader variant.
