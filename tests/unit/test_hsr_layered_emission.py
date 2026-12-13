@@ -89,6 +89,15 @@ def test_shared_smooth_emission(hsr_cuda_scene, tmp_path):
         dr.assert_allclose(si.sh_frame.n, expected.tolist(), atol=5.e-4)
         emitter = si.emitter(loaded)
         radiances.append(np.array(emitter.eval(si)))
+        # Independent readings from rows 15 and 16 of Cycles' sheen
+        # albedo table at roughness .5. The two world-space cosines fall
+        # into different columns. Red sees the uncovered half of the coat.
+        col, lo, hi = ((30, .021820, .018645) if item == obj
+                       else (23, .058015, .050725))
+        frac = 31. * expected[2] - col
+        assert 0. <= frac <= 1.
+        albedo = lo + frac * (hi - lo)
+        np.testing.assert_allclose(radiances[-1][0], .2 * (1. - .8 * albedo), atol=3.e-5)
         samples = mi.Point2f(dr.linspace(mi.Float, .1, .9, 8),
                              dr.linspace(mi.Float, .15, .8, 8))
         ds, weight = emitter.sample_direction(it, samples)
@@ -98,6 +107,15 @@ def test_shared_smooth_emission(hsr_cuda_scene, tmp_path):
         direct = emitter.eval(hit)
         dr.assert_allclose(weight * ds.pdf, direct, atol=3.e-5)
         dr.assert_allclose(emitter.eval_direction(it, ds), direct, atol=3.e-5)
+        # Revisit a light-traced point with a camera ray. The emitted ray
+        # samples a triangle uniformly and either hemisphere with p=.5.
+        area = 1.5 * abs(item.scale.x * item.scale.y)
+        for u in (.25, .75):
+            ray, weight = emitter.sample_ray(0., .5, [.42, .54], [u, .5])
+            hit = loaded.ray_intersect(mi.Ray3f(ray.o + ray.d, -ray.d))
+            assert dr.all(hit.is_valid())
+            dr.assert_allclose(weight, emitter.eval(hit) * (2. * np.pi * area),
+                               atol=3.e-5, rtol=3.e-5)
     assert np.max(np.abs(radiances[0] - radiances[1])) > .005
 
 
