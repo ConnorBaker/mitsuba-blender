@@ -8,6 +8,8 @@
 This add-on integrates the [Mitsuba](https://github.com/mitsuba-renderer/mitsuba3)
 renderer into Blender.
 
+For the Blender 5.3.1 source integration, see [Paired rendering](PAIRED_RENDERING.md).
+
 ## Main features
 
 * **Render engine**: Select *Mitsuba* as the render engine and press F12 to
