@@ -8,7 +8,7 @@ from mathutils import Color
 from .. import ConversionError
 
 
-def scene_linear(kelvin):
+def scene_linear(kelvin, *, clamp=True):
     # Use the paired renderer's Cycles coefficients. Its GPU texture
     # clamps to Rec.709. Here Blender converts before clipping, including
     # for a custom scene-linear gamut. No temporary Light datablocks
@@ -29,4 +29,5 @@ def scene_linear(kelvin):
                g[0] / t + g[1] * t + g[2],
                ((b[0] * t + b[1]) * t + b[2]) * t + b[3])
     result = Color(raw).from_rec709_linear_to_scene_linear()
-    return tuple(max(0., c) for c in result)
+    # Principled Volume uses the signed fit, including out-of-gamut blue.
+    return tuple(max(0., c) for c in result) if clamp else tuple(result)

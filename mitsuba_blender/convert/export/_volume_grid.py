@@ -1,0 +1,141 @@
+"""OpenVDB lattice and coefficient arithmetic, independent of the scene graph."""
+
+from dataclasses import dataclass, field
+import math
+
+import numpy as np
+
+
+@dataclass
+class Source:
+    attribute: str
+    color: np.ndarray
+    temperature: float = 0.
+    blackbody: float = 0.
+    rgb: bool = False
+
+
+@dataclass
+class Grid:
+    density: str
+    cubic: bool = False
+    density_rgb: bool = False
+    color: str = ''
+    sources: list = field(default_factory=list)
+    closures: int = 0
+
+    def attributes(self, scale):
+        fields = {}
+
+        def require(name, rgb):
+            channels = 3 if rgb else 1
+            if fields.setdefault(name, channels) != channels:
+                raise ValueError('A volume attribute cannot supply both scalar and RGB data.')
+
+        if scale:
+            require(self.density, self.density_rgb)
+        for s in self.sources:
+            require(s.attribute, s.rgb)
+        if self.color:
+            require(self.color, True)
+        return fields
+
+
+def lattice(data, cubic, budget):
+    """Return one affine transform and exact integer placements, in z,y,x order.
+
+    The helper already includes one halo voxel on each face. The cubic
+    B-spline needs a second one. Verify the origin and full basis at the
+    source resolution before allocating the union of sparse supports.
+    """
+    origin = basis = lower = upper = None
+    offsets = {}
+    for name, (values, unit) in data.items():
+        size = np.array(values.shape[2::-1], dtype=np.int64)
+        if not np.isfinite(unit).all():
+            raise ValueError(f'{name}: nonfinite OpenVDB transform.')
+        if origin is None:
+            origin = unit[:3, 3]
+            basis = unit[:3, :3] / size
+        try:
+            delta = np.linalg.solve(basis, unit[:3, 3] - origin)
+            span = np.linalg.solve(basis, unit[:3, :3])
+        except np.linalg.LinAlgError as exc:
+            raise ValueError(f'{name}: singular OpenVDB transform.') from exc
+        if (not np.allclose(span, np.diag(size), rtol=0, atol=1e-6)
+                or not np.allclose(delta, delta.round(), rtol=0, atol=1e-6)):
+            raise ValueError(f'{name}: expected OpenVDB fields on the same voxel lattice.')
+        if np.max(np.abs(delta)) > budget:
+            raise ValueError('OpenVDB field union exceeds the dense voxel budget.')
+        start = delta.round().astype(np.int64)
+        end = start + size
+        offsets[name] = start, end
+        lower = start if lower is None else np.minimum(lower, start)
+        upper = end if upper is None else np.maximum(upper, end)
+    if not offsets:
+        raise ValueError('An OpenVDB medium needs at least one scalar field.')
+    lower = lower - int(cubic)
+    size = upper + int(cubic) - lower
+    shape = tuple(map(int, size[::-1]))
+    if math.prod(shape) > budget:
+        raise ValueError('OpenVDB field union exceeds the dense voxel budget.')
+    unit = np.eye(4)
+    unit[:3, :3] = basis * size
+    unit[:3, 3] = origin + basis @ lower
+    regions = {name: tuple(slice(int(x), int(y))
+                           for x, y in zip((a - lower)[::-1], (b - lower)[::-1]))
+               for name, (a, b) in offsets.items()}
+    return unit, shape, regions
+
+
+def _radiance(t, source, fit, rec709_to_scene):
+    # Cycles 5.3 kernel/svm/closure.h::svm_node_principled_volume applies
+    # the nonlinear blackbody fit to ONE stochastically selected voxel.
+    # Its mean is a filter of these radiances. Computing T^4 after filtering
+    # temperatures would introduce a systematic cold bias at flame edges.
+    temperature = np.maximum(0., t.astype(np.float64) * source.temperature)
+    k = temperature.clip(800., 12000.)
+    i = np.searchsorted(fit.BLACKBODY_KNOTS, k, side='right')
+
+    def rg(table):
+        a, b, c = np.moveaxis(np.asarray(table)[i], -1, 0)
+        return a / k + b * k + c
+
+    a, b, c, d = np.moveaxis(np.asarray(fit.BLACKBODY_TABLE_B)[i], -1, 0)
+    raw = np.stack([rg(fit.BLACKBODY_TABLE_R), rg(fit.BLACKBODY_TABLE_G),
+                    ((a * k + b) * k + c) * k + d], axis=-1)
+    raw[temperature < 800.] = fit.BLACKBODY_BELOW
+    raw[temperature >= 12000.] = fit.BLACKBODY_ABOVE
+    # The volume closure retains signed out-of-gamut channels. Unlike
+    # the surface Blackbody node it has no max(0, rgb) conversion.
+    color = (raw @ rec709_to_scene.T) * source.color
+    intensity = np.maximum(0., 1. + (temperature ** 4 - 1.) * source.blackbody)
+    return color * ((5.670373e-14 / math.pi) * intensity)[..., None]
+
+
+def emission_grid(sources, data, shape, regions, fit=None, rec709_to_scene=None):
+    """Sum independently sourced emission in physical units before normalization."""
+    if not sources:
+        return None, 0.
+    colored = any(s.rgb or s.blackbody or np.any(s.color != s.color[0]) for s in sources)
+    result = np.zeros((*shape, 3 if colored else 1), dtype=np.float32)
+    for source in sources:
+        values, _ = data[source.attribute]
+        target = result[regions[source.attribute]]
+        if not source.blackbody:
+            tint = np.asarray(source.color[:result.shape[-1]], np.float32)
+            target += values * tint
+            continue
+        # Bound the extra storage for table indexing and temperature powers.
+        rows = max(1, (128 * 1024) // values.shape[2])
+        for plane, dest in zip(values, target):
+            for start in range(0, len(plane), rows):
+                sl = slice(start, start + rows)
+                dest[sl] += _radiance(plane[sl, :, 0], source, fit, rec709_to_scene)
+    peak = max(float(result.max()), -float(result.min()))
+    if not math.isfinite(peak):
+        raise ValueError('OpenVDB emission exceeds the supported radiance range.')
+    if not peak:
+        return None, 0.
+    result /= peak
+    return result, peak
