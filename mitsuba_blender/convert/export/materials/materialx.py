@@ -7,6 +7,7 @@ import shutil
 import bpy
 
 from ... import ConversionError
+from .._identity import material_id
 from .openpbr import require_rgb
 
 
@@ -37,7 +38,7 @@ def convert_materialx(ctx, material):
     from mitsuba.python.materialx import load_materialx
 
     settings = material.original.mitsuba
-    medium_handled = f'mat-{material.name}' in getattr(ctx, 'volume_materials', {})
+    medium_handled = material_id(material) in getattr(ctx, 'volume_materials', {})
     if material.node_tree is not None and not medium_handled:
         output = material.node_tree.get_output_node('CYCLES')
         if output is not None and output.inputs['Volume'].is_linked:

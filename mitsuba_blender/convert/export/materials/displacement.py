@@ -16,6 +16,7 @@ displaced with face normals, and any other object with recomputed vertex
 normals.
 '''
 from ... import ConversionError
+from .._identity import material_id
 from ....compat import uses_nodes
 from ._resolve import eval_float, scalar_from_socket, trace_source
 
@@ -30,14 +31,15 @@ def material_displacement(export_ctx, b_mat):
     '''Return the displacement of a material as a dict with the entries
     height (float or texture dict), scale, midlevel and space (OBJECT or
     WORLD), or None when the material does not displace. The result is
-    cached per material name.'''
+    cached per material, including its owning library.'''
     if b_mat is None or not export_ctx.export_displacement \
             or not uses_nodes(b_mat):
         return None
     cache = export_ctx.displacements
-    if b_mat.name not in cache:
-        cache[b_mat.name] = _convert(export_ctx, b_mat)
-    return cache[b_mat.name]
+    key = material_id(b_mat)
+    if key not in cache:
+        cache[key] = _convert(export_ctx, b_mat)
+    return cache[key]
 
 
 def _convert(export_ctx, b_mat):

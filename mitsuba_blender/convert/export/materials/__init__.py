@@ -19,6 +19,7 @@ import pkgutil
 from urllib.parse import quote
 
 from ... import ConversionError
+from .._identity import material_id
 from ....compat import uses_nodes
 from . import _resolve
 from ._resolve import (FALLBACK_COLOR, ERROR_COLOR, Constant, NodeRef,
@@ -225,7 +226,7 @@ def convert_material(export_ctx, b_mat):
                     'reflectance': export_ctx.spectrum(b_mat.diffuse_color),
                 },
             }, 'emitter': None}
-        medium_handled = f'mat-{b_mat.name}' in getattr(export_ctx, 'volume_materials', {})
+        medium_handled = material_id(b_mat) in getattr(export_ctx, 'volume_materials', {})
         ref = surface_ref(b_mat, medium_handled=medium_handled)
         if ref is None:
             if medium_handled:
@@ -292,7 +293,7 @@ def export_material(export_ctx, b_mat):
     material name.'''
     if b_mat is None:
         return
-    mat_id = f'mat-{b_mat.name}'
+    mat_id = material_id(b_mat)
     if export_ctx.data_get(mat_id) is not None \
             or mat_id in export_ctx.exported_mats:
         return

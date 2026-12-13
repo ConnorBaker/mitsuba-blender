@@ -10,6 +10,7 @@ import numpy as np
 
 from . import ray_visibility, sanitize_attribute_name
 from . import media
+from ._identity import material_id
 
 
 def read_attribute(b_mesh, name, prop, dtype, size, legacy=None):
@@ -237,7 +238,7 @@ DEFAULT_BSDF = {
 def material_refs(export_ctx, b_mat):
     '''Export the material if needed; return (bsdf_id, emitter_dict or None).'''
     from .materials import export_material
-    mat_id = f'mat-{b_mat.name}'
+    mat_id = material_id(b_mat)
     export_material(export_ctx, b_mat)
     mixed = export_ctx.exported_mats.get(mat_id)
     if mixed is not None:
@@ -500,7 +501,8 @@ class GeometryExporter:
                           visibility[False],
                           None))
         else:
-            refs_per_mat = {}
+            used_names = {export_ctx.sanitize(f'{name_clean}-slot{i}')
+                          for i, slot in enumerate(slots) if slot is None}
             for mat_nr, material in enumerate(slots):
                 prim_mask = None
                 if export_ctx.material_override is None:
@@ -519,16 +521,14 @@ class GeometryExporter:
                                   visibility[False],
                                   prim_mask))
                     continue
-                # Ensure unique part names even if multiple slots refer to
-                # the same material
-                n_refs = refs_per_mat.get(material.name, 0)
-                refs_per_mat[material.name] = n_refs + 1
-                # The part name doubles as a PLY filename, so the material
-                # name needs cleaning too
-                name = bpy.path.clean_name(
-                    f'{name_clean}-{material.name}')
-                if n_refs >= 1:
-                    name += f'-{n_refs:03d}'
+                # Distinct names can coincide after filename and parser
+                # sanitization. Displacement is also indexed by this key.
+                base = bpy.path.clean_name(f'{name_clean}-{material.name}')
+                name, suffix = base, 0
+                while export_ctx.sanitize(name) in used_names:
+                    suffix += 1
+                    name = f'{base}-{suffix:03d}'
+                used_names.add(export_ctx.sanitize(name))
                 if hasattr(export_ctx, 'medium_integrator'):
                     media.material(export_ctx, material)
                 bsdf_id, emitter = material_refs(export_ctx, material)

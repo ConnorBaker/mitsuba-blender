@@ -56,7 +56,7 @@ class ExportContext:
         # Wrap meshes whose material displaces in the displace shape
         # (see convert.export.materials.displacement)
         self.export_displacement = True
-        # Material name -> its displacement dict, or None
+        # Material ID -> its displacement dict, or None
         self.displacements = {}
         self.automatic_bump = None
         self.uses_displacement_bump = False
