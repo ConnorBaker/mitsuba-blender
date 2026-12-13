@@ -19,7 +19,7 @@ from mathutils.bvhtree import BVHTree
 from ._identity import material_id
 from ._placement import material_scope
 from ._phase import translate as translate_phase
-from ._volume_grid import Grid, Source, emission_grid, lattice
+from ._volume_grid import Grid, Source, coefficient_grids, emission_grid, lattice
 
 from .. import ConversionError
 from ...compat import uses_nodes
@@ -101,8 +101,6 @@ def _bind_density(grid, name, rgb=False):
     if not name:
         raise ConversionError('OpenVDB requires one named density attribute.')
     if grid.density and (grid.density, grid.density_rgb) != (name, rgb):
-        # A ratio of filtered fields generally differs from a filtered
-        # ratio. Independent scatter and absorption need a field adapter.
         raise ConversionError('Mixed volume closures need a shared density field.')
     grid.density, grid.density_rgb = name, rgb
 
@@ -113,17 +111,22 @@ def _grid_coefficients(ctx, ref, grid, factor):
         attribute, rgb, color = _grid_term(ctx, ref, name)
         if np.any(color < 0.):
             raise ConversionError('Negative volume coefficients cannot be transported.')
-        if color.any():
-            if not attribute:
-                raise ConversionError(f'OpenVDB {name} requires a spatially bounded field.')
-            if name == 'Emission Coefficients':
-                grid.sources.append(Source(attribute, color * factor, rgb=rgb))
-            else:
-                _bind_density(grid, attribute, rgb)
-        coeffs.append(color)
-    a, s, _ = coeffs
+        if color.any() and not attribute:
+            raise ConversionError(f'OpenVDB {name} requires a spatially bounded field.')
+        coeffs.append((attribute, rgb, color))
+    (an, ar, a), (sn, sr, s), (en, er, e) = coeffs
+    if e.any():
+        grid.sources.append(Source(en, e * factor, rgb=er))
     if a.any() or s.any():
         grid.closures += 1
+        if a.any() and s.any() and (an, ar) != (sn, sr):
+            # A ratio of filtered fields differs from a filtered ratio.
+            # Preserve both fields and let the medium sum them after lookup.
+            grid.coefficients = (Source(an, a * factor, rgb=ar), Source(sn, s * factor, rgb=sr))
+        elif a.any():
+            _bind_density(grid, an, ar)
+        else:
+            _bind_density(grid, sn, sr)
     return a, s
 
 
@@ -281,7 +284,7 @@ def coefficients(ctx, socket, grid=None):
         absorption += a
         scattering += s
         emission += e
-    if grid and grid.color and grid.closures > 1:
+    if grid and (grid.color or grid.coefficients) and grid.closures > 1:
         raise ConversionError('Spatial OpenVDB albedo requires a single extinction closure.')
     if emission.any() or (grid and grid.sources):
         import mitsuba as mi
@@ -541,7 +544,9 @@ def _volume_fields(obj, grid, sigma_t, albedo):
     scale = float(sigma_t.max())
     color = grid.density_rgb or not np.all(sigma_t == sigma_t[0])
     attributes = grid.attributes(scale)
-    channels = (3 if color else 1) + 3 * bool(grid.color) + 3 * bool(grid.sources)
+    channels = (sum(term.channels for term in grid.coefficients)
+                if grid.coefficients else (3 if color else 1) + 3 * bool(grid.color))
+    channels += 3 * bool(grid.sources)
     budget = (64 * 1024 ** 2) // max(channels, sum(attributes.values()))
     fields = _read_fields(obj.data, bool(obj.modifiers), attributes, budget)
     unit, shape, regions = lattice(fields, grid.cubic, budget)
@@ -551,6 +556,9 @@ def _volume_fields(obj, grid, sigma_t, albedo):
         from mitsuba.python.plugins.textures import blender_color as fit
         matrix = np.asarray([Color(x).from_rec709_linear_to_scene_linear() for x in np.eye(3)]).T
     emission, peak = emission_grid(grid.sources, fields, shape, regions, fit, matrix)
+    if grid.coefficients:
+        grids, scale = coefficient_grids(grid.coefficients, fields, shape, regions)
+        return Matrix(unit), grids, scale, emission, peak
     if grid.color:
         values = fields[grid.color][0]
         values *= np.asarray(albedo, dtype=np.float32)
@@ -575,7 +583,7 @@ def _volume_fields(obj, grid, sigma_t, albedo):
         # The extinction grid determines the tracking bounds even for a
         # transparent flame. The positive sampling floor supplies events.
         density = np.zeros((*shape, 1), dtype=np.float32)
-    return Matrix(unit), density, scale, albedo, emission, peak
+    return Matrix(unit), {'sigma_t': density, 'albedo': albedo}, scale, emission, peak
 
 
 def export_grid(ctx, instance):
@@ -602,11 +610,13 @@ def export_grid(ctx, instance):
     if cycles and getattr(scene.cycles, 'volume_biased', False):
         raise ConversionError(
             f'{obj.name}: biased Cycles volume ray marching is unsupported for OpenVDB grids.')
+    if grid.coefficients and 'rgb' not in mi.variant():
+        raise ConversionError('Independent coefficient fields require RGB transport.')
     if (grid.color or grid.density_rgb or not np.all(sigma_t == sigma_t[0])) and 'spectral' in mi.variant():
         raise ConversionError('Spectral extinction requires a physical spectral density model.')
     try:
         with np.errstate(over='raise', invalid='raise'):
-            unit, density, scale, albedo, emission, peak = _volume_fields(obj, grid, sigma_t, albedo)
+            unit, grids, scale, emission, peak = _volume_fields(obj, grid, sigma_t, albedo)
     except (FloatingPointError, ValueError) as e:
         raise ConversionError(f'{obj.name}: invalid OpenVDB fields: {e}') from e
     if not scale and not peak:
@@ -644,8 +654,10 @@ def export_grid(ctx, instance):
 
     # Mitsuba cube spans [-1,1]^3, gridvolume spans [0,1]^3.
     cube = transform @ Matrix.Translation((.5, .5, .5)) @ Matrix.Scale(.5, 4)
-    medium = {'type': 'heterogeneous', 'sigma_t': write('density', density), 'scale': scale,
-              'albedo': write('albedo', albedo) if grid.color else _spectrum(ctx, albedo)}
+    medium = {'type': 'heterogeneous', 'scale': scale}
+    for field, values in grids.items():
+        label = 'density' if field == 'sigma_t' else field
+        medium[field] = _spectrum(ctx, values) if values.ndim == 1 else write(label, values)
     if grid.cubic:
         # The positive B-spline weights sum to one. Leave a rounding margin.
         medium['majorant_factor'] = 1.00001

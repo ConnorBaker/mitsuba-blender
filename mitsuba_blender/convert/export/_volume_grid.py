@@ -14,6 +14,11 @@ class Source:
     blackbody: float = 0.
     rgb: bool = False
 
+    @property
+    def channels(self):
+        colored = self.rgb or self.blackbody or np.any(self.color != self.color[0])
+        return 3 if colored else 1
+
 
 @dataclass
 class Grid:
@@ -23,6 +28,7 @@ class Grid:
     color: str = ''
     sources: list = field(default_factory=list)
     closures: int = 0
+    coefficients: tuple[Source, Source] | None = None
 
     def attributes(self, scale):
         fields = {}
@@ -32,7 +38,10 @@ class Grid:
             if fields.setdefault(name, channels) != channels:
                 raise ValueError('A volume attribute cannot supply both scalar and RGB data.')
 
-        if scale:
+        if self.coefficients:
+            for source in self.coefficients:
+                require(source.attribute, source.rgb)
+        elif scale:
             require(self.density, self.density_rgb)
         for s in self.sources:
             require(s.attribute, s.rgb)
@@ -113,12 +122,27 @@ def _radiance(t, source, fit, rec709_to_scene):
     return color * ((5.670373e-14 / math.pi) * intensity)[..., None]
 
 
+def coefficient_grids(pair, data, shape, regions):
+    """Normalize independent absorption and scattering with one physical scale."""
+    grids = {}
+    for name, term in zip(('sigma_a', 'sigma_s'), pair):
+        array = np.zeros((*shape, term.channels), dtype=np.float32)
+        field = data[term.attribute][0]
+        gain = np.asarray(term.color[:term.channels], dtype=np.float32)
+        np.multiply(field, gain, out=array[regions[term.attribute]])
+        grids[name] = array
+    scale = max(float(grid.max()) for grid in grids.values())
+    if scale:
+        for grid in grids.values():
+            grid /= scale
+    return grids, scale
+
+
 def emission_grid(sources, data, shape, regions, fit=None, rec709_to_scene=None):
     """Sum independently sourced emission in physical units before normalization."""
     if not sources:
         return None, 0.
-    colored = any(s.rgb or s.blackbody or np.any(s.color != s.color[0]) for s in sources)
-    result = np.zeros((*shape, 3 if colored else 1), dtype=np.float32)
+    result = np.zeros((*shape, max(s.channels for s in sources)), dtype=np.float32)
     for source in sources:
         values, _ = data[source.attribute]
         target = result[regions[source.attribute]]

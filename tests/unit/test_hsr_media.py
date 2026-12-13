@@ -578,7 +578,8 @@ def test_openvdb_density_link(fog, tmp_path, kind):
 
 @pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')
 @pytest.mark.parametrize('density', ['Density', 'Color'])
-def test_openvdb_coefficient_links(fog, tmp_path, density):
+@pytest.mark.parametrize('method', ['LINEAR', 'CUBIC'])
+def test_openvdb_coefficient_links(fog, tmp_path, density, method):
     """Both transport coefficients can share a field with an independent source."""
     import mitsuba as mi
     _, scene, _, _ = fog
@@ -588,6 +589,7 @@ def test_openvdb_coefficient_links(fog, tmp_path, density):
     obj, = (o for o in scene.objects if o.type == 'VOLUME')
     obj.data.render.precision = 'FULL'
     obj.data.render.clipping = 0.
+    obj.material_slots[0].material.cycles.volume_interpolation = method
     closure = tree.nodes.new('ShaderNodeVolumeCoefficients')
     info = tree.nodes.new('ShaderNodeVolumeInfo')
     vec = tree.nodes.new('ShaderNodeVectorMath')
@@ -604,9 +606,9 @@ def test_openvdb_coefficient_links(fog, tmp_path, density):
     assert params['albedo'] == pytest.approx(1. / 3.)
     target = converter.dict_to_scene()
     medium = target.shapes()[0].interior_medium()
-    x = np.array([-2., -1.5, -1., -.5, 0.])
+    x = np.array([-2.5, -2., -1.5, -1., -.5, 0., .25, .5, 1.])
     sample = _vdb_interaction(mi, converter, obj, x)
-    coeff = _vdb_samples(x, 'LINEAR')
+    coeff = _vdb_samples(x, method)
     rgb = np.zeros((5, 3))
     rgb[1], rgb[3] = (.25, .5, .75), (1., .6, .2)
     profiles = {'Density': np.tile(coeff @ [0., .25, 0., 2., 0.], (3, 1)),
@@ -615,10 +617,23 @@ def test_openvdb_coefficient_links(fog, tmp_path, density):
     np.testing.assert_allclose(np.asarray(sigma_t), 3. * profiles[density], atol=2e-5)
     np.testing.assert_allclose(np.asarray(sigma_s), profiles[density], atol=2e-5)
     np.testing.assert_allclose(np.asarray(medium.eval_emission(sample)), profiles[source], atol=2e-5)
-    # This graph needs the ratio of two filtered fields at each query point.
-    tree.links.new(info.outputs[source], closure.inputs['Scatter Coefficients'])
-    with pytest.raises(Exception, match='shared density field'):
-        _export(fog, tmp_path / 'mixed')
+    # Distinct supports need independent coefficient lookups at each point.
+    tree.links.new(info.outputs['Flame'], closure.inputs['Scatter Coefficients'])
+    folder = tmp_path / 'separate'
+    converter = _export(fog, folder)
+    params = _one(converter, 'heterogeneous')
+    assert {'sigma_a', 'sigma_s', 'emission'} <= params.keys()
+    assert not {'sigma_t', 'albedo'} & params.keys()
+    loaded = converter.dict_to_scene()
+    converter.dict_to_xml(str(folder / 'independent.xml'))
+    scatter = np.tile(coeff @ [.5, 0., 0., .25, 1.5], (3, 1))
+    for target in (loaded, mi.load_file(str(folder / 'independent.xml'))):
+        medium = target.shapes()[0].interior_medium()
+        sigma_s, sigma_n, sigma_t = medium.get_scattering_coefficients(sample)
+        np.testing.assert_allclose(np.asarray(sigma_s), scatter, atol=2e-5)
+        np.testing.assert_allclose(np.asarray(sigma_t), 2. * profiles[density] + scatter, atol=2e-5)
+        assert np.min(np.asarray(sigma_n)) >= -1e-6
+        np.testing.assert_allclose(np.asarray(medium.eval_emission(sample)), profiles[source], atol=2e-5)
 
 
 @pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')
