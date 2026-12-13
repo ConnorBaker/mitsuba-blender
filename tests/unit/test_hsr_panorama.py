@@ -219,3 +219,23 @@ def test_panorama_import(hsr_cuda_scene, tmp_path):
     assert data.shift_x == pytest.approx(-0.05)
     assert data.dof.use_dof
     assert data.lens / (2000 * data.dof.aperture_fstop) == pytest.approx(0.01)
+
+
+def test_panorama_particle_aperture_loss(hsr_cuda_scene, tmp_path):
+    """Reject a noninvertible aperture before particle tracing starts."""
+    exporter, scene = hsr_cuda_scene
+    data = _setup(scene, 'EQUIRECTANGULAR')
+    data.dof.use_dof = True
+    data.dof.focus_distance = 3
+    scene.render.engine = 'MITSUBA'
+    scene.mitsuba.use_cycles_path = False
+    scene.mitsuba.active_integrator = 'ptracer'
+    with pytest.raises(exporter.export_context.ExportLoss) as error:
+        _export(exporter, tmp_path / 'strict')
+    assert error.value.key == 'camera_panorama'
+    converter = exporter.SceneConverter(render=True, fail_on_scene_loss=False)
+    converter = _export(exporter, tmp_path / 'warning', converter=converter)
+    camera, = _nodes(converter, 'panorama')
+    assert 'aperture_radius' not in camera
+    assert data.dof.use_dof
+    assert any('[camera_panorama]' in w for w in converter.export_ctx.warnings)

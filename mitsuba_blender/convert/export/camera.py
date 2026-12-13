@@ -192,6 +192,14 @@ def _panorama_params(data):
             'shift_x': data.shift_x, 'shift_y': data.shift_y, **params}
 
 
+def _uses_particle_tracing(integrator):
+    """Look through wrappers such as AOV or Stokes integrators."""
+    if integrator.get('type') == 'ptracer':
+        return True
+    return any(_uses_particle_tracing(child) for child in integrator.values()
+               if isinstance(child, dict))
+
+
 def convert_camera(export_ctx, b_camera, b_scene, matrix_world=None):
     """Convert a Blender camera object into a Mitsuba sensor dict."""
     if matrix_world is None:
@@ -223,7 +231,13 @@ def convert_camera(export_ctx, b_camera, b_scene, matrix_world=None):
             shift_to_principal_point(data.shift_x, data.shift_y, data.sensor_fit,
                                      res_x, res_y)
     if data.dof.use_dof:
-        params.update(_aperture(data, matrix_world))
+        if (params['type'] == 'panorama' and
+                _uses_particle_tracing(getattr(export_ctx, 'medium_integrator', {}))):
+            export_ctx.scene_loss('camera_panorama',
+                f'Particle tracing requires a pinhole panorama for "{b_camera.name_full}". '
+                'Disabling depth of field for this sensor.')
+        else:
+            params.update(_aperture(data, matrix_world))
     if render.pixel_aspect_x != render.pixel_aspect_y:
         params['pixel_aspect_ratio'] = render.pixel_aspect_x / render.pixel_aspect_y
     params['to_world'] = export_ctx.transform_matrix(
