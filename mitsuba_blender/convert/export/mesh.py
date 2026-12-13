@@ -503,6 +503,8 @@ class GeometryExporter:
         check_displacements(export_ctx, b_object, b_mesh, name_clean,
                             mesh_data.uvs is not None, displacements)
 
+        from .materials.coordinates import attach_coordinates
+        parts = attach_coordinates(export_ctx, b_mesh, mesh_data, parts)
         converted = [(name, bsdf_id, emitter, part_visibility,
                       make_mesh(mesh_data, name, prim_mask, None),
                       displacements.get(name))
@@ -530,7 +532,8 @@ class GeometryExporter:
         if to_world is not None:
             entry['to_world'] = to_world
         if emitter is not None:
-            entry['emitter'] = emitter
+            from .materials.coordinates import emitter_coordinates
+            entry['emitter'] = emitter_coordinates(emitter, to_world)
         if visibility != 'all':
             entry['visibility'] = visibility
         return entry
