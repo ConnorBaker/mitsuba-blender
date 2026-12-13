@@ -59,3 +59,13 @@ python3 scripts/audit_shader_coverage.py --rna /tmp/shaders.json --blender-sourc
 The script verifies row coverage, reads Blender source registrations and
 lists socket identifiers, controls and decorated converters. Use repeated
 `--rev` arguments with `--repo` to compare checkouts with shared history.
+
+Inspect one file's active Cycles shader connections without rendering.
+
+```bash
+blender --background --factory-startup --disable-autoexec scene.blend --python-exit-code 1 --python scripts/audit_scene_materials.py -- --out /tmp/scene.json
+```
+
+The inventory includes material slots, light settings, modifiers and camera
+bounds. It follows linked branches even at zero weight. Bounds use the
+lower-left origin and omit render-time displacement, instancing and occlusion.
