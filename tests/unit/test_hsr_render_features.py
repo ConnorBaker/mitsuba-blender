@@ -21,6 +21,32 @@ def _nodes(converter, *kinds):
             if isinstance(v, dict) and v['type'] in kinds]
 
 
+def test_distinct_evaluated_geometry_sharing_one_material(hsr_cuda_scene, tmp_path):
+    """One linked pair and a different mesh with the same material slots."""
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    cube = bpy.data.objects['Cube']
+    linked = cube.copy()
+    linked.location.x = -4.
+    scene.collection.objects.link(linked)
+    unique = cube.copy()
+    unique.data = cube.data.copy()
+    for vertex in unique.data.vertices:
+        vertex.co.z *= 2.
+    unique.location.x = 4.
+    scene.collection.objects.link(unique)
+    converter = _export(exporter, tmp_path)
+    assert len(_nodes(converter, 'instance')) == 2
+    assert len(_nodes(converter, 'shapegroup')) == 1
+    assert len(_nodes(converter, 'packed')) == 1
+    with converter.bound_scene() as loaded:
+        for x, z in [(-4., 1.), (0., 1.), (4., 2.)]:
+            hit = loaded.ray_intersect(mi.Ray3f([x, 0., 5.], [0., 0., -1.]))
+            assert bool(hit.is_valid()[0])
+            assert hit.p.z[0] == pytest.approx(z, abs=1.e-5)
+
+
 def _sensor(converter):
     sensor, = _nodes(converter, 'perspective', 'thinlens', 'orthographic')
     return sensor

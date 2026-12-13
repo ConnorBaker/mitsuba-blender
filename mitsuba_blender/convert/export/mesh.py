@@ -268,6 +268,7 @@ class GeometryExporter:
     # Marks combinations that cannot become a shapegroup because a part
     # carries an emitter, which Mitsuba does not allow on group members
     EMITTER_FALLBACK = object()
+    BUMP_FALLBACK = object()
 
     def __init__(self, export_ctx, final_meshes=None):
         self.export_ctx = export_ctx
@@ -287,7 +288,7 @@ class GeometryExporter:
 
     def instance_key(self, deg_instance):
         b_object = deg_instance.object
-        materials = tuple(mat.name_full if mat else None
+        materials = tuple(mat.original.session_uid if mat else None
                           for mat in self.materials(b_object))
         # The visibility class ends up on the shapes of the group, so
         # objects with different flags cannot share one
@@ -296,7 +297,13 @@ class GeometryExporter:
         # Only share unmodified linked data between objects. Modifiers
         # may change their evaluated geometry independently.
         prototype = b_object.original.session_uid if b_object.modifiers else None
-        return (b_object.data.session_uid, prototype, materials, visibility)
+        # Evaluated IDs can all have session_uid == 0 in Blender 5.3.
+        # Count only the same data in this graph. The pointer distinguishes
+        # generated geometry without an original ID and never enters the
+        # exported names. Do not keep the evaluated RNA wrapper alive.
+        data = b_object.data
+        identity = (data.original.session_uid, data.as_pointer())
+        return (identity, prototype, materials, visibility)
 
     @staticmethod
     def is_prototype(deg_instance):
@@ -391,6 +398,7 @@ class GeometryExporter:
         return False
 
     def export_instanced(self, deg_instance, animation=None):
+        from .materials.autobump import needs_placement
         export_ctx = self.export_ctx
         key = self.instance_key(deg_instance)
         if key not in self.group_ids:
@@ -404,6 +412,11 @@ class GeometryExporter:
                     'support on instanced shapes. Exporting each occurrence '
                     'as a separate shape.', 'WARN')
                 self.group_ids[key] = self.EMITTER_FALLBACK
+            elif any(needs_placement(export_ctx, material_refs(export_ctx, mat)[0])
+                     for mat in self.materials(b_object) if mat is not None):
+                # A single object-space displacement template would otherwise
+                # give every placement the same projected slope.
+                self.group_ids[key] = self.BUMP_FALLBACK
             else:
                 converted = self.convert_parts(b_object, name_clean)
                 group = {'type': 'shapegroup'}
@@ -418,10 +431,12 @@ class GeometryExporter:
                     self.group_ids[key] = object_id
 
         object_id = self.group_ids[key]
-        if object_id is self.EMITTER_FALLBACK:
+        if object_id is self.EMITTER_FALLBACK or object_id is self.BUMP_FALLBACK:
             if animation is not None:
+                reason = ('emission' if object_id is self.EMITTER_FALLBACK
+                          else 'object-space displacement bump')
                 export_ctx.scene_loss('motion_blur_dropped',
-                    f'Emissive mesh "{deg_instance.object.name}" cannot be '
+                    f'Mesh "{deg_instance.object.name}" with {reason} cannot be '
                     'instanced. Using its mid-exposure pose.')
             if not self.is_prototype(deg_instance):
                 count = self.fallback_counts.get(key, 0)
