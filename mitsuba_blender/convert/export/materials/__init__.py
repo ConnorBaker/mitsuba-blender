@@ -189,11 +189,11 @@ def convert_material(export_ctx, b_mat):
     import os
     from ....io.exporter.export_context import ExportLoss
 
-    original = b_mat.original
+    original = getattr(b_mat, "original", b_mat)
     settings = getattr(original, 'mitsuba', None)
     external = settings and settings.materialx_file
     previous = getattr(export_ctx, 'current_material_name', None)
-    export_ctx.current_material_name = b_mat.name_full
+    export_ctx.current_material_name = getattr(b_mat, 'name_full', b_mat.name)
     try:
         if external:
             from .materialx import convert_materialx
@@ -251,7 +251,7 @@ def convert_material(export_ctx, b_mat):
             key = 'materialx_surface'
         else:
             reason = 'material_fallback' if isinstance(e, ConversionError) else 'material_error'
-            key = f'{reason}/{quote(b_mat.name_full, safe="")}'
+            key = f'{reason}/{quote(export_ctx.current_material_name, safe="")}'
         kind = 'an ERROR' if export_ctx.strict else 'a neutral'
         export_ctx.scene_loss(key,
             f'Failed to convert material "{b_mat.name}": {e}. '
