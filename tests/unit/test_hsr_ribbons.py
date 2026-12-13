@@ -32,12 +32,14 @@ def _hair(scene, children, *, scale=(-2, 2, 2)):
 
 
 @pytest.mark.parametrize('children,expected', [('NONE', 6), ('SIMPLE', 18)])
-def test_export_ribbons(hsr_cuda_scene, tmp_path, children, expected):
+@pytest.mark.parametrize('paired', [False, True])
+def test_export_ribbons(hsr_cuda_scene, tmp_path, children, expected, paired):
     import mitsuba as mi
 
     exporter, scene = hsr_cuda_scene
     _hair(scene, children)
-    converter = exporter.SceneConverter(render=False, fail_on_scene_loss=True, use_cycles_surface=True)
+    converter = exporter.SceneConverter(render=False, fail_on_scene_loss=True,
+                                        use_cycles_surface=paired, use_cycles_ribbons=True)
     _export(exporter, tmp_path, converter=converter)
     shape, = _nodes(converter, 'ribboncurve')
     assert shape['steps'] == 16
@@ -57,13 +59,13 @@ def test_export_ribbons(hsr_cuda_scene, tmp_path, children, expected):
     assert geometry.bbox().valid() and geometry.primitive_count() == 4 * expected
 
 
-@pytest.mark.parametrize('paired,kind', [(False, 'RIBBONS'), (True, 'THICK')])
+@pytest.mark.parametrize('paired,kind', [(False, 'RIBBONS'), (True, 'RIBBONS'), (True, 'THICK')])
 def test_linear_control(hsr_cuda_scene, tmp_path, paired, kind):
     exporter, scene = hsr_cuda_scene
     _hair(scene, 'NONE', scale=(1, 1, 1))
     scene.cycles_curves.shape = kind
     converter = exporter.SceneConverter(render=False, fail_on_scene_loss=True,
-                                        use_cycles_surface=paired)
+                                        use_cycles_surface=paired, use_cycles_ribbons=False)
     _export(exporter, tmp_path, converter=converter)
     assert len(_nodes(converter, 'linearcurve')) == 1 and not _nodes(converter, 'ribboncurve')
 
@@ -77,7 +79,8 @@ def test_emitter_and_hair_visibility(hsr_cuda_scene, tmp_path, show_emitter, sho
     obj.show_instancer_for_viewport = not show_emitter
     mod, = [m for m in obj.modifiers if m.type == 'PARTICLE_SYSTEM']
     mod.show_render = show_paths
-    converter = exporter.SceneConverter(render=False, fail_on_scene_loss=True, use_cycles_surface=True)
+    converter = exporter.SceneConverter(render=False, fail_on_scene_loss=True, use_cycles_surface=True,
+                                        use_cycles_ribbons=True)
     _export(exporter, tmp_path, converter=converter)
     assert bool(_nodes(converter, 'packed')) == show_emitter
     assert bool(_nodes(converter, 'ribboncurve')) == show_paths
@@ -106,7 +109,8 @@ def test_mirrored_hair_instance(hsr_cuda_scene, tmp_path):
     copy.location = (20., -3., 5.)
     copy.rotation_euler = (.2, -.1, .5)
     scene.collection.objects.link(copy)
-    converter = exporter.SceneConverter(render=False, fail_on_scene_loss=True, use_cycles_surface=True)
+    converter = exporter.SceneConverter(render=False, fail_on_scene_loss=True, use_cycles_surface=True,
+                                        use_cycles_ribbons=True)
     converter.export_ctx.export_ids = True
     _export(exporter, tmp_path, converter=converter)
     assert not _nodes(converter, 'packed', 'instance', 'shapegroup')
@@ -136,7 +140,8 @@ def test_generated_noise_uses_strand_roots(hsr_cuda_scene, tmp_path):
     noise = material.node_tree.nodes.new('ShaderNodeTexNoise')
     material.node_tree.links.new(noise.outputs['Fac'], shader.inputs['Roughness'])
     _hair(scene, 'NONE')
-    converter = exporter.SceneConverter(render=False, fail_on_scene_loss=True, use_cycles_surface=True)
+    converter = exporter.SceneConverter(render=False, fail_on_scene_loss=True, use_cycles_surface=True,
+                                        use_cycles_ribbons=True)
     _export(exporter, tmp_path, converter=converter)
     shape, = _nodes(converter, 'ribboncurve')
     filename = str(tmp_path / shape['filename'])
@@ -166,7 +171,8 @@ def test_strict_ribbon_loss(hsr_cuda_scene, tmp_path, failure):
     else:
         settings.render_step = 3
         message = 'viewport path cache'
-    converter = exporter.SceneConverter(render=False, fail_on_scene_loss=True, use_cycles_surface=True)
+    converter = exporter.SceneConverter(render=False, fail_on_scene_loss=True, use_cycles_surface=True,
+                                        use_cycles_ribbons=True)
     with pytest.raises(RuntimeError, match=message):
         _export(exporter, tmp_path, converter=converter)
 

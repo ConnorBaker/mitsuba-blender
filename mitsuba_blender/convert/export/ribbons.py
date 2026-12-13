@@ -6,7 +6,7 @@ import numpy as np
 
 
 def enabled(ctx, obj):
-    return (ctx.use_cycles_surface and ctx.deg is not None and len(obj.particle_systems) > 0
+    return (ctx.use_cycles_ribbons and ctx.deg is not None and len(obj.particle_systems) > 0
             and ctx.deg.scene_eval.cycles_curves.shape == 'RIBBONS'
             and any(p.settings.type == 'HAIR' and p.settings.render_type == 'PATH'
                     for p in obj.particle_systems))
