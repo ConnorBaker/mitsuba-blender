@@ -8,6 +8,12 @@ integrators take precedence. Set border, crop, transparency, motion and view
 layer overrides in Blender. F12 places the render region. Direct and XML
 outputs use `pad_crop` only for a full canvas.
 
+F12, source and XML exports use Blender’s corner triangles by default.
+Triangle-only meshes avoid the split. For a timing or geometry comparison,
+set `converter.export_ctx.blender_triangulation = False` before export or
+disable **Triangulate non-triangular faces in Blender**. That faster fan can
+fill openings in concave faces. Both surface models support either split.
+
 ```python
 from pathlib import Path
 import bpy
