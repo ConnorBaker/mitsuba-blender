@@ -167,6 +167,12 @@ def displaced_entry(export_ctx, entry, displacement, to_world, name):
         'scale': scale,
         'midlevel': displacement['midlevel'],
     }
+    if isinstance(height, dict) and export_ctx.blender_triangulation:
+        # Cycles visits triangles in order and evaluates each position once.
+        # Only the paired plugin supports selecting the first corner's UV.
+        import mitsuba.python as backend
+        if getattr(backend, 'DISPLACE_FIRST_CORNER_HEIGHT', False):
+            result['first_corner_height'] = True
     if displacement.get('face_normals'):
         result['face_normals'] = True
     return result
