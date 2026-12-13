@@ -36,8 +36,8 @@ def compat(mi_addon):
 
 @pytest.fixture
 def export_ctx(mi_addon, tmp_path):
-    import mitsuba as mi
-    mi.set_variant('scalar_rgb')
+    from bl_ext.user_default.mitsuba_blender.backend import activate_cuda
+    activate_cuda()
     module = importlib.import_module(f'{mi_addon}.io.exporter.export_context')
     ctx = module.ExportContext()
     ctx.directory = str(tmp_path)

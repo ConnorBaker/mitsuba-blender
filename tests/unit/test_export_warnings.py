@@ -66,7 +66,7 @@ def test_export_operator_reports_warnings(mi_addon, fresh_scene, tmp_path,
 
 @pytest.mark.parametrize('mode', ['strict', 'relaxed'])
 def test_export_operator_honours_export_mode(mi_addon, fresh_scene, tmp_path,
-                                             mode):
+                                             mode, unavailable_brick):
     """Only strict mode turns a material with an unsupported node into the
     error BSDF."""
     b_mat = bpy.data.materials.new('Bricks')

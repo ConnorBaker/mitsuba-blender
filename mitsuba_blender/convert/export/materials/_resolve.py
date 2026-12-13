@@ -429,7 +429,7 @@ def _float_field(export_ctx, result, *, explicit_color=False):
     return result.params
 
 
-def eval_float(export_ctx, socket, default=None, stack=()):
+def eval_float(export_ctx, socket, default=None, stack=(), *, explicit_color=False):
     '''Resolve a float socket to a float or a Mitsuba texture dict. On
     unsupported input, a warning is logged and the default is used (the
     socket default if none is given).
@@ -437,12 +437,13 @@ def eval_float(export_ctx, socket, default=None, stack=()):
     Blender converts a colour to a float by its luminance and a vector by
     the mean of its components (Cycles' NODE_CONVERT_CF and NODE_CONVERT_VF).
     Mitsuba's monochromatic texture queries take the luminance, so a vector
-    source is wrapped in a mean() expression.'''
+    source is wrapped in a mean() expression. Set explicit_color for a
+    scalar input that will be embedded in a subsequent RGB expression.'''
     result = resolve(export_ctx, socket, stack=stack)
     if isinstance(result, Constant):
         return _constant_float(result)
     if isinstance(result, Texture):
-        return _float_field(export_ctx, result)
+        return _float_field(export_ctx, result, explicit_color=explicit_color)
 
     _unsupported_input(export_ctx, socket, stack, result)
     return _to_float(default if default is not None else socket_default(socket))

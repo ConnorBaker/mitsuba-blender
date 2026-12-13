@@ -120,6 +120,13 @@ def export_ctx(mi_addon, tmp_path):
 
 
 @pytest.fixture
+def unavailable_brick(mi_addon, monkeypatch):
+    """Exercise unsupported sockets independently of installed plugins."""
+    from bl_ext.user_default.mitsuba_blender.convert.export.materials import _resolve
+    monkeypatch.delitem(_resolve._texture_converters, 'TEX_BRICK', raising=False)
+
+
+@pytest.fixture
 def hsr_cuda_scene(mi_addon, fresh_scene, monkeypatch):
     """Small paired-renderer scene shared by the direct and F12 checks."""
     from bl_ext.user_default.mitsuba_blender.backend import activate_cuda

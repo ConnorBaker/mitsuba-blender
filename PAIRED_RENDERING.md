@@ -23,7 +23,8 @@ The paired surface model converts **Bump Only** from a scalar Displacement
 node. Height, Scale, Midlevel and direction may use mapped fields. Bump
 changes shading only. Object space needs a known placement. Vector
 Displacement, nested bump directions and missing instance transforms raise
-losses. **Displacement and Bump** also requires an undisplaced surface.
+losses. **Displacement and Bump** needs captured Cycles triangles with
+undisplaced positions and normals. Its displacement normal must be unmapped.
 
 ```python
 from pathlib import Path
@@ -57,7 +58,8 @@ look blank only for a unique binding. OpenPBR supports maps for IOR and
 specular weight. Enable Standard Surface translation separately. For
 active layers select **Use OpenPBR Opaque Coat** for
 anisotropy and darkening on opaque bases, or **Use Cycles Coat and Fuzz**
-for Cycles attenuation. Emission needs a positive radiance per nit.
+for Cycles attenuation. Bulk OpenPBR emission faces outward and needs
+a positive radiance per nit. Cycles Principled emits on both faces.
 The renderer's `PAIRED_SURFACES.md` lists graph limits.
 
 ## Shader coverage
@@ -65,8 +67,8 @@ The renderer's `PAIRED_SURFACES.md` lists graph limits.
 [Filter the shader table](shader_coverage.tsv) for the [Blender 5.3
 API](https://docs.blender.org/api/5.3/bpy.types.ShaderNode.html). Columns
 03 and 04 describe paired RGB builds `9822307` and `bd237b6`. The current
-column adds subsequent surface and geometry updates to the assembled 04
-source. Some routes require the companion volume and projection changes.
+column includes the 06 and 07 integrations (`4b92e0d` and `f1f949d`) plus
+later shader changes. Some routes need companion volume and projection changes.
 `mapped` means a converter covers the stated controls, `partial` marks
 restrictions, `context` requires a specific graph, `loss` marks a reported
 substitution or refusal, and `absent` means no mapping. Probe names refer

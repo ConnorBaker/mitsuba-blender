@@ -4,7 +4,7 @@ import bpy
 import numpy as np
 import pytest
 
-from test_hsr_render_features import _export, _f12
+from test_hsr_render_features import _export, _f12, _nodes
 
 
 def _surface(scene, kind='ShaderNodeBsdfPrincipled'):
@@ -144,6 +144,46 @@ def test_generated_rgba_and_f12(hsr_cuda_scene, tmp_path):
     np.testing.assert_allclose(np.asarray(image.pixels[:]), pixels.ravel(), atol=1e-6)
 
 
+@pytest.mark.parametrize('paired', [False, True])
+def test_principled_emission_coverage(hsr_cuda_scene, tmp_path, paired):
+    import drjit as dr
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    mat, shader = _surface(scene)
+    scene.mitsuba.use_cycles_surface = paired
+    tree = mat.node_tree
+    coord = tree.nodes.new('ShaderNodeTexCoord')
+    axes = tree.nodes.new('ShaderNodeSeparateXYZ')
+    tree.links.new(coord.outputs['UV'], axes.inputs[0])
+    shift = tree.nodes.new('ShaderNodeMath')
+    shift.operation = 'MULTIPLY_ADD'
+    tree.links.new(axes.outputs['X'], shift.inputs[0])
+    shift.inputs[1].default_value = 3.
+    shift.inputs[2].default_value = -1.
+    tree.links.new(shift.outputs[0], shader.inputs['Alpha'])
+    shader.inputs['Emission Color'].default_value = (1., .25, .5, 1.)
+    # A gray-scale projection of a color socket must be resolved before
+    # weighting the RGB radiance. An implicit RGB multiplication would
+    # turn this red-column source into an entirely red emitter.
+    red = tree.nodes.new('ShaderNodeCombineColor')
+    tree.links.new(axes.outputs['X'], red.inputs[0])
+    red.inputs[1].default_value = red.inputs[2].default_value = 0.
+    tree.links.new(red.outputs[0], shader.inputs['Emission Strength'])
+    converter = _export(exporter, tmp_path)
+    shape, = _nodes(converter, 'packed')
+    emitter = mi.load_dict(shape['emitter'])
+    si = dr.zeros(mi.SurfaceInteraction3f)
+    for u in (.1, .5, .9):
+        si.uv = mi.Point2f(u, .5)
+        opacity = min(1., max(0., 3. * u - 1.))
+        expected = mi.Color3f(1., .25, .5) * (u * .212671 * opacity)
+        for side in (1., -1.):
+            # Cycles Principled emits on both faces.
+            si.wi = mi.Vector3f(0., 0., side)
+            dr.assert_allclose(emitter.eval(si), expected, atol=2e-6)
+
+
 def _doc(path):
     import MaterialX as mx
 
@@ -218,17 +258,18 @@ def test_materialx_image_snapshot_and_xml(hsr_cuda_scene, tmp_path, monkeypatch)
     np.testing.assert_allclose(direct, xml, atol=1e-5)
 
 
-def test_spectral_surface_guard(hsr_cuda_scene, tmp_path):
-    import mitsuba as mi
+@pytest.mark.parametrize('variant', ['cuda_ad_spectral', 'cuda_ad_spectral_polarized'])
+def test_spectral_surface_guard(hsr_cuda_scene, tmp_path, variant):
+    from bl_ext.user_default.mitsuba_blender.backend import activate_cuda
 
     exporter, scene = hsr_cuda_scene
     _surface(scene)
-    mi.set_variant('cuda_ad_spectral')
     try:
+        activate_cuda(variant)
         with pytest.raises(exporter.export_context.ExportLoss, match='RGB'):
             _export(exporter, tmp_path)
     finally:
-        mi.set_variant('cuda_ad_rgb')
+        activate_cuda()
 
 
 def test_inactive_lobes_are_ignored(hsr_cuda_scene, tmp_path):

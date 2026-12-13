@@ -12,7 +12,7 @@ from test_hsr_surfaces import _surface
 
 
 @pytest.mark.parametrize('output', ['Fac', 'Color'])
-def test_checker_generated_and_varying_scale(hsr_cuda_scene, tmp_path, output):
+def test_checker_generated_and_varying_scale(hsr_cuda_scene, tmp_path, output, unavailable_brick):
     import mitsuba as mi
 
     exporter, scene = hsr_cuda_scene
