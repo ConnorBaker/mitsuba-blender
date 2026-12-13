@@ -32,10 +32,26 @@ def _eval_roughness(export_ctx, socket, stack):
 def convert_diffuse(export_ctx, ref):
     node = ref.node
     roughness = node.inputs['Roughness']
-    if roughness.is_linked or roughness.default_value > 0.0:
+    value = eval_float(export_ctx, roughness, stack=ref.stack)
+    if isinstance(value, dict) or value >= 1e-5:
+        if export_ctx.use_cycles_surface:
+            from .openpbr import _normal, require_rgb
+            require_rgb('blender_principled')
+            # Cycles uses the same compensated Oren-Nayar closure for
+            # Diffuse and Principled. Disable the dielectric lobe.
+            params = {
+                'type': 'blender_principled', 'two_sided': True,
+                'base_color': eval_color(export_ctx, node.inputs['Color'], stack=ref.stack),
+                'diffuse_roughness': value, 'spec_ior_level': 0.,
+                'bump_map_correction': export_ctx.bump_map_correction,
+            }
+            normal = _normal(export_ctx, ref, node.inputs['Normal'])
+            if normal is not None:
+                params['normalmap'] = normal
+            return params
         export_ctx.scene_loss('diffuse_roughness',
-            f'Mitsuba has no rough diffuse BSDF; ignoring the '
-            f'roughness of node "{node.name}".')
+            f'Ignoring roughness on Diffuse node "{node.name}". '
+            'The Cycles surface model supports rough diffuse shading.')
     bsdf = {
         'type': 'twosided',
         'bsdf': {
@@ -172,32 +188,76 @@ def convert_glass(export_ctx, ref):
 
 @node_converter('BSDF_REFRACTION')
 def convert_refraction(export_ctx, ref):
+    if export_ctx.use_cycles_surface:
+        from ... import ConversionError
+        from .openpbr import require_rgb
+        require_rgb('blender_refraction')
+        node = ref.node
+        if node.distribution not in _HANDLED_DISTRIBUTION:
+            raise ConversionError(f'Unsupported refraction distribution {node.distribution!r}.')
+        params = {
+            'type': 'blender_refraction',
+            'distribution': _DISTRIBUTIONS[node.distribution],
+            'color': eval_color(export_ctx, node.inputs['Color'], stack=ref.stack),
+            'roughness': eval_float(export_ctx, node.inputs['Roughness'], stack=ref.stack),
+            'ior': eval_float(export_ctx, node.inputs['IOR'], stack=ref.stack),
+        }
+        return convert_normal_input(export_ctx, node.inputs['Normal'], params, stack=ref.stack)
     export_ctx.scene_loss('refraction_fresnel',
-        f'Refraction node "{ref.node.name}": Mitsuba has no '
-        'Fresnel-free refraction; the transmission keeps its '
-        '(1 - F) factor.')
+        f'Refraction node "{ref.node.name}" retains a (1 - F) factor '
+        'unless the paired Cycles surface model is enabled.')
     return _convert_dielectric(export_ctx, ref, transmission_only=True)
 
 
 @node_converter('BSDF_TRANSPARENT')
 def convert_transparent(export_ctx, ref):
+    from urllib.parse import quote
+    from ._resolve import Texture, _color_constant, _to_color, _unsupported_input
+
     node = ref.node
-    result = resolve(export_ctx, node.inputs['Color'], stack=ref.stack)
+    socket = node.inputs['Color']
+    result = resolve(export_ctx, socket, stack=ref.stack)
+    owner = getattr(export_ctx, 'current_material_name', None) or node.name
+    suffix = '/' + quote(owner, safe='')
     if isinstance(result, Constant):
-        color = result.value[:3]
+        color = _to_color(result.value)[:3]
+    elif isinstance(result, Texture) and export_ctx.use_cycles_surface:
+        color = None
     else:
-        export_ctx.scene_loss('transparent_color',
-            f'Transparent node "{node.name}": only constant '
-            'colors are supported; using the socket value. '
-            'Consider using a Mix Shader instead.')
-        color = tuple(node.inputs['Color'].default_value)[:3]
-    if min(color) == 1.0:
+        if isinstance(result, Texture):
+            export_ctx.scene_loss('transparent_color' + suffix,
+                f'Transparent node "{node.name}" has a textured color. '
+                'Using the socket value without the Cycles surface model.')
+        else:
+            _unsupported_input(export_ctx, socket, ref.stack, result)
+        color = tuple(socket.default_value)[:3]
+
+    if color == (1., 1., 1.):
         return {'type': 'null'}
-    # A tinted transparent BSDF transmits `color` and absorbs the rest: a
-    # mask over a black diffuse with the inverted color as opacity
+    gray = color is not None and 0. <= color[0] == color[1] == color[2] <= 1.
+    if export_ctx.use_cycles_surface and not (export_ctx.transparent_film and gray):
+        from .openpbr import require_rgb
+        require_rgb('thindielectric')
+        if export_ctx.transparent_film:
+            # Cycles writes 1 - average(product of the colored transmissions).
+            # The paired path integrator still exposes a binary alpha sample.
+            export_ctx.scene_loss('transparent_tint_alpha' + suffix,
+                f'Transparent node "{node.name}" transmits color, but '
+                'the transparent-film alpha cannot accumulate RGB extinction.')
+        tint = result.params if color is None else _color_constant(export_ctx, color)
+        # Equal IORs force Fresnel reflection to zero at every angle and
+        # leave a pure, tinted null event for both camera and shadow rays.
+        return {'type': 'thindielectric', 'int_ior': 1., 'ext_ior': 1.,
+                'specular_reflectance': 0., 'specular_transmittance': tint}
+
+    if not gray:
+        export_ctx.scene_loss('transparent_tint' + suffix,
+            f'Transparent node "{node.name}" loses tint in a scalar opacity mask. '
+            'Enable the Cycles surface model for RGB transmission.')
+    # A scalar coverage mask over an absorber preserves grayscale alpha.
     return {
         'type': 'mask',
-        'opacity': export_ctx.spectrum([1.0 - x for x in color]),
+        'opacity': export_ctx.spectrum([1.0 - min(max(x, 0.), 1.) for x in color]),
         'bsdf': {
             'type': 'diffuse',
             'reflectance': export_ctx.spectrum(0.0),

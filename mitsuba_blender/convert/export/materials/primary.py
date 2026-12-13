@@ -84,7 +84,10 @@ def refractive(export_ctx, mat_id):
         if not isinstance(params, dict):
             return False
         kind = params.get('type')
-        if kind in ('dielectric', 'roughdielectric', 'thindielectric'):
+        if (kind == 'thindielectric' and params.get('int_ior') == 1. and
+                params.get('ext_ior') == 1.):
+            return False  # An index-matched null filter preserves the direction.
+        if kind in ('dielectric', 'roughdielectric', 'thindielectric', 'blender_refraction'):
             return True
         if kind == 'principled':
             spec_trans = params.get('spec_trans', 0.0)

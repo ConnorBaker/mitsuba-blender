@@ -23,7 +23,7 @@ from ....io.exporter.export_context import ExportContext
 from ... import ConversionError
 from .. import sanitize_attribute_name
 from . import texture_converter
-from ._resolve import (Constant, Texture, NodeRef, eval_color, eval_float,
+from ._resolve import (Constant, Texture, NodeRef, _constant_float, eval_color, eval_float,
                     eval_vector, resolve, scalar_from_socket,
                     vector_from_socket, trace_source)
 
@@ -346,17 +346,21 @@ _MATH_EXPRESSIONS = {
     'SUBTRACT':       'in[0] - in[1]',
     'MULTIPLY':       'in[0] * in[1]',
     'DIVIDE':         'in[1] != 0 ? in[0] / in[1] : 0.0',
-    'POWER':          'in[0] >= 0 ? pow(in[0], in[1]) : 0.0',
-    'LOGARITHM':      'in[0] > 0 && in[1] > 0 ? log(in[0]) / log(in[1]) : 0.0',
+    # util/math_base.h::safe_powf handles negative integral powers on
+    # GPUs by restoring the sign after evaluating a positive base.
+    'POWER':          'tmp[0] = pow(abs(in[0]), in[1]); '
+                      'in[1] == 0 ? 1 : in[0] == 0 ? 0 : in[0] > 0 ? tmp[0] : '
+                      'trunc(in[1]) != in[1] ? 0 : fmod(in[1], 2) == 0 ? tmp[0] : -tmp[0]',
+    'LOGARITHM':      'in[0] > 0 && in[1] > 0 && in[1] != 1 ? log(in[0]) / log(in[1]) : 0.0',
     'MODULO':         'in[1] != 0 ? fmod(in[0], in[1]) : 0.0',
     'FLOORED_MODULO': 'in[1] != 0 ? in[0] - floor(in[0] / in[1]) * in[1] : 0.0',
     'MINIMUM':        'min(in[0], in[1])',
     'MAXIMUM':        'max(in[0], in[1])',
     'LESS_THAN':      'in[0] < in[1] ? 1.0 : 0.0',
     'GREATER_THAN':   'in[0] > in[1] ? 1.0 : 0.0',
-    'COMPARE':        'abs(in[0] - in[1]) <= in[2] ? 1.0 : 0.0',
+    'COMPARE':        'in[0] == in[1] || abs(in[0] - in[1]) <= max(in[2], 1.1920928955078125e-7) ? 1 : 0',
     'ARCTAN2':        'atan2(in[0], in[1])',
-    'SNAP':           'in[1] != 0 ? floor(in[0] / in[1]) * in[1] : in[0]',
+    'SNAP':           'in[1] != 0 ? floor(in[0] / in[1]) * in[1] : 0',
 
     # One-input
     'SQRT':           'sqrt(max(in[0], 0))',
@@ -364,7 +368,7 @@ _MATH_EXPRESSIONS = {
     'ABSOLUTE':       'abs(in[0])',
     'NEGATE':         '-in[0]',
     'SIGN':           'in[0] > 0 ? 1.0 : (in[0] < 0 ? -1.0 : 0.0)',
-    'ROUND':          'floor(abs(in[0]) + 0.5) * sign(in[0])',
+    'ROUND':          'floor(in[0] + 0.5)',
     'FLOOR':          'floor(in[0])',
     'CEIL':           'ceil(in[0])',
     'TRUNC':          'trunc(in[0])',
@@ -385,11 +389,14 @@ _MATH_EXPRESSIONS = {
     # Three-input
     'MULTIPLY_ADD':   'fma(in[0], in[1], in[2])',
 
-    # Complex — need verification
-    'PINGPONG':       'tmp[0] = in[1] != 0 ? fmod(in[0], in[1] * 2.0) : 0.0; abs(tmp[0] - in[1])',
+    # Cycles util/math_base.h::pingpongf, wrapf, smoothminf.
+    'PINGPONG':       'tmp[0] = in[1] != 0 ? (in[0] - in[1]) / (2 * in[1]) : 0; '
+                      'abs((tmp[0] - floor(tmp[0])) * 2 * in[1] - in[1])',
     'WRAP':           'tmp[0] = in[1] - in[2]; tmp[0] != 0 ? in[0] - tmp[0] * floor((in[0] - in[2]) / tmp[0]) : in[2]',
-    'SMOOTH_MIN':     None,
-    'SMOOTH_MAX':     None,
+    'SMOOTH_MIN':     'tmp[0] = in[2] > 0 ? max(in[2] - abs(in[0] - in[1]), 0) / in[2] : 0; '
+                      'min(in[0], in[1]) - tmp[0] * tmp[0] * tmp[0] * in[2] / 6',
+    'SMOOTH_MAX':     'tmp[0] = in[2] > 0 ? max(in[2] - abs(in[0] - in[1]), 0) / in[2] : 0; '
+                      'max(in[0], in[1]) + tmp[0] * tmp[0] * tmp[0] * in[2] / 6',
 }
 
 
@@ -681,33 +688,28 @@ def convert_math(export_ctx, ref, out_socket):
 
     input_sockets = [s for s in node.inputs if s.enabled]
 
-    # First pass: resolve all inputs
-    resolved = []
+    # Math sockets take scalars before applying the operation. When the
+    # result feeds a color socket, the math field runs in RGB mode, so a
+    # scalar field query on the final result would be too late.
+    inputs = []
     for socket in input_sockets:
         result = resolve(export_ctx, socket, stack=ref.stack)
-        if isinstance(result, (Constant, Texture)):
-            resolved.append(result)
+        if isinstance(result, Constant):
+            inputs.append(_constant_float(result))
+        elif isinstance(result, Texture):
+            if result.source_type == 'VECTOR':
+                inputs.append(_math('mean(in[0])', result.params))
+            elif result.source_type == 'RGBA':
+                inputs.append(_math('luminance(in[0])', result.params))
+            else:
+                inputs.append(result.params)
         else:
             raise ConversionError(result.reason)
-
-    # Second pass: inline constants, renumber texture inputs
-    params = {'type': 'math', 'expr': expr}
-    tex_index = 0
-    for i, result in enumerate(resolved):
-        if isinstance(result, Constant):
-            params['expr'] = params['expr'].replace(
-                f'in[{i}]', f'({float(result.value)})')
-        else:
-            if tex_index != i:
-                params['expr'] = params['expr'].replace(
-                    f'in[{i}]', f'in[{tex_index}]')
-            params[f'in{tex_index}'] = result.params
-            tex_index += 1
-
     if node.use_clamp:
-        params['expr'] = f'clip({params["expr"]}, 0, 1)'
-
-    return params
+        # Temporaries are statements and cannot occur inside clip().
+        assignments, separator, value = expr.rpartition(';')
+        expr = f'{assignments}{separator}clip({value}, 0, 1)'
+    return _math(expr, *inputs)
 
 
 @texture_converter('HUE_SAT')
