@@ -5,9 +5,43 @@ separate area emitter dict, an Alpha below one wraps the BSDF in a mask,
 and the Normal input wraps it in normalmap/bumpmap adapters.
 '''
 
+from functools import lru_cache
+
 from . import node_converter, openpbr
 from ._resolve import Constant, Texture, Unsupported, eval_color, eval_float, resolve, scalar_from_socket, vector_from_socket
 from .textures import convert_normal_input, _math
+
+
+@lru_cache(maxsize=8)
+def _native_ior_fields(variant):
+    """Older native Principled plugins only take scalar eta and specular."""
+    import mitsuba as mi
+    if not mi.is_rgb or mi.is_polarized:
+        return False
+    try:
+        mi.load_dict({'type': 'principled', 'specular': {'type': 'checkerboard'}})
+    except (RuntimeError, TypeError):
+        return False
+    return True
+
+
+def _ior_input(ctx, socket, stack):
+    import mitsuba as mi
+    keep = socket.is_linked and _native_ior_fields(mi.variant())
+    return scalar_from_socket(ctx, socket, stack, keep_spatial=keep)
+
+
+def _specular(ior, level):
+    """The native Disney parameter is F0 / 0.08. Apply the scalar
+    exporter's bounds independently at each shading point."""
+    if isinstance(ior, dict) or isinstance(level, dict):
+        return _math('tmp[0] = max(in[0], 0.00001); '
+                     'tmp[1] = (tmp[0] - 1) / (tmp[0] + 1); '
+                     'max(min(tmp[1] * tmp[1] * 2 * in[1], 0.99) / 0.08, 0.001)',
+                     ior, level)
+    ior = max(ior, 1e-5)
+    f0 = min(((ior - 1.0) / (ior + 1.0)) ** 2 * 2.0 * level, .99)
+    return max(f0 / .08, 1e-3)
 
 
 def _spec_tint(export_ctx, ref):
@@ -19,7 +53,10 @@ def _spec_tint(export_ctx, ref):
     result = resolve(export_ctx, socket, stack=ref.stack)
     if isinstance(result, Constant):
         return 1.0 - min(result.value[:3])
-    return 1.0 - min(vector_from_socket(export_ctx, ref, socket)[:3])
+    color = vector_from_socket(export_ctx, ref, socket, keep_spatial=True)
+    if isinstance(color, dict):
+        return _math('1 - min(min(in[0].r, in[0].g), in[0].b)', color)
+    return 1.0 - min(color[:3])
 
 
 def _emitter(export_ctx, ref):
@@ -119,31 +156,33 @@ def convert_principled(export_ctx, ref):
                                  stack=stack),
         'clearcoat': eval_float(export_ctx, node.inputs['Coat Weight'],
                                 stack=stack),
-        'clearcoat_gloss':
-            1.0 - scalar_from_socket(export_ctx, node.inputs['Coat Roughness'],
-                                  stack),
     }
+    coat_roughness = scalar_from_socket(export_ctx, node.inputs['Coat Roughness'],
+                                        stack, keep_spatial=True)
+    params['clearcoat_gloss'] = (_math('1 - in[0]', coat_roughness)
+                                 if isinstance(coat_roughness, dict) else 1. - coat_roughness)
 
     spec_trans = params['spec_trans']
     openpbr.check_transmission(export_ctx, ref, spec_trans, params['metallic'])
+    ior = _ior_input(export_ctx, node.inputs['IOR'], stack)
     if isinstance(spec_trans, dict) or spec_trans > 0.0:
         # Blender drives transmission with the IOR input; Mitsuba shares a
         # single eta between reflection and refraction. Transmissive
         # materials must stay one-sided.
-        ior = scalar_from_socket(export_ctx, node.inputs['IOR'], stack)
-        params['eta'] = max(ior, 1.0 + 1e-3)
+        params['eta'] = (_math('max(in[0], 1.001)', ior)
+                         if isinstance(ior, dict) else max(ior, 1.001))
+        if spec_trans != 1. and params['metallic'] != 1.:
+            level = eval_float(export_ctx, node.inputs['Specular IOR Level'], stack=stack)
+            if level != .5:
+                export_ctx.scene_loss('principled_specular_transmission',
+                    f'Node "{node.name}" requires independent reflective and transmissive '
+                    'IORs. The native Principled shader uses the transmission IOR for both.')
         # Cycles does not scale transmitted radiance by 1 / eta^2
         params['eta_scale'] = False
         bsdf = params
     else:
-        # Cycles derives the reflectance at normal incidence from the IOR
-        # (clamped away from zero, so IOR 0 gives F0 = 1) and doubles it
-        # per unit of Specular IOR Level; Mitsuba's 'specular' is F0 / 0.08
-        ior = max(scalar_from_socket(export_ctx, node.inputs['IOR'], stack), 1e-5)
-        level = scalar_from_socket(export_ctx,
-                                   node.inputs['Specular IOR Level'], stack)
-        f0 = min(((ior - 1.0) / (ior + 1.0)) ** 2 * 2.0 * level, 0.99)
-        params['specular'] = max(f0 / 0.08, 1e-3)
+        level = _ior_input(export_ctx, node.inputs['Specular IOR Level'], stack)
+        params['specular'] = _specular(ior, level)
         if params['metallic'] == 1.0 and params['roughness'] == 0.0:
             # Simplify to a perfect conductor
             params = {'type': 'conductor', 'material': 'none',

@@ -138,9 +138,11 @@ def _host_scalar(value):
     return float(value if isinstance(value, (float, int)) else dr.slice(value, 0))
 
 
-def scalar_from_socket(export_ctx: ExportContext, socket, stack=()) -> float:
+def scalar_from_socket(export_ctx: ExportContext, socket, stack=(), *,
+                       keep_spatial=False) -> float | dict:
     '''
-    Average a subgraph down to a scalar for parameters Mitsuba reads as floats.
+    Fold a uniform graph to a scalar. Preserve a varying input when the
+    plugin accepts a Field, otherwise report the UV-grid approximation.
     '''
     result = resolve(export_ctx, socket, stack=stack)
     if isinstance(result, Constant):
@@ -148,7 +150,6 @@ def scalar_from_socket(export_ctx: ExportContext, socket, stack=()) -> float:
     if isinstance(result, Unsupported):
         _unsupported_input(export_ctx, socket, stack, result)
         return _to_float(socket_default(socket))
-    # Texture: build it once and average over a UV grid
     params = _absolutify_filenames(result.params, export_ctx.directory)
 
     texture = mi.load_dict(params)
@@ -157,15 +158,17 @@ def scalar_from_socket(export_ctx: ExportContext, socket, stack=()) -> float:
         si = dr.zeros(mi.SurfaceInteraction3f)
         # float() does not unwrap a size-one CUDA array.
         return _host_scalar(texture.eval_1(si))
+    if keep_spatial:
+        return _float_field(export_ctx, result, explicit_color=True)
     export_ctx.scene_loss('scalar_texture_average',
         f'Approximating the spatially varying input "{socket.name}" of '
         f'"{socket.node.name}" by its mean over a UV grid.')
     return _average(texture)
 
 
-def vector_from_socket(export_ctx: ExportContext, ref, socket):
+def vector_from_socket(export_ctx: ExportContext, ref, socket, *, keep_spatial=False):
     '''
-    Average a subgraph down to a vector for parameters Mitsuba reads as vector
+    Fold a uniform graph to a vector, optionally retaining spatial Fields.
     '''
     result = resolve(export_ctx, socket, stack=ref.stack)
     if isinstance(result, Constant):
@@ -181,6 +184,8 @@ def vector_from_socket(export_ctx: ExportContext, ref, socket):
         si = dr.zeros(mi.SurfaceInteraction3f)
         c = texture.eval_3(si)
         return [_host_scalar(v) for v in c]
+    if keep_spatial:
+        return result.params
     export_ctx.scene_loss('vector_texture_average',
         f'Approximating the spatially varying input "{socket.name}" of '
         f'"{socket.node.name}" by its mean over a UV grid.')
@@ -405,6 +410,19 @@ def _constant_float(result):
     return _to_float(result.value)
 
 
+def _float_field(export_ctx, result, *, explicit_color=False):
+    if result.source_type == 'VECTOR':
+        return {'type': 'math', 'expr': 'mean(in[0])', 'in0': result.params}
+    # A scalar socket can participate in a later RGB expression. Cast at
+    # this edge before an outer Field chooses its evaluation width.
+    if result.source_type == 'RGBA' and (explicit_color or export_ctx.use_cycles_surface or
+            result.params.get('type') in {'noise_texture', 'white_noise',
+                                          'blender_blackbody', 'ambient_occlusion',
+                                          'rgb_curve'}):
+        return {'type': 'math', 'expr': 'luminance(in[0])', 'in0': result.params}
+    return result.params
+
+
 def eval_float(export_ctx, socket, default=None, stack=()):
     '''Resolve a float socket to a float or a Mitsuba texture dict. On
     unsupported input, a warning is logged and the default is used (the
@@ -418,17 +436,7 @@ def eval_float(export_ctx, socket, default=None, stack=()):
     if isinstance(result, Constant):
         return _constant_float(result)
     if isinstance(result, Texture):
-        if result.source_type == 'VECTOR':
-            return {'type': 'math', 'expr': 'mean(in[0])', 'in0': result.params}
-        # A scalar socket can participate in a later RGB expression, e.g.
-        # as a Mix factor or a refraction IOR. Cast at this edge of the
-        # graph, before the outer Field chooses its evaluation width.
-        if result.source_type == 'RGBA' and (export_ctx.use_cycles_surface or
-                result.params.get('type') in {'noise_texture', 'white_noise',
-                                              'blender_blackbody', 'ambient_occlusion',
-                                              'rgb_curve'}):
-            return {'type': 'math', 'expr': 'luminance(in[0])', 'in0': result.params}
-        return result.params
+        return _float_field(export_ctx, result)
 
     _unsupported_input(export_ctx, socket, stack, result)
     return _to_float(default if default is not None else socket_default(socket))

@@ -12,7 +12,7 @@ ShaderNodeBsdfGlass	partial	partial	partial	Color, IOR, roughness, anisotropy an
 ShaderNodeBsdfHair	absent	absent	absent	Reflection or transmission, offset and strand roughness	Curve geometry support does not supply a hair closure	-
 ShaderNodeBsdfHairPrincipled	absent	absent	absent	Hair models and pigment or coefficient inputs	No corresponding strand closure	-
 ShaderNodeBsdfMetallic	absent	partial	partial	04 supports F82 tint or physical conductor, rotation, anisotropy and distribution	Requires paired RGB closures. No custom tangent or film	hsr_reflective
-ShaderNodeBsdfPrincipled	partial	partial	partial	Base, rough diffuse, specular tint and level, GGX, metal, coat, sheen, transmission, emission, alpha and maps	Constant IOR. No BSSRDF, thin film, dispersion or custom tangents. 04 adds uncoated unmapped Thin Wall. Current paired GGX includes sharp events	hsr_surfaces hsr_reflective
+ShaderNodeBsdfPrincipled	partial	partial	partial	Rough diffuse, GGX, metal, coat, sheen, transmission, emission, alpha, tint and level maps. Native eta or specular Fields	Paired IOR is constant. Native glass shares one IOR. No BSSRDF, thin film, dispersion or custom tangents. Thin Wall requires uncoated, unmapped surfaces	hsr_surfaces hsr_reflective hsr_principled_fields hsr_displacement_bump
 ShaderNodeBsdfRayPortal	absent	absent	absent	Color, Position and Direction	No nonlocal ray transport	-
 ShaderNodeBsdfRefraction	mapped	mapped	mapped	Transmission-only GGX or Beckmann, roughness, color, IOR and normal	Paired path needed to avoid Fresnel mixing	hsr_shader_graphs
 ShaderNodeBsdfSheen	absent	partial	partial	04 supports Microfiber color, roughness and normal	Ashikhmin distribution unsupported	hsr_reflective
