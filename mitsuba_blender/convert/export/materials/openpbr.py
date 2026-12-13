@@ -102,9 +102,15 @@ def _normal(ctx, ref, socket):
     return None
 
 
-def _emission(ctx, ref, alpha, layered):
+def principled_layers(params):
+    return _enabled(params['clearcoat']) or _enabled(params['sheen'])
+
+
+def principled_emission(ctx, ref, alpha, layered):
+    """Resolve Cycles emission independently of the selected reflection model."""
     inputs = ref.node.inputs
-    strength = eval_float(ctx, inputs['Emission Strength'], stack=ref.stack)
+    strength = eval_float(ctx, inputs['Emission Strength'], stack=ref.stack,
+                          explicit_color=True)
     if not _enabled(strength) or not _enabled(alpha):
         return None
     # Cycles principled_bsdf_emission applies saturatef(alpha) before
@@ -175,7 +181,7 @@ def convert_cycles_principled(ctx, ref):
         params['transmission'] = 0.0
     transmission = params['transmission']
     params['two_sided'] = not _enabled(transmission)
-    layered = _enabled(params['clearcoat']) or _enabled(params['sheen'])
+    layered = principled_layers(params)
     thin_wall = check_transmission(
         ctx, ref, transmission, params['metallic'],
         allow_thin_wall=not layered and not node.inputs['Normal'].is_linked
@@ -201,4 +207,4 @@ def convert_cycles_principled(ctx, ref):
         if normal is not None:
             params['clearcoat_normalmap'] = normal
     return {'bsdf': _thin_wall(params, alpha) if thin_wall else params,
-            'emitter': _emission(ctx, ref, alpha, layered)}
+            'emitter': principled_emission(ctx, ref, alpha, layered)}
