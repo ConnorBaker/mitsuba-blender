@@ -332,7 +332,7 @@ class GeometryExporter:
         ctx = self.export_ctx
         animation = ctx.motion.transform(ctx, deg_instance) if ctx.motion else None
         if hasattr(ctx, 'medium_integrator') and any(
-                media.volume_socket(m) is not None for m in self.materials(deg_instance.object)):
+                media.has_volume_boundary(m) for m in self.materials(deg_instance.object)):
             if self.is_prototype(deg_instance):
                 return
             if ctx.use_volumes:

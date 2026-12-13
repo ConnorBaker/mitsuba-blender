@@ -62,6 +62,12 @@ for Cycles attenuation. Bulk OpenPBR emission faces outward and needs
 a positive radiance per nit. Cycles Principled emits on both faces.
 The renderer's `PAIRED_SURFACES.md` lists graph limits.
 
+For solid MaterialX transmission set **Scene Units per Meter** to 1 for
+meter coordinates or 100 for centimeters. Zero disables the option.
+Use closed static meshes without displacement or a Blender Volume link.
+Untagged distances use centimeters. The view layer's Volumes switch
+controls the homogeneous interior.
+
 ## Volumes and procedural fields
 
 Volume Scatter and Volume Coefficients accept constant Henyey-Greenstein,

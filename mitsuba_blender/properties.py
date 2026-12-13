@@ -463,6 +463,12 @@ class MitsubaMaterialSettings(PropertyGroup):
         description='Scene radiance of one nit for emission. Zero refuses emissive materials',
         min=0.0, default=0.0)
 
+    materialx_units_per_meter: FloatProperty(
+        name='Scene Units per Meter',
+        description='Enable the homogeneous OpenPBR interior of a closed solid. '
+                    'Use 1 for meters or 100 for centimeters. Zero refuses nonzero transmission depth',
+        min=0.0, default=0.0)
+
     @classmethod
     def register(cls):
         bpy.types.Material.mitsuba = PointerProperty(

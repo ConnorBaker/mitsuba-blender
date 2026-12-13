@@ -49,6 +49,8 @@ def convert_materialx(ctx, material):
     if settings.materialx_geometry or settings.materialx_look:
         binding = {'geometry': settings.materialx_geometry or None,
                    'look': settings.materialx_look or None}
+    if settings.materialx_units_per_meter:
+        binding['scene_units_per_meter'] = settings.materialx_units_per_meter
     layers = 'cycles' if settings.use_cycles_layers else 'openpbr'
     if settings.use_openpbr_coat:
         if settings.use_cycles_layers:
@@ -72,5 +74,8 @@ def convert_materialx(ctx, material):
             raise ConversionError('This MaterialX surface requires paired OpenPBR support '
                                   'for spatial and matched indices of refraction.')
     _copy_images(result, Path(ctx.directory), ctx.TEXTURES_FOLDER, {}, set())
+    if 'interior' in result:
+        from ..media import materialx_interior
+        materialx_interior(ctx, material, result.pop('interior'))
     result.setdefault('emitter', None)
     return result

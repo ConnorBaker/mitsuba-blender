@@ -33,6 +33,13 @@ def volume_socket(owner):
     return socket if socket is not None and socket.is_linked else None
 
 
+def has_volume_boundary(owner):
+    """Prepare opt-in MaterialX solids before grouping repeated shapes."""
+    settings = getattr(getattr(owner, 'original', owner), 'mitsuba', None)
+    return (volume_socket(owner) is not None or
+            bool(settings and settings.materialx_file and settings.materialx_units_per_meter))
+
+
 def _constant(ctx, ref, name):
     socket = ref.node.inputs[name]
     value = _resolve.resolve(ctx, socket, stack=ref.stack)
@@ -283,6 +290,20 @@ def material(ctx, owner):
     with material_scope(ctx, owner):
         params = homogeneous(ctx, socket) if ctx.use_volumes else None
     ctx.volume_materials[key] = _store(ctx, params) if params is not None else None
+
+
+def materialx_interior(ctx, owner, params):
+    """Use the same checked medium lifecycle as native Blender volumes."""
+    if not hasattr(ctx, 'medium_integrator'):
+        raise ConversionError('MaterialX interior requires scene-level medium export.')
+    key = material_id(owner, ctx)
+    if key in ctx.volume_materials or volume_socket(owner) is not None:
+        raise ConversionError('A MaterialX interior conflicts with the Blender Volume connection.')
+    if ctx.use_volumes:
+        ctx.volume_materials[key] = _store(ctx, params)
+    else:
+        ctx.log(f'View Layer volumes are disabled. Omitting the interior of "{owner.name}".', 'INFO')
+        ctx.volume_materials[key] = None
 
 
 def check_visibility(obj):
