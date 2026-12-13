@@ -20,10 +20,6 @@ from ... import ConversionError
 ERROR_COLOR = [1.0, 0.0, 0.3]
 FALLBACK_COLOR = [0.5, 0.5, 0.5]
 _CONSTANT_FALLBACKS = {
-    'ShaderNodeAmbientOcclusion' : {
-        'Color' : 1.0,
-        'AO': 1.0,
-    },
     'ShaderNodeNewGeometry' : {
         'Backfacing' : 0.0,
         'Pointiness' : 0.5,
@@ -337,6 +333,29 @@ def resolve(export_ctx, socket, stack=()):
             f'Node "{node.name}" requires per-light evaluation or shadow queries. '
             'A static texture cannot reproduce its interaction with scene lights.')
     ref = NodeRef(node, stack)
+    if node.type == 'BLACKBODY':
+        temperature = resolve(export_ctx, node.inputs['Temperature'], stack=stack)
+        if isinstance(temperature, Unsupported):
+            return temperature
+        if isinstance(temperature, Constant):
+            from ..blackbody import scene_linear
+            try:
+                value = scene_linear(_constant_float(temperature))
+            except (ConversionError, ImportError) as exc:
+                return Unsupported(str(exc))
+            return Constant(_convert(value, socket.type))
+        from . import fields
+        if not fields.available('blender_blackbody'):
+            return Unsupported('Textured Blackbody requires the paired RGB renderer.')
+        return Texture({'type': 'blender_blackbody', 'temperature': temperature.params},
+                       source.type)
+    if node.type == 'NEW_GEOMETRY' and source.name in (
+            'Position', 'Incoming', 'Normal', 'True Normal'):
+        from . import fields
+        try:
+            return Texture(fields.geometry(export_ctx, source), source.type)
+        except ConversionError as exc:
+            return Unsupported(str(exc))
     converter = _texture_converters.get(node.type)
     if converter is not None:
         try:
@@ -396,6 +415,9 @@ def eval_float(export_ctx, socket, default=None, stack=()):
     if isinstance(result, Texture):
         if result.source_type == 'VECTOR':
             return {'type': 'math', 'expr': 'mean(in[0])', 'in0': result.params}
+        if result.source_type == 'RGBA' and result.params.get('type') in {
+                'noise_texture', 'white_noise', 'blender_blackbody', 'ambient_occlusion'}:
+            return {'type': 'math', 'expr': 'luminance(in[0])', 'in0': result.params}
         return result.params
 
     _unsupported_input(export_ctx, socket, stack, result)

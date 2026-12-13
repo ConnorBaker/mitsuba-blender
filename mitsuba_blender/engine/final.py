@@ -107,20 +107,15 @@ class MitsubaRenderEngine(bpy.types.RenderEngine):
         ctx.blender_triangulation = scene.mitsuba.blender_triangulation
         ctx.axis_mat = axis_conversion(to_forward='-Z', to_up='Y').to_4x4()
         ctx.strict = scene.mitsuba.export_mode == 'strict'
-        try:
-            converter.scene_to_dict(depsgraph, render_engine=self)
-            mts_scene = converter.dict_to_scene()
-        finally:
-            ctx.finalize_packed()
-
-        sensor = mts_scene.sensors()[0]
-        self.update_stats('', 'Rendering with Mitsuba')
-        canceled = run_render(mts_scene.integrator(), mts_scene, sensor,
-                              self.test_break, self.update_progress)
-        if canceled:
-            self.report({'WARNING'}, 'Render canceled')
-
-        self._write_render_result(sensor.film(), region, layer_name)
+        converter.scene_to_dict(depsgraph, render_engine=self)
+        with converter.bound_scene() as mts_scene:
+            sensor = mts_scene.sensors()[0]
+            self.update_stats('', 'Rendering with Mitsuba')
+            canceled = run_render(mts_scene.integrator(), mts_scene, sensor,
+                                  self.test_break, self.update_progress)
+            if canceled:
+                self.report({'WARNING'}, 'Render canceled')
+            self._write_render_result(sensor.film(), region, layer_name)
         if ctx.warnings:
             self.error_set(f'{len(ctx.warnings)} warning(s) during the scene '
                            'export (see the console)')

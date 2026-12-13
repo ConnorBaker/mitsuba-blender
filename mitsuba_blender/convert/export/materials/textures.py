@@ -268,7 +268,11 @@ def _uv_chain_matrix(export_ctx, socket, stack):
     input. Only UV sources are supported.'''
     node, source, node_stack = trace_source(socket, stack)
     if node is None:
+        if source != socket or socket.node.type == 'MAPPING':
+            raise ConversionError('The coordinate chain has a constant vector input.')
         return Matrix.Identity(4)
+    if getattr(node, 'from_instancer', False):
+        raise ConversionError(f'Node "{node.name}" reads coordinates from its instancer.')
     if node.type == 'TEX_COORD':
         if source.name != 'UV':
             raise ConversionError(
@@ -282,7 +286,9 @@ def _uv_chain_matrix(export_ctx, socket, stack):
                 'but only the active render UV layer is exported.')
         return Matrix.Identity(4)
     if node.type == 'MAPPING':
-        if node.vector_type == 'TEXTURE' or node.vector_type == 'POINT':
+        if any(s.is_linked and s.enabled for s in node.inputs if s.name != 'Vector'):
+            raise ConversionError(f'Mapping "{node.name}" uses a computed transform.')
+        if node.vector_type in ('TEXTURE', 'POINT', 'VECTOR'):
             return _mapping_matrix(export_ctx,
                                     NodeRef(node, node_stack)) @ _uv_chain_matrix(export_ctx, node.inputs['Vector'],
                                     node_stack)
@@ -295,18 +301,22 @@ def _uv_chain_matrix(export_ctx, socket, stack):
                           'a texture Vector input is not supported')
 
 
-def _vector_to_uv(export_ctx, ref):
-    '''The to_uv parameter for a texture node, or None for identity. Chains
-    that cannot be converted produce a warning and are ignored.'''
+def _image_coordinates(export_ctx, ref, params):
+    """Fold affine UV chains and keep nonlinear coordinates as Fields."""
+    from . import fields
     node = ref.node
     try:
         matrix = _uv_chain_matrix(export_ctx, node.inputs['Vector'], ref.stack)
     except ConversionError as e:
+        if fields.available('uv_wrapper'):
+            # The wrapper flips V once after evaluating the Blender graph.
+            return {'type': 'uv_wrapper', 'input': params,
+                    'uv': fields.vector(export_ctx, node.inputs['Vector'], ref.stack)}
         export_ctx.scene_loss('image_mapping',
             f'{e}; ignoring the texture mapping of node '
             f'"{node.name}"')
         matrix = Matrix.Identity(4)
-    return _to_uv_param(_FLIP @ matrix)
+    return {**params, 'to_uv': _to_uv_param(_FLIP @ matrix)}
 
 
 ##########################
@@ -419,6 +429,7 @@ def convert_image_texture(export_ctx, ref, out_socket):
 
 
 def _convert_image_texture(export_ctx, ref, out_socket):
+    from . import fields
     node = ref.node
     image = node.image
     if image is None:
@@ -432,7 +443,7 @@ def _convert_image_texture(export_ctx, ref, out_socket):
     if image.source in ('TILED', 'MOVIE', 'SEQUENCE'):
         export_ctx.scene_loss('image_source', f'Image "{image.name}" uses '
                               f'{image.source}, which needs per-tile or per-frame export.')
-    if export_ctx.use_cycles_surface:
+    if fields.available('blender_image'):
         if node.interpolation == 'Cubic' or node.extension == 'CLIP' or out_socket.name == 'Alpha':
             if node.interpolation not in ('Closest', 'Linear', 'Cubic'):
                 raise ConversionError(f'Unknown interpolation {node.interpolation!r}.')
@@ -440,15 +451,14 @@ def _convert_image_texture(export_ctx, ref, out_socket):
             colorspace = image_colorspace(image)
             if colorspace not in _DATA_COLORSPACES and colorspace != 'sRGB':
                 export_ctx.scene_loss('image_colorspace', f'Unsupported color space {colorspace!r}.')
-            return {
+            return _image_coordinates(export_ctx, ref, {
                 'type': 'blender_image',
                 'filename': filename,
                 'raw': raw or colorspace in _DATA_COLORSPACES,
                 'output': out_socket.name,
                 'extension': node.extension,
                 'interpolation': node.interpolation,
-                'to_uv': _vector_to_uv(export_ctx, ref),
-            }
+            })
     if out_socket.name == 'Alpha' and export_ctx.blender_result:
         params['filename'], params['raw'] = _snapshot(export_ctx, image, alpha=True)
     elif out_socket.name == 'Alpha':
@@ -510,10 +520,7 @@ def _convert_image_texture(export_ctx, ref, out_socket):
     elif node.extension == 'MIRROR':
         params['wrap_mode'] = 'mirror'
 
-    to_uv = _vector_to_uv(export_ctx, ref)
-    if to_uv is not None:
-        params['to_uv'] = to_uv
-    return params
+    return _image_coordinates(export_ctx, ref, params)
 
 
 @texture_converter('TEX_CHECKER')
@@ -965,6 +972,9 @@ def convert_vect_math(export_ctx: ExportContext, ref: NodeRef, out_socket):
 
 @texture_converter('TEX_NOISE')
 def convert_tex_noise(export_ctx: ExportContext, ref: NodeRef, out_socket):
+    from . import fields
+    if fields.available('noise_texture'):
+        return fields.convert_noise(export_ctx, ref, out_socket)
     node, stack = ref.node, ref.stack
 
     if node.noise_dimensions != '3D':
@@ -986,6 +996,9 @@ def convert_tex_noise(export_ctx: ExportContext, ref: NodeRef, out_socket):
     vector = node.inputs['Vector']
     if vector.is_linked:
         params['vector'] = eval_vector(export_ctx, vector, stack=stack)
+    else:
+        export_ctx.scene_loss('noise_coordinates',
+            f'Noise "{node.name}" requires Generated coordinates. Using world position.')
 
     distortion = scalar_from_socket(export_ctx, node.inputs['Distortion'], stack=stack)
     if distortion != 0.0:

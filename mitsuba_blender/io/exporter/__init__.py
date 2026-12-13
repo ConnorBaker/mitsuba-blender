@@ -1,3 +1,5 @@
+from contextlib import contextmanager
+
 from . import export_context, plugin_bundle
 from ...convert.export import camera, hair, lights, media, mesh, world
 from ...convert.export.region import RenderRegion
@@ -94,6 +96,7 @@ class SceneConverter:
         """
         ctx = self.export_ctx
         ctx.begin_conversion(depsgraph, render_engine is not None, self.fail_on_scene_loss)
+        ctx.uses_ambient_occlusion = False
         # A zero-area crop cannot describe any valid film.
         RenderRegion.from_render(depsgraph.scene.render)
         for key, message in _scene_losses(depsgraph):
@@ -314,3 +317,14 @@ class SceneConverter:
     def dict_to_scene(self):
         import mitsuba as mi
         return mi.load_dict(self.scene_dict())
+
+    @contextmanager
+    def bound_scene(self):
+        """Load a scene and release ambient occlusion back-references on exit."""
+        scene = self.dict_to_scene()
+        if not getattr(self.export_ctx, 'uses_ambient_occlusion', False):
+            yield scene
+            return
+        from mitsuba.python.plugins.textures import ambient_occlusion
+        with ambient_occlusion.bound_scene(scene):
+            yield scene
