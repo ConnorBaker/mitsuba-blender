@@ -94,10 +94,84 @@ def test_world_and_local_media(fog, tmp_path):
     boundary, = [e for e in nodes.values() if isinstance(e, dict) and 'interior' in e]
     local = nodes[boundary['interior']['id']]
     air = nodes[boundary['exterior']['id']]
-    assert local['scale'] == .5 and air['scale'] == .125
+    assert local['scale'] == .625 and air['scale'] == .125
+    assert local['albedo'] == pytest.approx(.2) and air['albedo'] == 1.
+    assert local['phase'] == air['phase']
     assert air['phase'] == {'type': 'hg', 'g': pytest.approx(0.6)}
     assert _one(converter, 'orthographic')['medium'] == boundary['exterior']
     assert converter.dict_to_scene().sensors()[0].get_medium() is not None
+
+
+def _world_coefficients(fog, *, absorption=(0.,) * 3, scatter=(0.,) * 3, source=(0.,) * 3):
+    _, scene, compat, _ = fog
+    tree = compat.ensure_node_tree(scene.world)
+    node = tree.nodes.new('ShaderNodeVolumeCoefficients')
+    node.inputs['Absorption Coefficients'].default_value = absorption
+    node.inputs['Scatter Coefficients'].default_value = scatter
+    node.inputs['Emission Coefficients'].default_value = source
+    tree.links.new(node.outputs[0], tree.get_output_node('CYCLES').inputs['Volume'])
+    return node
+
+
+def test_world_phase_weights(fog, tmp_path):
+    import mitsuba as mi
+    _, scene, compat, cube = fog
+    local = _volume(compat, cube, 'Scatter', density=.75)
+    local.inputs['Color'].default_value = (1., 0., .5, 1.)
+    local.phase = 'RAYLEIGH'
+    air = _world_coefficients(fog, scatter=(.25, 0., .125))
+    air.inputs['Anisotropy'].default_value = .6
+    converter = _export(fog, tmp_path)
+    nodes = converter.export_ctx.scene_data
+    boundary, = [e for e in nodes.values() if isinstance(e, dict) and 'interior' in e]
+    phase = nodes[boundary['interior']['id']]['phase']
+    assert phase == {'type': 'blendphase', 'weight': .25, 'phase1': {'type': 'rayleigh'},
+                     'phase2': {'type': 'hg', 'g': pytest.approx(.6)}}
+    loaded = converter.dict_to_scene()
+    xml = tmp_path / 'air.xml'
+    converter.dict_to_xml(str(xml))
+    for target in (loaded, mi.load_file(str(xml))):
+        medium = target.shapes()[0].interior_medium()
+        sample = mi.MediumInteraction3f()
+        sample.wi = mi.Vector3f(0, 0, 1)
+        # Perpendicular directions avoid any incident cosine sign convention.
+        expected = .75 * 3. / (16. * math.pi) + .25 * .64 / (4. * math.pi * 1.36 ** 1.5)
+        value, pdf = medium.phase_function().eval_pdf(
+            mi.PhaseFunctionContext(), sample, mi.Vector3f(1, 0, 0))
+        np.testing.assert_allclose(np.asarray(value), expected, atol=2e-6)
+        np.testing.assert_allclose(np.asarray(pdf), expected, atol=2e-6)
+    # Neither a scalar blend nor a mean RGB weight represents this case.
+    air.inputs['Scatter Coefficients'].default_value = (.25, 0., .25)
+    with pytest.raises(Exception, match='RGB-dependent weights'):
+        _export(fog, tmp_path / 'spectral')
+
+
+def test_world_and_local_sources(fog, tmp_path):
+    import mitsuba as mi
+    assert mi.variant() == 'cuda_ad_rgb'
+    _, scene, compat, cube = fog
+    scene.camera.location.z = 0.
+    local = _volume(compat, cube, 'Coefficients')
+    local.inputs['Absorption Coefficients'].default_value = (.5,) * 3
+    local.inputs['Scatter Coefficients'].default_value = (0.,) * 3
+    local.inputs['Emission Coefficients'].default_value = (.125, 0., .5)
+    # Infinite exterior radiance is exactly E / sigma_a in each channel.
+    air = _world_coefficients(fog, absorption=(.25,) * 3, source=(.25, .5, .125))
+    converter = _export(fog, tmp_path)
+    nodes = converter.export_ctx.scene_data
+    boundary, = [e for e in nodes.values() if isinstance(e, dict) and 'interior' in e]
+    assert _one(converter, 'orthographic')['medium'] == boundary['interior']
+    distance = 1. - scene.camera.data.clip_start
+    t = math.exp(-.75 * distance)
+    expected = t * np.array([1., 2., .5]) + (1. - t) * np.array([.375, .5, .625]) / .75
+    image = np.asarray(mi.render(converter.dict_to_scene(), spp=512, seed=7824))
+    assert np.isfinite(image).all()
+    np.testing.assert_allclose(image[..., :3].mean((0, 1)), expected, atol=.014)
+    # Infinite conservative scattering cannot dissipate a uniform source.
+    air.inputs['Absorption Coefficients'].default_value = (.25, 0., .25)
+    air.inputs['Scatter Coefficients'].default_value = (0., .5, 0.)
+    with pytest.raises(Exception, match='absorptive extinction'):
+        _export(fog, tmp_path / 'divergent')
 
 
 @pytest.mark.parametrize('kind', ['Principled', 'Coefficients', 'Scatter'])

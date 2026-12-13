@@ -271,7 +271,7 @@ def _coefficient_terms(ctx, socket, stack, factor, grid):
     yield a * factor, s * factor, (e + thermal) * factor, _phase(ctx, ref) if s.any() else None
 
 
-def coefficients(ctx, socket, grid=None):
+def _transport_terms(ctx, socket, grid=None):
     absorption = np.zeros(3)
     scattering = np.zeros(3)
     phase = None
@@ -294,11 +294,16 @@ def coefficients(ctx, socket, grid=None):
             raise ConversionError('The Cycles emission coefficients require RGB transport.')
         if not np.isfinite(emission).all() or np.abs(emission).max() > np.finfo(np.float32).max:
             raise ConversionError('Volume emission exceeds the supported radiance range.')
-    sigma_t = scattering + absorption
-    if not np.all(np.isfinite(sigma_t)):
-        raise ConversionError('Volume extinction must be finite.')
+    return absorption, scattering, phase, emission
+
+
+def _extinction(absorption, scattering):
+    sigma_t = absorption + scattering
+    if (np.any(absorption < 0.) or np.any(scattering < 0.) or not np.isfinite(sigma_t).all()
+            or sigma_t.max() > np.finfo(np.float32).max):
+        raise ConversionError('Volume coefficients must be finite and nonnegative.')
     albedo = np.divide(scattering, sigma_t, out=np.zeros(3), where=sigma_t > 0.)
-    return sigma_t, albedo, phase, emission
+    return sigma_t, albedo
 
 
 def _spectrum(ctx, color):
@@ -308,13 +313,51 @@ def _spectrum(ctx, color):
 
 
 def homogeneous(ctx, socket, *, infinite=False):
-    sigma_t, albedo, phase, emission = coefficients(ctx, socket)
-    scale = float(sigma_t.max())
-    if not scale and not emission.any():
+    return homogeneous_parameters(ctx, *_transport_terms(ctx, socket), infinite=infinite)
+
+
+def _combined_phase(phase, scattering, other, extra):
+    """A scalar blend can represent two lobes only with one ratio across RGB."""
+    if not extra.any():
+        return phase
+    if not scattering.any():
+        return other
+    phase = phase or {'type': 'isotropic'}
+    other = other or {'type': 'isotropic'}
+    if phase == other:
+        return phase
+    total = scattering + extra
+    active = total > 0.
+    weight = extra[active] / total[active]
+    ratio = float(weight[0])
+    if (not 0. < np.float32(ratio) < 1. or
+            not np.allclose(weight, ratio, rtol=2e-6, atol=0.) or
+            not np.allclose(1. - weight, 1. - ratio, rtol=2e-6, atol=0.)):
+        raise ConversionError('World and local phase functions require RGB-dependent weights.')
+    return {'type': 'blendphase', 'weight': ratio, 'phase1': phase, 'phase2': other}
+
+
+def homogeneous_parameters(ctx, absorption, scattering, phase, emission, *, infinite=False):
+    """Combine per-distance coefficients before computing single-scattering albedo.
+
+    Cycles keeps the world entry on its volume stack inside each object.
+    Mitsuba instead selects the boundary's interior as the one current medium.
+    """
+    sigma_t, albedo = _extinction(absorption, scattering)
+    if not sigma_t.any() and not emission.any():
         return None
-    if infinite and np.any((sigma_t == 0.) & (emission != 0.)):
-        raise ConversionError('World volume emission needs extinction in every emitting channel.')
-    scale = scale or 1.
+    if infinite:
+        if np.any((absorption == 0.) & (emission != 0.)):
+            raise ConversionError('World emission needs absorptive extinction in every emitting channel.')
+        ctx.world_terms = absorption, scattering, phase, emission
+    elif ctx.world_terms is not None:
+        wa, ws, wp, we = ctx.world_terms
+        phase = _combined_phase(phase, scattering, wp, ws)
+        sigma_t, albedo = _extinction(absorption + wa, scattering + ws)
+        emission = emission + we
+    if not np.isfinite(emission).all() or np.abs(emission).max() > np.finfo(np.float32).max:
+        raise ConversionError('Volume emission exceeds the supported radiance range.')
+    scale = float(sigma_t.max()) or 1.
     params = {'type': 'homogeneous', 'scale': scale,
               'sigma_t': _spectrum(ctx, sigma_t / scale),
               'albedo': _spectrum(ctx, albedo)}
@@ -333,6 +376,7 @@ def begin(ctx, integrator, scene, layer):
     ctx.volume_bounds = []
     ctx.camera_volumes = []
     ctx.world_medium = None
+    ctx.world_terms = None
     ctx.use_volumes = getattr(layer, 'use_volumes', True)
     ctx.volume_scene = scene
     ctx.volumes_enabled = False
@@ -532,7 +576,8 @@ def _grid_material(ctx, obj):
     if socket is None:
         return None
     grid = Grid('', cubic=interpolation == 'CUBIC')
-    sigma_t, albedo, phase, emission = coefficients(ctx, socket, grid)
+    absorption, scattering, phase, emission = _transport_terms(ctx, socket, grid)
+    sigma_t, albedo = _extinction(absorption, scattering)
     if emission.any():
         raise ConversionError(f'{mat.name}: OpenVDB requires spatially bounded emission.')
     return grid, sigma_t, albedo, phase
@@ -600,6 +645,8 @@ def export_grid(ctx, instance):
     grid, sigma_t, albedo, phase = material_spec
     if not sigma_t.any() and not grid.sources:
         return
+    if ctx.world_terms is not None:
+        raise ConversionError(f'{obj.name}: OpenVDB requires additive world coefficients.')
     # Cycles' optional biased integrator samples along the ray at a finite
     # step size. Tracking the continuous density can give a different image
     # at coarse steps, even with exactly the same grid and transform.
