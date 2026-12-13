@@ -10,7 +10,8 @@ import math
 import bpy
 from mathutils import Matrix
 
-from ..export.camera import (extent_to_ortho_scale, aperture_radius_to_fstop,
+from ..export.camera import (PANORAMA_FIELDS, extent_to_ortho_scale,
+                             aperture_radius_to_fstop,
                              principal_point_to_shift)
 from ...io.importer.bl_transform_utils import mi_transform_to_bl_transform
 
@@ -118,6 +119,29 @@ def _thinlens_to_bl_camera(mi_context, mi_sensor):
     return bl_camera, world_matrix
 
 
+def _panorama_to_bl_camera(mi_context, mi_sensor):
+    """Recover the same normalized raster projection in a Blender camera."""
+    _film_size(mi_context, mi_sensor)
+    projection = mi_sensor.get('projection', 'equirectangular').upper()
+    if projection not in PANORAMA_FIELDS:
+        raise ValueError(f'Unsupported panorama projection "{projection}".')
+    camera = bpy.data.cameras.new(name=mi_sensor.id())
+    camera.type = 'PANO'
+    camera.panorama_type = projection
+    camera.shift_x = mi_sensor.get('shift_x', 0.0)
+    camera.shift_y = mi_sensor.get('shift_y', 0.0)
+    for key in PANORAMA_FIELDS[projection]:
+        if key in mi_sensor:
+            value = mi_sensor[key]
+            setattr(camera, key, value.upper() if key == 'sensor_fit' else value)
+    radius = mi_sensor.get('aperture_radius', 0.0)
+    if radius > 0:
+        camera.dof.use_dof = True
+        camera.dof.focus_distance = mi_sensor.get('focus_distance', mi_sensor.get('far_clip', 1e4))
+        camera.dof.aperture_fstop = aperture_radius_to_fstop(radius, camera.lens)
+    return camera, _world_matrix(mi_context, mi_sensor)
+
+
 def _orthographic_to_bl_camera(mi_context, mi_sensor):
     res_x, res_y = _film_size(mi_context, mi_sensor)
     bl_camera = bpy.data.cameras.new(name=mi_sensor.id())
@@ -144,6 +168,7 @@ _converters = {
     'perspective': _perspective_to_bl_camera,
     'thinlens': _thinlens_to_bl_camera,
     'orthographic': _orthographic_to_bl_camera,
+    'panorama': _panorama_to_bl_camera,
 }
 
 

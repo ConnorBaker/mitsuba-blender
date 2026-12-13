@@ -27,7 +27,7 @@ def _export_scene_dict(engine='MITSUBA'):
 def _sensor_dict(scene_data):
     sensors = [v for v in scene_data.values()
                if isinstance(v, dict) and v.get('type') in
-               ('perspective', 'thinlens', 'orthographic')]
+               ('perspective', 'thinlens', 'orthographic', 'panorama')]
     assert len(sensors) == 1
     return sensors[0]
 
@@ -220,11 +220,15 @@ def test_orthographic_extents_match_view_frame(mi_addon, fresh_scene):
         assert delta.length < 1e-4, (film_pos, tuple(origin), tuple(expected))
 
 
-def test_panoramic_falls_back_to_perspective(mi_addon, fresh_scene):
+def test_panoramic_uses_projection(mi_addon, fresh_scene):
     camera = _camera()
     camera.data.type = 'PANO'
+    camera.data.panorama_type = 'EQUIRECTANGULAR'
     sensor = _sensor_dict(_export_scene_dict())
-    assert sensor['type'] == 'perspective'
+    assert sensor['type'] == 'panorama'
+    assert sensor['projection'] == 'equirectangular'
+    assert sensor['longitude_min'] == pytest.approx(-math.pi)
+    assert 'fov' not in sensor
 
 
 @pytest.mark.parametrize('filter_type, width, expected', [

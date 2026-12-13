@@ -106,7 +106,11 @@ def _signature(obj, deform, cache):
     if obj.type == 'CAMERA':
         data = obj.data
         dof = data.dof
-        return (data.type, data.ortho_scale, data.sensor_fit,
+        panorama = None
+        if data.type == 'PANO':
+            from .camera import panorama_signature
+            panorama = panorama_signature(data)
+        return (data.type, panorama, data.ortho_scale, data.sensor_fit,
                 data.sensor_width, data.sensor_height, data.shift_x, data.shift_y,
                 data.clip_start, data.clip_end, dof.use_dof, dof.focus_distance,
                 dof.aperture_fstop, dof.aperture_blades, dof.aperture_ratio,

@@ -133,6 +133,65 @@ def _aperture(data, matrix_world):
     return params
 
 
+# These identifiers are shared by Blender's RNA, the panorama sensor,
+# the import path and the motion signature. Only read the current lens.
+_PHYSICAL_SENSOR = ('sensor_width', 'sensor_height', 'sensor_fit')
+PANORAMA_FIELDS = {
+    'EQUIRECTANGULAR': ('longitude_min', 'longitude_max',
+                        'latitude_min', 'latitude_max'),
+    'CENTRAL_CYLINDRICAL': ('central_cylindrical_range_u_min',
+                            'central_cylindrical_range_u_max',
+                            'central_cylindrical_range_v_min',
+                            'central_cylindrical_range_v_max',
+                            'central_cylindrical_radius'),
+    'EQUIANGULAR_CUBEMAP_FACE': (),
+    'MIRRORBALL': (),
+    'FISHEYE_EQUIDISTANT': ('fisheye_fov',),
+    'FISHEYE_EQUISOLID': ('fisheye_fov', 'fisheye_lens', *_PHYSICAL_SENSOR),
+    'FISHEYE_LENS_POLYNOMIAL': ('fisheye_fov', *_PHYSICAL_SENSOR,
+                                *(f'fisheye_polynomial_k{i}' for i in range(5))),
+}
+
+
+def panorama_signature(data):
+    """Fields that can change the projection over the exposure."""
+    projection = getattr(data, 'panorama_type', None)
+    fields = PANORAMA_FIELDS.get(projection, ())
+    # The aperture radius depends on the ordinary focal length in mm.
+    lens = data.lens if data.dof.use_dof else None
+    return projection, lens, tuple(getattr(data, field) for field in fields)
+
+
+def _panorama_params(data):
+    """Use Cycles' normalized full-frame shifts and native radian angles."""
+    projection = getattr(data, 'panorama_type', None)
+    if projection not in PANORAMA_FIELDS:
+        raise ValueError(f'Unknown panorama type "{projection}".')
+    params = {key: getattr(data, key) for key in PANORAMA_FIELDS[projection]}
+    if 'sensor_fit' in params:
+        params['sensor_fit'] = params['sensor_fit'].lower()
+    if any(not math.isfinite(v) for v in params.values() if isinstance(v, float)):
+        raise ValueError('Panorama settings must be finite.')
+
+    # Blender permits extra longitude revolutions and FOV values past the
+    # UI slider via Python. They do not have a single camera inverse.
+    if projection == 'EQUIRECTANGULAR':
+        dx = data.longitude_max - data.longitude_min
+        dy = data.latitude_max - data.latitude_min
+    elif projection == 'CENTRAL_CYLINDRICAL':
+        dx = data.central_cylindrical_range_u_max - data.central_cylindrical_range_u_min
+        dy = data.central_cylindrical_range_v_max - data.central_cylindrical_range_v_min
+    else:
+        dx = dy = 1
+    if not dx or not dy or abs(dx) > math.tau + 1e-6:
+        raise ValueError('Panorama ranges must be nonempty and span at most one revolution.')
+    if 'fisheye_fov' in params and not 0 < data.fisheye_fov <= math.tau + 1e-6:
+        raise ValueError('Fisheye field of view must be in (0, 2*pi] radians.')
+
+    return {'type': 'panorama', 'projection': projection.lower(),
+            'shift_x': data.shift_x, 'shift_y': data.shift_y, **params}
+
+
 def convert_camera(export_ctx, b_camera, b_scene, matrix_world=None):
     """Convert a Blender camera object into a Mitsuba sensor dict."""
     if matrix_world is None:
@@ -144,13 +203,20 @@ def convert_camera(export_ctx, b_camera, b_scene, matrix_world=None):
     res_x = region.width * render.pixel_aspect_x
     res_y = region.height * render.pixel_aspect_y
     data = b_camera.data
+    params = None
     if data.type == 'ORTHO':
         params = {'type': 'orthographic'}
-    else:
-        if data.type != 'PERSP':
-            export_ctx.scene_loss('camera_type',
-                f'Camera "{b_camera.name_full}" of type "{data.type}" is '
-                'not supported. Exporting it as a perspective camera.')
+    elif data.type == 'PANO':
+        try:
+            params = _panorama_params(data)
+        except ValueError as exc:
+            export_ctx.scene_loss('camera_panorama',
+                f'Camera "{b_camera.name_full}". {exc} Using a perspective camera.')
+    elif data.type != 'PERSP':
+        export_ctx.scene_loss('camera_type',
+            f'Camera "{b_camera.name_full}" of type "{data.type}" is '
+            'not supported. Exporting it as a perspective camera.')
+    if params is None:
         params = _fov_params(data, res_x, res_y)
         params['type'] = 'thinlens' if data.dof.use_dof else 'perspective'
         params['principal_point_offset_x'], params['principal_point_offset_y'] = \
