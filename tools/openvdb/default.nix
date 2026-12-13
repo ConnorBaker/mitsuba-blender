@@ -32,7 +32,7 @@ stdenv.mkDerivation {
     install -Dm755 mi-vdb-density "$out/bin/mi-vdb-density"
   '';
   meta = {
-    description = "Read a scalar OpenVDB density grid and preserve the affine index transform";
+    description = "Read scalar or RGB OpenVDB samples with Cycles precision and clipping";
     mainProgram = "mi-vdb-density";
     platforms = lib.platforms.linux;
   };
