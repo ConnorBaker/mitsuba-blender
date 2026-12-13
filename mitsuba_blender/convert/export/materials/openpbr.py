@@ -107,6 +107,11 @@ def _emission(ctx, ref, alpha, layered):
     strength = eval_float(ctx, inputs['Emission Strength'], stack=ref.stack)
     if not _enabled(strength) or not _enabled(alpha):
         return None
+    # Cycles principled_bsdf_emission applies saturatef(alpha) before
+    # weighting emission. The BSDF already clamps its copy. A linked
+    # scalar input can escape the nominal [0, 1] socket range.
+    alpha = (_math('clip(in[0], 0, 1)', alpha) if isinstance(alpha, dict)
+             else min(1., max(0., alpha)))
     radiance = eval_color(ctx, inputs['Emission Color'], stack=ref.stack)
     for factor in (strength, alpha):
         if factor == 1.0:

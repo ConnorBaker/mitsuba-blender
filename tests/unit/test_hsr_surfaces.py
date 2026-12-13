@@ -4,7 +4,7 @@ import bpy
 import numpy as np
 import pytest
 
-from test_hsr_render_features import _export, _f12
+from test_hsr_render_features import _export, _f12, _nodes
 
 
 def _surface(scene, kind='ShaderNodeBsdfPrincipled'):
@@ -142,6 +142,38 @@ def test_generated_rgba_and_f12(hsr_cuda_scene, tmp_path):
     assert result[..., 3].min() == 0.0 and result[..., 3].max() > 0.5
     assert {image.name for image in bpy.data.images} - {'Render Result'} == names - {'Render Result'}
     np.testing.assert_allclose(np.asarray(image.pixels[:]), pixels.ravel(), atol=1e-6)
+
+
+def test_principled_emission_coverage(hsr_cuda_scene, tmp_path):
+    import drjit as dr
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    mat, shader = _surface(scene)
+    tree = mat.node_tree
+    coord = tree.nodes.new('ShaderNodeTexCoord')
+    axes = tree.nodes.new('ShaderNodeSeparateXYZ')
+    tree.links.new(coord.outputs['UV'], axes.inputs[0])
+    shift = tree.nodes.new('ShaderNodeMath')
+    shift.operation = 'MULTIPLY_ADD'
+    tree.links.new(axes.outputs['X'], shift.inputs[0])
+    shift.inputs[1].default_value = 3.
+    shift.inputs[2].default_value = -1.
+    tree.links.new(shift.outputs[0], shader.inputs['Alpha'])
+    shader.inputs['Emission Color'].default_value = (1., .25, .5, 1.)
+    shader.inputs['Emission Strength'].default_value = 3.
+    converter = _export(exporter, tmp_path)
+    shape, = _nodes(converter, 'packed')
+    emitter = mi.load_dict(shape['emitter'])
+    si = dr.zeros(mi.SurfaceInteraction3f)
+    for u in (.1, .5, .9):
+        si.uv = mi.Point2f(u, .5)
+        opacity = min(1., max(0., 3. * u - 1.))
+        expected = mi.Color3f(1., .25, .5) * (3. * opacity)
+        for side in (1., -1.):
+            # Cycles Principled emits on both faces.
+            si.wi = mi.Vector3f(0., 0., side)
+            dr.assert_allclose(emitter.eval(si), expected, atol=2e-6)
 
 
 def _doc(path):
