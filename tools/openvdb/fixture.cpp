@@ -16,6 +16,29 @@ int main(int argc, char **argv) {
     grid->setTransform(transform);
     grid->tree().setValue(openvdb::Coord(-2, 3, 1), .25f);
     grid->tree().setValue(openvdb::Coord(0, 3, 1), 2.f);
+    // Separate supports exercise both sides of the density bounding box.
+    auto temperature = openvdb::FloatGrid::create(0.f);
+    temperature->setName("temperature");
+    temperature->setTransform(transform->copy());
+    temperature->tree().setValue(openvdb::Coord(-1, 3, 1), .25f);
+    temperature->tree().setValue(openvdb::Coord(0, 3, 1), .625f);
+    temperature->tree().setValue(openvdb::Coord(1, 3, 1), 1.f);
+    auto flame = openvdb::FloatGrid::create(0.f);
+    flame->setName("flame");
+    flame->setTransform(transform->copy());
+    flame->tree().setValue(openvdb::Coord(-3, 3, 1), .5f);
+    flame->tree().setValue(openvdb::Coord(0, 3, 1), .25f);
+    flame->tree().setValue(openvdb::Coord(1, 3, 1), 1.5f);
+    auto shifted = openvdb::FloatGrid::create(0.f);
+    shifted->setName("shifted");
+    shifted->setTransform(transform->copy());
+    shifted->transform().postTranslate(openvdb::Vec3d(0, .125, 0));
+    shifted->tree().setValue(openvdb::Coord(0, 3, 1), 1.f);
+    auto color = openvdb::Vec3fGrid::create(openvdb::Vec3f(0.f));
+    color->setName("color");
+    color->setTransform(transform->copy());
+    color->tree().setValue(openvdb::Coord(-2, 3, 1), openvdb::Vec3f(.25f, .5f, .75f));
+    color->tree().setValue(openvdb::Coord(0, 3, 1), openvdb::Vec3f(1.f, .6f, .2f));
     auto negative = openvdb::FloatGrid::create(0.f);
     negative->setName("invalid");
     negative->tree().setValue(openvdb::Coord(0), -.1f);
@@ -23,6 +46,6 @@ int main(int argc, char **argv) {
     sdf->setName("distance");
     sdf->setGridClass(openvdb::GRID_LEVEL_SET);
     openvdb::io::File file(argv[1]);
-    file.write(openvdb::GridPtrVec{grid, negative, sdf});
+    file.write(openvdb::GridPtrVec{grid, negative, sdf, temperature, flame, shifted, color});
     file.close();
 }

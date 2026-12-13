@@ -1,4 +1,4 @@
-// Read one scalar OpenVDB fog grid without linking another C++ runtime into Blender.
+// Read one OpenVDB fog field without linking another C++ runtime into Blender.
 // The caller retains the affine map and writes a standard Mitsuba VolumeGrid.
 #include <openvdb/openvdb.h>
 
@@ -16,13 +16,14 @@
 
 using namespace openvdb;
 
-static void extract(const FloatGrid &grid, const char *path, uint64_t limit) {
+template<int Channels, class Grid>
+static void extract(const Grid &grid, const char *path, uint64_t limit) {
     if (grid.getGridClass() == GRID_LEVEL_SET || grid.getGridClass() == GRID_STAGGERED)
-        throw std::runtime_error("Expected a scalar density, not a level set or staggered grid");
-    if (!grid.transform().isLinear() || grid.background() != 0.f)
-        throw std::runtime_error("Density requires an affine transform and zero background");
+        throw std::runtime_error("Expected collocated fog data, not a level set or staggered grid");
+    if (!grid.transform().isLinear() || grid.background() != typename Grid::ValueType(0.f))
+        throw std::runtime_error("A volume field requires an affine transform and zero background");
     if (grid.empty())
-        throw std::runtime_error("The density grid has no active voxels");
+        throw std::runtime_error("The volume grid has no active voxels");
 
     // OpenVDB's maximum coordinate is inclusive. A zero halo on each side
     // preserves linear interpolation between boundary voxels and empty space.
@@ -57,16 +58,23 @@ static void extract(const FloatGrid &grid, const char *path, uint64_t limit) {
     std::ofstream file;
     file.exceptions(std::ios::badbit | std::ios::failbit);
     file.open(path, std::ios::binary);
-    std::vector<float> row(size[0]);
+    std::vector<float> row(size_t(size[0]) * Channels);
     float maximum = 0;
     for (int k = 0; k < size[2]; ++k) {
         for (int j = 0; j < size[1]; ++j) {
             for (int i = 0; i < size[0]; ++i) {
-                float v = access.getValue(Coord(lo[0] + i, lo[1] + j, lo[2] + k));
-                if (!std::isfinite(v) || v < 0)
-                    throw std::runtime_error("Invalid negative or nonfinite density");
-                row[i] = v;
-                maximum = std::max(maximum, v);
+                auto voxel = access.getValue(Coord(lo[0] + i, lo[1] + j, lo[2] + k));
+                for (int c = 0; c < Channels; ++c) {
+                    float v;
+                    if constexpr (Channels == 1)
+                        v = voxel;
+                    else
+                        v = voxel[c];
+                    if (!std::isfinite(v) || v < 0)
+                        throw std::runtime_error("Invalid negative or nonfinite voxel value");
+                    row[size_t(i) * Channels + c] = v;
+                    maximum = std::max(maximum, v);
+                }
             }
             file.write(reinterpret_cast<const char *>(row.data()), row.size() * sizeof(float));
         }
@@ -83,8 +91,8 @@ static void extract(const FloatGrid &grid, const char *path, uint64_t limit) {
 
 int main(int argc, char **argv) {
     try {
-        if (argc != 5)
-            throw std::runtime_error("Usage: mi-vdb-density INPUT.vdb GRID OUTPUT.f32 MAX_VOXELS");
+        if (argc != 5 && !(argc == 6 && std::string(argv[5]) == "--rgb"))
+            throw std::runtime_error("Usage: mi-vdb-density INPUT.vdb GRID OUTPUT.f32 MAX_VOXELS [--rgb]");
         uint64_t limit = 0;
         const std::string arg(argv[4]);
         const auto end = arg.data() + arg.size();
@@ -96,10 +104,17 @@ int main(int argc, char **argv) {
         file.open(false);
         auto base = file.readGrid(argv[2]);
         file.close();
-        auto grid = gridPtrCast<FloatGrid>(base);
-        if (!grid)
-            throw std::runtime_error("Expected a single precision scalar density");
-        extract(*grid, argv[3], limit);
+        if (argc == 6) {
+            auto grid = gridPtrCast<Vec3fGrid>(base);
+            if (!grid)
+                throw std::runtime_error("Expected a single precision three-channel color grid");
+            extract<3>(*grid, argv[3], limit);
+        } else {
+            auto grid = gridPtrCast<FloatGrid>(base);
+            if (!grid)
+                throw std::runtime_error("Expected a single precision scalar field");
+            extract<1>(*grid, argv[3], limit);
+        }
     } catch (const std::exception &e) {
         std::cerr << "mi-vdb-density: " << e.what() << "\n";
         return 1;
