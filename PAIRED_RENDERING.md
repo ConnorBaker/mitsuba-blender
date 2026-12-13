@@ -62,6 +62,24 @@ for Cycles attenuation. Bulk OpenPBR emission faces outward and needs
 a positive radiance per nit. Cycles Principled emits on both faces.
 The renderer's `PAIRED_SURFACES.md` lists graph limits.
 
+## Volumes and procedural fields
+
+Volume Scatter and Volume Coefficients accept constant Henyey-Greenstein,
+Rayleigh, Draine, Fournier-Forand and fitted water-droplet phases. Use
+a paired volume path integrator. The Mie setting evaluates the
+[NVIDIA water-droplet fit](https://research.nvidia.com/labs/rtr/approximate-mie/)
+with diameter in micrometers. It does not model wavelength-dependent Mie
+scattering. Fournier-Forand keeps the energy of the forward cone within
+0.48 microradians and refuses a zero-backscatter delta. The phase inputs
+must be constant. The density-grid route still requires Principled Volume.
+
+Brick, Magic and Wave expose both Factor and Color on the paired RGB
+renderer. Their stored texture transforms apply after the input vector.
+The default is the object's generated coordinate. Object Info resolves
+per evaluated placement. Camera Data uses the optical pose. Vector
+Transform handles static point, direction and normal frames and refuses
+per-light frames.
+
 ## Shader coverage
 
 [Filter the shader table](shader_coverage.tsv) for the [Blender 5.3

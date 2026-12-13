@@ -346,3 +346,71 @@ def test_openvdb_emission(fog, tmp_path, space, weight):
     assert len(converter.dict_to_scene().shapes()) == 1
     converter.dict_to_xml(str(tmp_path / 'fog.xml'))
     assert len(mi.load_file(str(tmp_path / 'fog.xml')).shapes()) == 1
+
+
+@pytest.mark.parametrize('kind', ['Scatter', 'Coefficients'])
+@pytest.mark.parametrize('phase,parameters,expected', [
+    ('DRAINE', {'Anisotropy': -0.55, 'Alpha': .5}, 'draine'),
+    ('DRAINE', {'Anisotropy': .3, 'Alpha': 0.}, 'hg'),
+    ('DRAINE', {'Anisotropy': 0., 'Alpha': 1.}, 'rayleigh'),
+    ('FOURNIER_FORAND', {'IOR': 1.33, 'Backscatter': .1}, 'fournier_forand'),
+    ('MIE', {'Diameter': 20.}, 'blendphase'),
+])
+def test_scattering_phases(fog, tmp_path, kind, phase, parameters, expected):
+    import mitsuba as mi
+    _, scene, compat, cube = fog
+    scene.cycles.max_bounces = 16
+    scene.cycles.volume_bounces = 12
+    node = _volume(compat, cube, kind)
+    if not hasattr(node, 'phase') or phase not in node.bl_rna.properties['phase'].enum_items:
+        pytest.skip(f'{kind} {phase} is unavailable on this Blender version')
+    node.phase = phase
+    if kind == 'Scatter':
+        node.inputs['Color'].default_value = (.6, .6, .6, 1.)
+    else:
+        node.inputs['Scatter Coefficients'].default_value = (.3,) * 3
+    for k, v in parameters.items():
+        node.inputs[k].default_value = v
+
+    converter = _export(fog, tmp_path, cycles=True)
+    medium = _one(converter, 'homogeneous')
+    field = medium['phase']
+    assert field['type'] == expected
+    if expected == 'draine':
+        assert field['alpha'] == pytest.approx(.5) and field['g'] == pytest.approx(-.55)
+    if expected == 'fournier_forand':
+        assert field['ior'] == pytest.approx(1.33) and field['backscatter'] == pytest.approx(.1)
+    if expected == 'blendphase':
+        assert field['phase1']['type'] == 'hg' and field['phase2']['type'] == 'draine'
+        assert 0. < field['weight'] < 1.
+
+    assert mi.variant() == 'cuda_ad_rgb'
+    loaded = converter.dict_to_scene()
+    xml = tmp_path / 'fog.xml'
+    converter.dict_to_xml(str(xml))
+    restored = mi.load_file(str(xml))
+    # A conservative slab under a constant environment should preserve
+    # the incoming field. Compare both loader paths at the same seed.
+    renders = [np.asarray(mi.render(scene, seed=245, spp=64)) for scene in (loaded, restored)]
+    assert all(np.isfinite(x).all() and .92 < x[..., :3].mean() < 1.08 for x in renders)
+    assert np.max(np.abs(renders[0][..., :3].mean((0, 1)) -
+                         renders[1][..., :3].mean((0, 1)))) < .02
+
+
+def test_droplet_fit_limits(mi_addon):
+    mod = import_module(mi_addon + '.convert.export._phase')
+    assert mod.droplet(0.)['phase2']['type'] == 'rayleigh'
+    for d in (.004, .1, .1001, .2, .9, 1.499, 1.5, 4.99, 5., 20., 50.):
+        field = mod.droplet(d)
+        assert 0 <= field['weight'] <= 1
+        assert all(abs(field[p].get('g', 0.)) < 1. for p in ('phase1', 'phase2'))
+    assert mod.translate('HENYEY_GREENSTEIN', lambda _: -1.)['g'] == -.999
+    assert mod.translate('HENYEY_GREENSTEIN', lambda _: .0008)['type'] == 'isotropic'
+    assert mod.translate('FOURNIER_FORAND', {'IOR': 1., 'Backscatter': .5}.__getitem__) == {
+        'type': 'fournier_forand', 'ior': 1.001, 'backscatter': .499}
+    with pytest.raises(mod.ConversionError, match='Backscatter'):
+        mod.translate('FOURNIER_FORAND', {'IOR': 1.2, 'Backscatter': 0.}.__getitem__)
+    with pytest.raises(mod.ConversionError, match='Alpha'):
+        mod.translate('DRAINE', {'Anisotropy': 0., 'Alpha': -.2}.__getitem__)
+    with pytest.raises(mod.ConversionError, match='Unsupported'):
+        mod.translate('unknown', lambda _: 1.)

@@ -18,6 +18,7 @@ from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 from ._identity import material_id
 from ._placement import material_scope
+from ._phase import translate as translate_phase
 
 from .. import ConversionError
 from ...compat import uses_nodes
@@ -49,14 +50,7 @@ def _constant(ctx, ref, name):
 
 def _phase(ctx, ref):
     phase = getattr(ref.node, 'phase', 'HENYEY_GREENSTEIN')
-    if phase == 'RAYLEIGH':
-        return {'type': 'rayleigh'}
-    if phase != 'HENYEY_GREENSTEIN':
-        raise ConversionError(f'Unsupported volume phase function {phase!r}.')
-    g = _constant(ctx, ref, 'Anisotropy')
-    if abs(g) >= 1:
-        raise ConversionError('Volume anisotropy must be strictly between -1 and 1.')
-    return {'type': 'hg', 'g': g} if g else {'type': 'isotropic'}
+    return translate_phase(phase, lambda name: _constant(ctx, ref, name))
 
 
 def _density_source(socket, stack, grid):
