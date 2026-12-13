@@ -7,6 +7,9 @@ from test_hsr_render_features import _export
 from test_hsr_surfaces import _surface
 
 
+pytestmark = pytest.mark.usefixtures('unavailable_brick')
+
+
 def _unsupported(scene):
     material, shader = _surface(scene)
     material.name = 'Broken, First'

@@ -116,25 +116,22 @@ def test_export_glossy_anisotropic(fresh_scene, exporter, tmp_path,
 
 
 def test_export_glossy_textured_roughness(fresh_scene, exporter, tmp_path,
-                                          registry):
-    @registry.texture_converter('TEX_BRICK')
+                                          registry, monkeypatch):
     def convert_brick(export_ctx, node, out_socket):
         return {'type': 'checkerboard'}
 
-    try:
-        node = make_material('ShaderNodeBsdfAnisotropic')
-        node.distribution = 'GGX'
-        tree = node.id_data
-        brick = tree.nodes.new('ShaderNodeTexBrick')
-        tree.links.new(brick.outputs['Fac'], node.inputs['Roughness'])
+    monkeypatch.setitem(registry._resolve._texture_converters, 'TEX_BRICK', convert_brick)
+    node = make_material('ShaderNodeBsdfAnisotropic')
+    node.distribution = 'GGX'
+    tree = node.id_data
+    brick = tree.nodes.new('ShaderNodeTexBrick')
+    tree.links.new(brick.outputs['Fac'], node.inputs['Roughness'])
 
-        entry = export_entry(exporter, tmp_path)
-        # Texture-driven roughness passes through without squaring
-        assert entry['bsdf']['alpha'] == {'type': 'math',
-                                          'expr' : 'in[0] >= 0 ? pow(in[0], (2.0)) : 0.0',
-                                          'in0' : {'type' : 'checkerboard'}}
-    finally:
-        del registry._resolve._texture_converters['TEX_BRICK']
+    entry = export_entry(exporter, tmp_path)
+    # Texture-driven roughness passes through without squaring
+    assert entry['bsdf']['alpha'] == {'type': 'math',
+                                      'expr' : 'in[0] >= 0 ? pow(in[0], (2.0)) : 0.0',
+                                      'in0' : {'type' : 'checkerboard'}}
 
 
 ##########################

@@ -31,8 +31,44 @@ def _procedural_coordinate(ctx, ref):
     source, terminal, _ = trace_source(socket, ref.stack)
     if source is None and terminal == socket:
         _require('texture_coordinate')
-        return coordinates.local_coordinate(generated=True)
-    return vector(ctx, socket, ref.stack)
+        point = coordinates.local_coordinate(generated=True)
+    else:
+        point = vector(ctx, socket, ref.stack)
+    if ref.node.type == 'TEX_WHITE_NOISE':
+        return point
+    return _texture_mapping(ctx, point, getattr(ref.node, 'texture_mapping', None))
+
+
+def _texture_mapping(ctx, point, mapping):
+    """Cycles get_tex_mapping and TextureMapping::compute_transform.
+
+    Texture storage has its own transform in addition to any Mapping node
+    feeding Vector. A default transform skips the node even in NORMAL mode.
+    """
+    if mapping is None:
+        return point
+    axes = (mapping.mapping_x, mapping.mapping_y, mapping.mapping_z)
+    shift = tuple(mapping.translation)
+    angles = tuple(mapping.rotation)
+    scale = tuple(mapping.scale)
+    if axes == ('NONE', 'NONE', 'NONE'):
+        point = ctx.spectrum([0., 0., 0.])
+    elif axes != ('X', 'Y', 'Z'):
+        from .textures import _math
+        components = {'X': 'in[0].r', 'Y': 'in[0].g', 'Z': 'in[0].b', 'NONE': '0.0'}
+        point = _math('rgb(' + ', '.join(components[a] for a in axes) + ')', point)
+    elif not any(shift + angles) and scale == (1., 1., 1.):
+        return point
+    _require('mapping')
+    kind = mapping.vector_type
+    if kind in ('TEXTURE', 'NORMAL'):
+        # Cycles keeps the texture storage matrix invertible.
+        scale = tuple(s if abs(s) >= 1e-5 else (-1e-5 if s < 0. else 1e-5)
+                      for s in scale)
+    return {'type': 'mapping', 'vector': point, 'vector_type': kind,
+            'location': ctx.spectrum(list(shift)),
+            'rotation': ctx.spectrum(list(angles)),
+            'scale': ctx.spectrum(list(scale))}
 
 
 @texture_converter('TEX_COORD', 'UVMAP')
