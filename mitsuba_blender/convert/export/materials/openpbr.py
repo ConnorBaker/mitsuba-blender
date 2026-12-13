@@ -5,6 +5,8 @@ transmission tint, anisotropy mapping and specular level are different.
 Keep the two front ends distinct, sharing the renderer's GGX lobes.
 """
 
+from numpy import float32
+
 from ... import ConversionError
 from ._resolve import eval_color, eval_float
 from .textures import _math, convert_normal_input
@@ -202,8 +204,20 @@ def convert_cycles_principled(ctx, ref):
                                           'renderer with diffuse sheet support.')
                 params['thin_subsurface'] = subsurface
                 params['thin_subsurface_anisotropy'] = scalar('Subsurface Anisotropy')
-    if _enabled(scalar('Thin Film Thickness', 0.0)):
-        ctx.scene_loss('principled_thin_film', f'Node "{node.name}" needs thin-film interference.')
+    thickness = scalar('Thin Film Thickness', 0.)
+    # Match the strict comparison with 0.1f in Cycles 5.3.1 svm/types.h.
+    if isinstance(thickness, dict) or thickness > float32(.1):
+        from mitsuba.python.ad.bsdfs.blender_principled import BlenderPrincipledBSDF
+        if (not getattr(BlenderPrincipledBSDF, 'supports_dielectric_film', False)
+                or not profile.get('cycles_tables') or _enabled(params['metallic'])
+                or _enabled(transmission) or 'thin_subsurface' in params):
+            ctx.scene_loss('principled_thin_film', f'Node "{node.name}" requires '
+                           'paired thin-film support on an opaque dielectric.')
+        else:
+            from ...thin_film import color_matrix
+            params.update(thin_film_thickness=thickness,
+                          thin_film_ior=scalar('Thin Film IOR'),
+                          thin_film_xyz_to_rgb=','.join(format(x, '.9g') for x in color_matrix()))
     if _enabled(params['anisotropic']) and node.inputs['Tangent'].is_linked:
         ctx.scene_loss('principled_tangent', f'Node "{node.name}" needs a custom tangent frame.')
     if node.distribution not in ('MULTI_GGX', 'GGX'):

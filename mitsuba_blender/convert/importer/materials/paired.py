@@ -97,6 +97,13 @@ def convert_principled(builder, props):
     from mitsuba import Properties
     node = builder.node('ShaderNodeBsdfPrincipled')
     node.distribution = 'MULTI_GGX' if props.get('multiscatter', True) else 'GGX'
+    if 'thin_film_thickness' in props:
+        from ...thin_film import check_working_space
+        if 'Thin Film Thickness' not in node.inputs or 'Thin Film IOR' not in node.inputs:
+            raise ConversionError('Blender lacks Principled thin-film support.')
+        check_working_space(props)
+        builder.set_float(node.inputs['Thin Film Thickness'], props, 'thin_film_thickness')
+        builder.set_float(node.inputs['Thin Film IOR'], props, 'thin_film_ior', default=1.33)
     if 'thin_subsurface' in props:
         if 'Thin Wall' not in node.inputs:
             raise ConversionError('Blender lacks Thin Wall subsurface support.')

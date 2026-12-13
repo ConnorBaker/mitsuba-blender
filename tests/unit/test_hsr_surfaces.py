@@ -62,6 +62,9 @@ def test_unsupported_active_inputs(hsr_cuda_scene, tmp_path, name, value, key):
     if name in ('Thin Wall', 'Transmission Dispersion Scale'):
         shader.inputs['Transmission Weight'].default_value = .7
         shader.inputs['Transmission Dispersion Abbe Number'].default_value = 40
+    if name == 'Thin Film Thickness':
+        # A conductor requires the complex-amplitude film model.
+        shader.inputs['Metallic'].default_value = .8
     if name == 'Thin Wall':
         # The paired thin slab profile currently supports uncoated sheets.
         shader.inputs['Coat Weight'].default_value = .35
