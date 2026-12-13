@@ -8,7 +8,7 @@ from test_hsr_media import fog, _export, _one
 from test_hsr_render_features import _f12
 
 
-def _solid(fog, tmp_path, *, units=100.):
+def _solid(fog, tmp_path, *, units=100., subsurface=False):
     import MaterialX as mx
 
     _, _, compat, cube = fog
@@ -18,9 +18,15 @@ def _solid(fog, tmp_path, *, units=100.):
     doc = mx.createDocument()
     shader = doc.addNode('open_pbr_surface', 'Glass', 'surfaceshader')
     doc.addMaterialNode('Block', shader)
-    shader.setInputValue('transmission_weight', 1.)
-    shader.setInputValue('transmission_depth', 2.)
-    shader.setInputValue('transmission_color', mx.Color3(.25, .5, .8), 'color3')
+    if subsurface:
+        shader.setInputValue('subsurface_weight', 1.)
+        shader.setInputValue('subsurface_radius', 4.)
+        shader.setInputValue('subsurface_radius_scale', mx.Color3(.25, .5, 1.))
+        shader.setInputValue('subsurface_color', mx.Color3(0., 0., 0.))
+    else:
+        shader.setInputValue('transmission_weight', 1.)
+        shader.setInputValue('transmission_depth', 2.)
+        shader.setInputValue('transmission_color', mx.Color3(.25, .5, .8), 'color3')
     shader.setInputValue('specular_ior', 1.)
     shader.setInputValue('specular_roughness', 0.)
     path = tmp_path / 'solid.mtlx'
@@ -61,6 +67,27 @@ def test_materialx_activates_volume_integrator(fog, tmp_path):
     converter = _export(fog, tmp_path, cycles=True)
     assert _one(converter, 'volpath')['cycles_lobe_limits']
     assert 'interior' in _one(converter, 'packed')
+
+
+def test_subsurface_finite_slab(fog, tmp_path):
+    """Black observed color gives a pure absorber at a matched boundary."""
+    import mitsuba as mi
+
+    exporter, scene, _, _ = fog
+    material = _solid(fog, tmp_path, subsurface=True)
+    with pytest.raises(exporter.export_context.ExportLoss, match='subsurface_model'):
+        _export(fog, tmp_path / 'no-opt-in')
+    material.mitsuba.use_openpbr_subsurface = True
+    converter = _export(fog, tmp_path / 'subsurface')
+    assert _one(converter, 'open_pbr_surface')['transmission_color'] == 1.
+    assert _one(converter, 'homogeneous')['albedo'] == 0.
+    assert scene.mitsuba.variant == mi.variant() == 'cuda_ad_rgb'
+    direct = np.asarray(mi.render(converter.dict_to_scene(), spp=64, seed=414))
+    # Two scene units of travel, mean free paths [1, 2, 4].
+    np.testing.assert_allclose(direct[..., :3].mean((0, 1)), np.exp([-2., -1., -.5]), atol=.022)
+    bpy.context.view_layer.use_volumes = False
+    with pytest.raises(exporter.export_context.ExportLoss, match='materialx_volume_disabled'):
+        _export(fog, tmp_path / 'no-volumes')
 
 
 @pytest.mark.parametrize('case,reason', [

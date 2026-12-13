@@ -466,8 +466,14 @@ class MitsubaMaterialSettings(PropertyGroup):
     materialx_units_per_meter: FloatProperty(
         name='Scene Units per Meter',
         description='Enable the homogeneous OpenPBR interior of a closed solid. '
-                    'Use 1 for meters or 100 for centimeters. Zero refuses nonzero transmission depth',
+                    'Use 1 for meters or 100 for centimeters. Zero disables solid interiors',
         min=0.0, default=0.0)
+
+    use_openpbr_subsurface: BoolProperty(
+        name='Use OpenPBR Subsurface',
+        description='Use the van de Hulst albedo fit and volume transport for a fully '
+                    'subsurface dielectric. Set Scene Units per Meter and allow volume bounces',
+        default=False)
 
     @classmethod
     def register(cls):
