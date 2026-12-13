@@ -345,6 +345,10 @@ def _grid(fog, space):
     obj.scale = (2., 2., 2.)
     obj.location = (1., 0., 1.)
     data.render.space = space
+    # Coefficient tests use the authored voxels. Quantization and topology
+    # clipping have their own controls below.
+    data.render.precision = 'FULL'
+    data.render.clipping = 0.
     node = _volume(compat, obj, 'Principled', density=3.)
     node.inputs['Density Attribute'].default_value = 'density'
     return node
@@ -385,6 +389,71 @@ def test_openvdb_transform_sample_and_load(fog, tmp_path, space):
     assert len(converter.dict_to_scene().shapes()) == 1
     converter.dict_to_xml(str(tmp_path / 'fog.xml'))
     assert len(mi.load_file(str(tmp_path / 'fog.xml')).shapes()) == 1
+
+
+@pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')
+@pytest.mark.parametrize('mode,levels', [('FULL', 0), ('HALF', 65535), ('VARIABLE', 255)])
+@pytest.mark.parametrize('cubic', [False, True])
+def test_openvdb_precision_and_clipping(fog, tmp_path, mode, levels, cubic):
+    import mitsuba as mi
+    _, scene, _, _ = fog
+    node = _grid(fog, 'WORLD')
+    node.inputs['Density Attribute'].default_value = 'thin'
+    obj, = (o for o in scene.objects if o.type == 'VOLUME')
+    obj.material_slots[0].material.cycles.volume_interpolation = 'CUBIC' if cubic else 'LINEAR'
+    obj.data.render.precision = mode
+    obj.data.render.clipping = .006
+    converter = _export(fog, tmp_path)
+    medium = _one(converter, 'heterogeneous')
+    grid = mi.VolumeGrid(str(tmp_path / medium['sigma_t']['filename']))
+    halo = 2 if cubic else 1
+    size = 2 + 2 * halo
+    assert tuple(grid.size()) == (size, size - 1, size - 1)
+    # The two rightmost taps are deactivated before conversion but can
+    # still affect values inside the active voxels' interpolation support.
+    taps = np.array([.4987, 1., .005, .001])
+    if levels:
+        taps = np.round(taps * levels) / levels
+    raw = np.asarray(grid).reshape(size - 1, size - 1, size)
+    values = np.zeros(size)
+    values[halo:] = taps[:size - halo]
+    np.testing.assert_allclose(raw[halo, halo], values, atol=2e-7)
+    x = np.array([-.5, 0., .5, 1., 1.5])
+    r = np.abs(x[:, None] - np.arange(-halo, 2 + halo))
+    if cubic:
+        weights = (np.maximum(2. - r, 0.)**3 - 4. * np.maximum(1. - r, 0.)**3) / 6.
+        weights *= (2. / 3.)**2
+    else:
+        weights = np.maximum(1. - r, 0.)
+    expected = 3. * (weights @ values)
+    sample = _vdb_interaction(mi, converter, obj, x)
+    loaded = converter.dict_to_scene()
+    _, _, actual = loaded.shapes()[0].interior_medium().get_scattering_coefficients(sample)
+    np.testing.assert_allclose(np.asarray(actual), np.tile(expected, (3, 1)), atol=2e-6)
+
+
+@pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')
+def test_openvdb_inactive_source(fog, tmp_path):
+    import mitsuba as mi
+    _, scene, _, _ = fog
+    node = _grid(fog, 'WORLD')
+    obj, = (o for o in scene.objects if o.type == 'VOLUME')
+    obj.data.render.clipping = 1.
+    node.inputs['Density Attribute'].default_value = 'thin'
+    assert not _export(fog, tmp_path / 'empty').export_ctx.volume_bounds
+    # Clipping removes all active voxels in 'thin'. The density field
+    # still provides a domain in which the source can be sampled.
+    node.inputs['Density Attribute'].default_value = 'density'
+    node.inputs['Emission Color'].default_value = (1., 1., 1., 1.)
+    attr = node.id_data.nodes.new('ShaderNodeAttribute')
+    attr.attribute_name = 'thin'
+    node.id_data.links.new(attr.outputs['Fac'], node.inputs['Emission Strength'])
+    converter = _export(fog, tmp_path / 'overlap')
+    sample = _vdb_interaction(mi, converter, obj, [0., .5])
+    target = converter.dict_to_scene()
+    m = target.shapes()[0].interior_medium()
+    observed = np.asarray(m.eval_emission(sample))
+    np.testing.assert_allclose(observed, np.tile([.4987, .74935], (3, 1)), atol=2e-6)
 
 
 @pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')

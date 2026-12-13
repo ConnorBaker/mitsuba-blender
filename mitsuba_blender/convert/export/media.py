@@ -527,7 +527,10 @@ def _read_fields(data, modified, attributes, budget):
         raise ConversionError('OpenVDB export requires mi-vdb-density on PATH or MI_VDB_DENSITY.')
     if not data.grids.is_loaded and not data.grids.load():
         raise ConversionError(f'{data.name}: loading volume failed: {data.grids.error_message}')
-    result = {}
+    result, bounds = {}, {}
+    settings = getattr(data, 'render', None)
+    precision = getattr(settings, 'precision', 'FULL')
+    clipping = float(getattr(settings, 'clipping', 0.))
     with tempfile.TemporaryDirectory(prefix='mitsuba-vdb-') as directory:
         source = data.grids.frame_filepath
         if modified or data.packed_file or not source:
@@ -539,7 +542,8 @@ def _read_fields(data, modified, attributes, budget):
         for attribute, channels in attributes.items():
             if data.grids.get(attribute) is None:
                 raise ConversionError(f'{data.name}: missing volume attribute {attribute!r}.')
-            command = [tool, source, attribute, str(raw), str(budget)]
+            command = [tool, source, attribute, str(raw), str(budget),
+                       '--precision', precision, '--clipping', str(clipping)]
             if channels == 3:
                 command.append('--rgb')
             try:
@@ -555,9 +559,12 @@ def _read_fields(data, modified, attributes, budget):
                     or raw.stat().st_size != 4 * channels * math.prod(shape)):
                 raise ConversionError(f'{data.name}: invalid VDB dimensions {shape!r}.')
             values = np.fromfile(raw, dtype=np.float32).reshape((*shape, channels))
+            if 'active_xyz' not in meta:
+                raise ConversionError('Rebuild mi-vdb-density with NanoVDB precision support.')
+            bounds[attribute] = meta['active_xyz']
             # Retain double precision through the shared-lattice check.
             result[attribute] = values, np.asarray(meta['unit_to_object'], dtype=np.float64)
-    return result
+    return result, bounds
 
 
 def _grid_material(ctx, obj):
@@ -596,8 +603,11 @@ def _volume_fields(obj, grid, sigma_t, albedo, *, with_world=False):
         channels = 6
     channels += 3 * bool(grid.sources)
     budget = (64 * 1024 ** 2) // max(channels, sum(attributes.values()))
-    fields = _read_fields(obj.data, bool(obj.modifiers), attributes, budget)
-    unit, shape, regions = lattice(fields, grid.cubic, budget)
+    fields, bounds = _read_fields(obj.data, bool(obj.modifiers), attributes, budget)
+    unit, shape, regions = lattice(fields, grid.cubic, budget, bounds)
+    if unit is None:
+        # Clipping can remove the entire topology of all requested fields.
+        return None, {}, 0., None, 0.
     fit = matrix = None
     if any(s.blackbody for s in grid.sources):
         from mathutils import Color
@@ -610,13 +620,13 @@ def _volume_fields(obj, grid, sigma_t, albedo, *, with_world=False):
     if grid.color:
         values = fields[grid.color][0]
         values *= np.asarray(albedo, dtype=np.float32)
-        if values.max() > 1.:
+        if values.max(initial=0.) > 1.:
             raise ValueError('OpenVDB scattering albedo exceeds one.')
         albedo = np.zeros((*shape, 3), dtype=np.float32)
         albedo[regions[grid.color]] = values
     if scale:
         values = fields[grid.density][0]
-        maximum = float(values.max())
+        maximum = float(values.max(initial=0.))
         if maximum:
             values /= maximum
         if color:
