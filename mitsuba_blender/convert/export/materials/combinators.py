@@ -5,7 +5,7 @@ import copy
 from ... import ConversionError
 from . import convert_shader_node, node_converter
 from .textures import _math
-from ._resolve import (Constant, NodeRef, eval_color, eval_float, resolve,
+from ._resolve import (Constant, NodeRef, _to_color, eval_color, eval_float, resolve,
                        scalar_from_socket, trace_source)
 
 
@@ -109,7 +109,7 @@ def _white_transparent(ctx, ref):
     if ref is None or ref.node.type != 'BSDF_TRANSPARENT':
         return False
     color = resolve(ctx, ref.node.inputs['Color'], stack=ref.stack)
-    return isinstance(color, Constant) and all(c == 1 for c in color.value[:3])
+    return isinstance(color, Constant) and _to_color(color.value)[:3] == (1., 1., 1.)
 
 
 def _is_shadow_ray(socket, stack):

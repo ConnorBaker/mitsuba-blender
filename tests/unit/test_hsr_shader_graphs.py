@@ -100,4 +100,62 @@ def test_diffuse_uses_compensated_rough_lobe(hsr_cuda_scene, tmp_path, textured)
     shader = mi.load_dict(params)
     value, pdf = shader.eval_pdf(mi.BSDFContext(), si, si.wi, True)
     dr.assert_allclose(pdf, dr.inv_pi, atol=1e-6)
-    assert dr.all(dr.isfinite(value)) and dr.all(value > 0)
+    assert dr.all(dr.isfinite(value) & (value > 0), axis=None)
+
+
+@pytest.mark.parametrize('textured', [False, True])
+def test_tinted_null_color_and_direction(hsr_cuda_scene, tmp_path, textured):
+    import drjit as dr
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    material, node = _surface(scene, 'ShaderNodeBsdfTransparent')
+    if textured:
+        tree = material.node_tree
+        coord = tree.nodes.new('ShaderNodeTexCoord')
+        tree.links.new(coord.outputs['Generated'], node.inputs['Color'])
+        expected = [.625, .7, 1.]
+    else:
+        expected = [.15, .5, .8]
+        node.inputs['Color'].default_value = (*expected, 1.)
+    converter = _export(exporter, tmp_path)
+    params = converter.export_ctx.data_get('mat-Surface')
+    assert params['type'] == 'thindielectric'
+    assert params['int_ior'] == params['ext_ior'] == 1
+    loaded = converter.dict_to_scene()
+    si = _hit(loaded)
+    bsdf = mi.load_dict(params)
+    dr.assert_allclose(bsdf.eval_null(si), expected, atol=1e-5)
+    bs, weight = bsdf.sample(mi.BSDFContext(), si, .29, [.1, .3])
+    assert dr.all(bs.is_null())
+    dr.assert_allclose(bs.wo, -si.wi)
+    dr.assert_allclose(weight, expected, atol=1e-5)
+
+
+@pytest.mark.parametrize('paired,key', [
+    (False, 'transparent_tint/Surface'), (True, 'transparent_tint_alpha/Surface'),
+])
+def test_transparent_tint_loss(hsr_cuda_scene, tmp_path, paired, key):
+    exporter, scene = hsr_cuda_scene
+    _, node = _surface(scene, 'ShaderNodeBsdfTransparent')
+    scene.mitsuba.use_cycles_surface = paired
+    scene.render.film_transparent = paired
+    node.inputs['Color'].default_value = (.2, .4, .8, 1)
+    with pytest.raises(exporter.export_context.ExportLoss) as exc:
+        _export(exporter, tmp_path)
+    assert exc.value.key == key
+
+
+def test_transparent_gray_preserves_film_alpha(hsr_cuda_scene, tmp_path):
+    import drjit as dr
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    _, node = _surface(scene, 'ShaderNodeBsdfTransparent')
+    scene.render.film_transparent = True
+    node.inputs['Color'].default_value = (.3, .3, .3, 1)
+    converter = _export(exporter, tmp_path)
+    params = converter.export_ctx.data_get('mat-Surface')
+    assert params['type'] == 'mask'
+    loaded = converter.dict_to_scene()
+    dr.assert_allclose(mi.load_dict(params).eval_null(_hit(loaded)), .3, atol=1e-5)
