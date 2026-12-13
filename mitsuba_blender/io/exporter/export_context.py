@@ -46,6 +46,7 @@ class ExportContext:
         self.primary_materials = {}
         # BSDF id -> id of its wrapper for shapes that shadow rays ignore
         self.shadowless_materials = {}
+        self.material_ray_visibility = {}
         # (owner name, output name) of the Light Path outputs reported as
         # replaced by a constant
         self.light_path_warnings = set()
@@ -102,6 +103,7 @@ class ExportContext:
             self.exported_mats.clear()
             self.primary_materials.clear()
             self.shadowless_materials.clear()
+            self.material_ray_visibility.clear()
             self.light_path_warnings.clear()
             self.displacements.clear()
             self.cycles_lights.clear()

@@ -551,6 +551,8 @@ class GeometryExporter:
         if emitter is not None:
             from .materials.coordinates import emitter_coordinates
             entry['emitter'] = emitter_coordinates(emitter, to_world)
+        from .materials.visibility import apply_visibility
+        apply_visibility(export_ctx, entry, bsdf_id)
         if visibility != 'all':
             entry['visibility'] = visibility
         return entry

@@ -207,9 +207,13 @@ def convert_transparent(export_ctx, ref):
 
 @node_converter('BSDF_TRANSLUCENT')
 def convert_translucent(export_ctx, ref):
-    # Mitsuba has no standalone diffuse transmitter; principledthin with
-    # full diffuse transmission is the closest match
+    import mitsuba as mi
     node = ref.node
+    if (mi.is_rgb and not mi.is_polarized and
+            mi.PluginManager.instance().plugin_type('translucent') == mi.ObjectType.BSDF):
+        bsdf = {'type': 'translucent',
+                'color': eval_color(export_ctx, node.inputs['Color'], stack=ref.stack)}
+        return convert_normal_input(export_ctx, node.inputs['Normal'], bsdf, stack=ref.stack)
     export_ctx.scene_loss('translucent_bsdf',
         f'Approximating Translucent node "{node.name}" with a '
         'thin principled BSDF.')
