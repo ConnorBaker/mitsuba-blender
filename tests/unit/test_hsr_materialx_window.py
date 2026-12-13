@@ -34,10 +34,11 @@ def test_materialx_thin_window(hsr_cuda_scene, tmp_path):
     converter.dict_to_xml(str(xml))
     for loaded in (converter.dict_to_scene(), mi.load_file(str(xml))):
         si = _hit(loaded)
-        # At normal incidence R=.04 per boundary. Internal bounces give
-        # a total slab reflectance of 1/13 and transmittance of 12/13.
-        dr.assert_allclose(si.bsdf().eval_null(si), mi.Color3f(.2, .5, .7) * (12. / 13.),
-                           atol=2.e-6)
+        # At normal incidence R=.04 per boundary. Every internal round
+        # trip picks up two additional absorption factors.
+        tint = mi.Color3f(.2, .5, .7)
+        expected = tint * (.96**2) / (1. - dr.square(.04 * tint))
+        dr.assert_allclose(si.bsdf().eval_null(si), expected, atol=2.e-6)
     shader.setInputValue('specular_roughness', .2)
     mx.writeToXmlFile(doc, str(source))
     with pytest.raises(exporter.export_context.ExportLoss, match='specular_roughness'):
