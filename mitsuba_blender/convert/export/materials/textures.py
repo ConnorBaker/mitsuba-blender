@@ -1119,17 +1119,16 @@ def _wrap_normalmap(export_ctx, ref, bsdf, *, paired_frame=False):
     import mitsuba as mi
 
     node = ref.node
-    if node.space != 'TANGENT':
-        raise ConversionError(f'normal map node "{node.name}" uses '
-                              f'{node.space} space; only tangent space is '
-                              'supported')
+    if node.space not in ('TANGENT', 'OBJECT', 'WORLD', 'BLENDER_OBJECT', 'BLENDER_WORLD'):
+        raise ConversionError(f'Unsupported normal map space {node.space!r}.')
 
-    if node.uv_map:
+    if node.space == 'TANGENT' and node.uv_map:
         export_ctx.scene_loss('normal_uv_layer',
             f'Normal Map "{node.name}" requests UV layer "{node.uv_map}". '
             'The tangent frame uses the active render UV layer.')
     texture = eval_color(export_ctx, node.inputs['Color'], stack=ref.stack)
-    if (texture['type'] == 'rgb' and tuple(texture['value']) == (0.5, 0.5, 1.0)
+    if (node.space == 'TANGENT' and texture['type'] == 'rgb'
+            and tuple(texture['value']) == (0.5, 0.5, 1.0)
             and getattr(export_ctx, 'automatic_bump', None) is None):
         return bsdf
 
@@ -1156,6 +1155,25 @@ def _wrap_normalmap(export_ctx, ref, bsdf, *, paired_frame=False):
             'use a Non-Color space; interpreting it as raw '
             'data.')
         texture['raw'] = True
+
+    if node.space != 'TANGENT':
+        from . import fields
+        from .autobump import reference
+        fields._require('blender_absolute_normal')
+        world = export_ctx.axis_mat
+        if node.space in ('OBJECT', 'BLENDER_OBJECT'):
+            world = world @ export_ctx.bindings.frame('OBJECT')
+        params = {
+            'type': 'blender_absolute_normal',
+            'to_world': fields._matrix(world, Matrix.Identity(4)),
+            'color': texture,
+            'strength': eval_float(export_ctx, node.inputs['Strength'], stack=ref.stack),
+            'paired_frame': paired_frame,
+            'legacy': node.space in ('BLENDER_OBJECT', 'BLENDER_WORLD'),
+            'directx': getattr(node, 'convention', 'OPENGL') == 'DIRECTX',
+            **reference(export_ctx),
+        }
+        return {'type': 'normalmap', 'normalmap': params, 'bsdf': bsdf}
 
     params = texture
     if getattr(node, 'convention', 'OPENGL') == 'DIRECTX':
