@@ -125,3 +125,42 @@ def test_guard_unsupported_metallic(hsr_cuda_scene, tmp_path, case, key):
     with pytest.raises(exporter.export_context.ExportLoss) as exc:
         _export(exporter, tmp_path)
     assert exc.value.key == key
+
+
+@pytest.mark.parametrize('model', ['GGX', 'BECKMANN', 'MULTI_GGX'])
+def test_glass_dynamic_ior(hsr_cuda_scene, tmp_path, model):
+    import drjit as dr
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    mat, shader = _surface(scene, 'ShaderNodeBsdfGlass')
+    shader.distribution = model
+    shader.inputs['Roughness'].default_value = .5
+    shader.inputs['Anisotropy'].default_value = .5
+    shader.inputs['Rotation'].default_value = .15
+    ior = mat.node_tree.nodes.new('ShaderNodeMath')
+    ior.operation = 'ADD'
+    ior.inputs[0].default_value = 1.
+    ior.inputs[1].default_value = .5
+    mat.node_tree.links.new(ior.outputs[0], shader.inputs['IOR'])
+    converter = _export(exporter, tmp_path)
+    params = converter.export_ctx.data_get('mat-Surface')
+    assert params['type'] == 'blender_glass'
+    assert params['distribution'] == model.lower()
+    assert isinstance(params['ior'], dict)
+    loaded = converter.dict_to_scene()
+    si = _hit(loaded)
+    bs, value = si.bsdf().sample(mi.BSDFContext(), si, .5, [.45, .6])
+    assert dr.all((bs.pdf > 0.) & (bs.wo.z < 0.) & ~bs.is_delta())
+    dr.assert_allclose(bs.eta, 1.5)
+    dr.assert_allclose(bs.sampled_roughness_squared, .5 ** 4)
+    dr.assert_allclose(value * bs.pdf, si.bsdf().eval(mi.BSDFContext(), si, bs.wo), rtol=1e-4)
+
+
+def test_guard_glass_thinfilm(hsr_cuda_scene, tmp_path):
+    exporter, scene = hsr_cuda_scene
+    _, shader = _surface(scene, 'ShaderNodeBsdfGlass')
+    shader.inputs['Thin Film Thickness'].default_value = 490.
+    with pytest.raises(exporter.export_context.ExportLoss) as exc:
+        _export(exporter, tmp_path)
+    assert exc.value.key == 'glass_thin_film'

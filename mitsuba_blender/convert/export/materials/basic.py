@@ -66,8 +66,9 @@ def convert_diffuse(export_ctx, ref):
 def convert_glossy(export_ctx, ref):
     node = ref.node
     if export_ctx.use_cycles_surface and node.distribution in ('BECKMANN', 'GGX', 'MULTI_GGX'):
-        from .reflection import reflective_closure
-        return reflective_closure(export_ctx, ref, metallic=False)
+        from .reflection import has_microfacet_shader, microfacet_closure
+        if has_microfacet_shader('glossy'):
+            return microfacet_closure(export_ctx, ref, 'glossy')
     alpha = _eval_roughness(export_ctx, node.inputs['Roughness'], stack=ref.stack)
     anisotropy = scalar_from_socket(export_ctx, node.inputs['Anisotropy'], stack=ref.stack)
     anisotropy = min(max(anisotropy, -0.99), 0.99)
@@ -189,6 +190,10 @@ def _convert_dielectric(export_ctx, ref, transmission_only=False):
 
 @node_converter('BSDF_GLASS')
 def convert_glass(export_ctx, ref):
+    if export_ctx.use_cycles_surface:
+        from .reflection import has_microfacet_shader, microfacet_closure
+        if has_microfacet_shader('glass'):
+            return microfacet_closure(export_ctx, ref, 'glass')
     return _convert_dielectric(export_ctx, ref)
 
 

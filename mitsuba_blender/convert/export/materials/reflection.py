@@ -1,4 +1,4 @@
-"""Blender 5.3 single-lobe reflective and microfiber closures."""
+"""Blender 5.3 microfacet and microfiber closures."""
 
 from ... import ConversionError
 from . import node_converter
@@ -7,8 +7,14 @@ from .openpbr import _enabled, _normal, cycles_parameters, require_rgb
 from .textures import convert_normal_input
 
 
-def reflective_closure(ctx, ref, *, metallic):
-    kind = 'metallic' if metallic else 'glossy'
+def has_microfacet_shader(kind):
+    """The first paired release only includes the Principled closure."""
+    import mitsuba as mi
+    return mi.PluginManager.instance().plugin_type(f'blender_{kind}') == mi.ObjectType.BSDF
+
+
+def microfacet_closure(ctx, ref, kind):
+    metallic = kind == 'metallic'
     shader = f'blender_{kind}'
     require_rgb(shader)
     node = ref.node
@@ -25,16 +31,16 @@ def reflective_closure(ctx, ref, *, metallic):
         'type': shader,
         'distribution': node.distribution.lower(),
         'roughness': scalar('Roughness'),
-        'anisotropy': scalar('Anisotropy'),
+        'anisotropy': scalar('Anisotropy') if 'Anisotropy' in node.inputs else 0.,
     }
     a = params['anisotropy']
     if isinstance(a, dict) or (a > 0. if metallic else abs(a) > 1e-4):
         if node.inputs['Tangent'].is_linked:
             ctx.scene_loss(f'{kind}_tangent', f'Node "{node.name}" needs a custom tangent frame.')
         params['rotation'] = scalar('Rotation')
+    if 'Thin Film Thickness' in node.inputs and _enabled(scalar('Thin Film Thickness')):
+        ctx.scene_loss(f'{kind}_thin_film', f'Node "{node.name}" needs thin-film interference.')
     if metallic:
-        if 'Thin Film Thickness' in node.inputs and _enabled(scalar('Thin Film Thickness')):
-            ctx.scene_loss('metallic_thin_film', f'Node "{node.name}" needs thin-film interference.')
         if node.fresnel_type == 'F82':
             params.update(fresnel='f82', base_color=color('Base Color'), edge_tint=color('Edge Tint'))
         elif node.fresnel_type == 'PHYSICAL_CONDUCTOR':
@@ -46,6 +52,8 @@ def reflective_closure(ctx, ref, *, metallic):
             raise ConversionError(f'Unsupported Metallic Fresnel model {node.fresnel_type!r}.')
     else:
         params['color'] = color('Color')
+        if kind == 'glass':
+            params['ior'] = scalar('IOR')
     return convert_normal_input(ctx, node.inputs['Normal'], params, stack=ref.stack)
 
 
@@ -53,7 +61,7 @@ def reflective_closure(ctx, ref, *, metallic):
 def convert_metallic(ctx, ref):
     if not ctx.use_cycles_surface:
         raise ConversionError('Metallic BSDF requires the paired Cycles surface model.')
-    return reflective_closure(ctx, ref, metallic=True)
+    return microfacet_closure(ctx, ref, 'metallic')
 
 
 @node_converter('BSDF_SHEEN')
