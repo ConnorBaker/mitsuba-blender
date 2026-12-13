@@ -55,3 +55,61 @@ def convert_magic(ctx, ref, output):
     params = _params(ctx, ref, output, 'blender_magic', 'Distortion')
     params['turbulence_depth'] = ref.node.turbulence_depth
     return params
+
+
+@texture_converter('TEX_VORONOI')
+def convert_voronoi(ctx, ref, output):
+    fields._require('blender_voronoi')
+    node = ref.node
+    dim = int(node.voronoi_dimensions[0])
+    kind = node.feature
+    radius = kind == 'N_SPHERE_RADIUS'
+    edge = kind == 'DISTANCE_TO_EDGE'
+    channel = output.identifier.lower()
+    if not output.enabled or channel not in ('distance', 'color', 'position', 'w', 'radius'):
+        raise ConversionError(f'Unavailable Voronoi output {output.identifier!r} for {kind}.')
+    params = {'type': 'blender_voronoi', 'dimensions': dim, 'channel': channel, 'feature': kind}
+    if dim != 1:
+        params['vector'] = fields._procedural_coordinate(ctx, ref)
+    active = ['Scale', 'Randomness']
+    if dim in (1, 4):
+        active.append('W')
+    if not radius:
+        params['normalize'] = node.normalize
+        active.extend(('Detail', 'Roughness', 'Lacunarity'))
+    if kind == 'SMOOTH_F1':
+        active.append('Smoothness')
+    if dim != 1 and not (radius or edge):
+        params['metric'] = node.distance
+        if node.distance == 'MINKOWSKI':
+            active.append('Exponent')
+    _scalars(ctx, ref, params, active)
+    if 'exponent' in params and not isinstance(params['exponent'], dict) and params['exponent'] <= 0.:
+        raise ConversionError('Voronoi Minkowski requires a positive exponent.')
+    if ((edge or channel in ('position', 'w')) and params.get('lacunarity') == 0.
+            and params['detail'] != 0. and params['roughness'] != 0.):
+        raise ConversionError('Fractal Voronoi position and edge outputs need nonzero lacunarity.')
+    return params
+
+
+@texture_converter('TEX_GABOR')
+def convert_gabor(ctx, ref, output):
+    fields._require('blender_gabor')
+    node = ref.node
+    channel = output.identifier.lower()
+    if channel not in ('value', 'phase', 'intensity') or node.gabor_type not in ('2D', '3D'):
+        raise ConversionError(f'Unsupported Gabor shader {node.gabor_type!r} {output.identifier!r}.')
+    dim = int(node.gabor_type[0])
+    params = {'type': 'blender_gabor', 'dimensions': dim, 'channel': channel,
+              'vector': fields._procedural_coordinate(ctx, ref)}
+    _scalars(ctx, ref, params, ('Scale', 'Frequency', 'Anisotropy'))
+    # Blender displays both sockets as "Orientation". The identifiers
+    # distinguish an angle in radians from a signed direction vector.
+    orientation = next((s for s in node.inputs if s.identifier == f'Orientation {dim}D'), None)
+    if orientation is None:
+        raise ConversionError(f'Gabor shader is missing Orientation {dim}D.')
+    if dim == 2:
+        params['orientation'] = eval_float(ctx, orientation, stack=ref.stack)
+    else:
+        params['orientation'] = fields.vector(ctx, orientation, ref.stack)
+    return params

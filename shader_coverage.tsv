@@ -77,14 +77,14 @@ ShaderNodeTexBrick	absent	absent	mapped	Color and Fac with colors, bias, scale, 
 ShaderNodeTexChecker	partial	mapped	mapped	Generated or linked 3D vector, varying scale, Fac and two color fields	Generic mode retains a UV checkerboard and constant scale	texture_export hsr_spatial
 ShaderNodeTexCoord	partial	partial	partial	Generated, Object, explicit object transforms and UV. Diced surfaces need captured Generated data	Instancer inputs, changing referenced transforms, Camera, Window, Reflection and Normal are limited	hsr_material_fields
 ShaderNodeTexEnvironment	context	context	context	World equirectangular image and supported rotation mapping	No mirror ball or arbitrary environment graph	world_export
-ShaderNodeTexGabor	absent	absent	absent	2D and 3D procedural Gabor	No matching procedural field	-
+ShaderNodeTexGabor	absent	absent	mapped	2D and 3D Gabor, frequency, anisotropy, orientation, Value, Phase and Intensity	Paired RGB. A zero direction uses the default orientation and a pole uses zero azimuth.	hsr_patterns
 ShaderNodeTexGradient	mapped	mapped	mapped	Gradient types with generated or supplied coordinates	Depends on local coordinate availability	hsr_material_fields
 ShaderNodeTexIES	context	context	context	One IES profile on a point or spot light	Other light types or multiple profiles trigger a diagnostic	light_export
 ShaderNodeTexImage	partial	partial	partial	Color and Alpha, linear, closest, cubic, CLIP, projection and named UVs	Animated and tiled sources and unsupported color spaces are guarded	hsr_uv_layers hsr_uv_projection
 ShaderNodeTexMagic	absent	absent	mapped	Color and Fac, turbulence depth, scale and distortion	Paired RGB field with integer depth from 0 to 10	hsr_patterns
 ShaderNodeTexNoise	mapped	mapped	mapped	1D through 4D, Color and Fac, fractal inputs and distortion	Paired noise_texture field required for this range	hsr_material_fields
 ShaderNodeTexSky	absent	absent	absent	Sky model, atmospheric and solar parameters	No procedural sky mapping in the world branch	-
-ShaderNodeTexVoronoi	absent	absent	absent	Dimensions, feature, distance metric, fractal controls and normalization	No matching Voronoi field	!material_eval
+ShaderNodeTexVoronoi	absent	absent	mapped	1D to 4D, five features, four metrics, fractal controls and normalization	Paired RGB. Positive Minkowski exponent. Position and edge require nonzero octave frequency. Linked zero frequencies skip the undefined scaled coordinates.	hsr_patterns
 ShaderNodeTexWave	absent	absent	mapped	Color and Fac, bands or rings, directions, profiles, phase, distortion, detail, roughness and scale	Paired RGB field with detail from 0 to 15	hsr_patterns
 ShaderNodeTexWhiteNoise	mapped	mapped	mapped	1D through 4D vector and W, Value and Color	Requires paired hash implementation	hsr_material_fields
 ShaderNodeUVAlongStroke	absent	absent	absent	Freestyle stroke UV and tips	No line-style export	-

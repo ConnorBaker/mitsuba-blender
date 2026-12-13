@@ -514,6 +514,13 @@ def test_muted_link_is_unlinked(export_ctx, ev, tree, probe):
     assert constant(result) == 0.75
 
 
+@pytest.fixture
+def without_voronoi_converter(ev, monkeypatch):
+    """Test a missing route even when the paired Voronoi field is installed."""
+    monkeypatch.delitem(ev._texture_converters, 'TEX_VORONOI')
+
+
+@pytest.mark.usefixtures('without_voronoi_converter')
 def test_unsupported_node(export_ctx, ev, tree, probe):
     node = tree.nodes.new('ShaderNodeTexVoronoi')
     result = fold_color(export_ctx, ev, tree, probe, node.outputs['Color'])
@@ -523,6 +530,7 @@ def test_unsupported_node(export_ctx, ev, tree, probe):
     assert 'Color' in result.reason
 
 
+@pytest.mark.usefixtures('without_voronoi_converter')
 def test_unsupported_node_inside_fold(export_ctx, ev, tree, probe):
     noise = tree.nodes.new('ShaderNodeTexVoronoi')
     add = math_node(tree, 'ADD', 0.0, 1.0)
@@ -570,6 +578,7 @@ def test_texture_converter_error_is_unsupported(export_ctx, ev, tree, probe,
     assert result.reason == 'checker says no'
 
 
+@pytest.mark.usefixtures('without_voronoi_converter')
 def test_eval_float_returns_default_on_unsupported(export_ctx, ev, tree, probe, mi_addon):
     ctx_module = importlib.import_module(
         f'{mi_addon}.io.exporter.export_context')
@@ -694,6 +703,7 @@ def test_nested_groups(export_ctx, ev, tree, probe):
     assert constant(result) == 9.0
 
 
+@pytest.mark.usefixtures('without_voronoi_converter')
 def test_group_unsupported_node_inside(export_ctx, ev, tree, probe):
     '''An unsupported node inside a group is reported as unsupported --
     not as "GROUP is not supported".'''
