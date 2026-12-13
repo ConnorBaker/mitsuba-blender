@@ -22,18 +22,17 @@ FORK's implementation while this package's seven EXCLUSIVE names --
 combine_xyz, constant_vector, mix, separate_color, separate_xyz, tex_noise,
 vect_math -- resolved not at all.
 
-These tests run on two SCALAR variants on purpose. The variant question is the
-same between any two, the fork registers nothing under either (it guards on
-`not variant().startswith('scalar')`), so a name that resolves here resolves
-because THIS package put it there and for no other reason -- and the suite does
-not need a GPU.
+The scalar RGB registry isolates names installed by the add-on. Switch to
+CUDA spectral to exercise the actual registration callback. The paired
+renderer also registers some names there, so the injected failure uses
+tex_noise, which is owned only by this add-on.
 """
 
 import pytest
 
 pytestmark = pytest.mark.usefixtures('scalar_plugin_metadata')
 
-SECOND_VARIANT = 'scalar_spectral_polarized'
+SECOND_VARIANT = 'cuda_ad_spectral'
 
 
 def _plugins(mi_addon):
@@ -51,8 +50,7 @@ def variant_restored(mi_addon):
     on the success path is not tidiness; it is the case these tests provoke.
     """
     import mitsuba as mi
-    if SECOND_VARIANT not in mi.variants():
-        pytest.skip(f'{SECOND_VARIANT} is not built into this Mitsuba')
+    assert SECOND_VARIANT in mi.variants()
     start = mi.variant()
     try:
         yield
@@ -214,12 +212,13 @@ def test_unregister_takes_the_callback_back(mi_addon):
 
 
 def test_noise_wraps_at_32_bits(mi_addon):
-    """Scalar integers must give the same result as the UInt32 JIT program."""
+    """The CUDA UInt32 program must reproduce the reference noise sample."""
     import mitsuba as mi
     import drjit as dr
+    from bl_ext.user_default.mitsuba_blender.backend import activate_cuda
 
-    assert mi.variant() == 'scalar_rgb'
+    activate_cuda()
     noise = mi.load_dict({'type': 'tex_noise'})
     si = dr.zeros(mi.SurfaceInteraction3f)
     si.p = mi.Point3f(.12, .36, .51)
-    assert noise.eval_1(si) == pytest.approx(0.58324938, abs=2e-6)
+    dr.assert_allclose(noise.eval_1(si), 0.58324938, atol=2e-6, rtol=0.)

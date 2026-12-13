@@ -218,17 +218,18 @@ def test_materialx_image_snapshot_and_xml(hsr_cuda_scene, tmp_path, monkeypatch)
     np.testing.assert_allclose(direct, xml, atol=1e-5)
 
 
-def test_spectral_surface_guard(hsr_cuda_scene, tmp_path):
-    import mitsuba as mi
+@pytest.mark.parametrize('variant', ['cuda_ad_spectral', 'cuda_ad_spectral_polarized'])
+def test_spectral_surface_guard(hsr_cuda_scene, tmp_path, variant):
+    from bl_ext.user_default.mitsuba_blender.backend import activate_cuda
 
     exporter, scene = hsr_cuda_scene
     _surface(scene)
-    mi.set_variant('cuda_ad_spectral')
     try:
+        activate_cuda(variant)
         with pytest.raises(exporter.export_context.ExportLoss, match='RGB'):
             _export(exporter, tmp_path)
     finally:
-        mi.set_variant('cuda_ad_rgb')
+        activate_cuda()
 
 
 def test_inactive_lobes_are_ignored(hsr_cuda_scene, tmp_path):
