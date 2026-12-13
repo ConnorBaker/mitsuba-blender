@@ -102,6 +102,15 @@ def particle_material(export_ctx, b_object, settings):
     return default_bsdf_id(export_ctx), None
 
 
+def show_surface(ctx, inst):
+    """Cycles evaluates the instancer and its strands independently."""
+    if not ribbons.enabled(ctx, inst.object):
+        return True
+    if ctx.deg.mode == 'RENDER':
+        return inst.show_self
+    return inst.object.show_instancer_for_render
+
+
 def export_hair(export_ctx, deg_instance):
     '''Add one shape per hair particle system of the object.
 
@@ -110,10 +119,26 @@ def export_hair(export_ctx, deg_instance):
     depsgraph instances of the drawn object.
     '''
     b_object = deg_instance.object
+    paired = ribbons.enabled(export_ctx, b_object)
+    if deg_instance.is_instance and not paired:
+        return
+    if paired:
+        if not deg_instance.show_particles:
+            return
+        modifiers = {mod.particle_system.as_pointer(): mod for mod in b_object.modifiers
+                     if mod.type == 'PARTICLE_SYSTEM' and mod.particle_system is not None}
     for psys in b_object.particle_systems:
         settings = psys.settings
         if settings.type != 'HAIR' or settings.render_type != 'PATH':
             continue
+        if paired:
+            mod = modifiers.get(psys.as_pointer())
+            if mod is None or not mod.show_render:
+                continue
+            if export_ctx.deg.mode != 'RENDER' and not mod.show_viewport:
+                export_ctx.scene_loss('ribbon_viewport', 'A render-only hair modifier needs '
+                                      'the render dependency graph. Omitting these strands.')
+                continue
         if not psys.particles and not psys.child_particles:
             continue
 
@@ -127,10 +152,16 @@ def export_hair(export_ctx, deg_instance):
 
         name = bpy.path.clean_name(
             f'{b_object.name_full}-{psys.name}')
-        ribbon = ribbons.options(export_ctx, b_object, psys, emitter)
+        ribbon = ribbons.options(export_ctx, deg_instance, psys, emitter) if paired else None
         if ribbon:
             steps, scale, render = ribbon
-            points, offsets = ribbons.collect(export_ctx, b_object, psys, scale, render)
+            placement = deg_instance.matrix_world if deg_instance.is_instance else None
+            points, offsets = ribbons.collect(export_ctx, b_object, psys, scale, render,
+                                             placement=placement)
+            if deg_instance.is_instance:
+                name += f'-instance-{export_ctx.curves_count}'
+        elif deg_instance.is_instance:
+            continue
         else:
             points, offsets = collect_curves(export_ctx, psys, b_object)
         written = len(offsets) - 1
@@ -158,7 +189,7 @@ def export_hair(export_ctx, deg_instance):
         }
         if ribbon:
             entry['steps'] = steps
-            ribbons.attach_coordinates(export_ctx, b_object, bsdf_id, entry)
+            ribbons.attach_coordinates(export_ctx, b_object, bsdf_id, entry, deg_instance.matrix_world)
         if emitter is not None:
             entry['emitter'] = emitter
         if visibility != 'all':

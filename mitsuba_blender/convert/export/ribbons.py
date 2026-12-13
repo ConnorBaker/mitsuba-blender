@@ -5,7 +5,14 @@ from itertools import chain
 import numpy as np
 
 
-def attach_coordinates(ctx, obj, bsdf, entry):
+def enabled(ctx, obj):
+    return (ctx.use_cycles_surface and ctx.deg is not None and len(obj.particle_systems) > 0
+            and ctx.deg.scene_eval.cycles_curves.shape == 'RIBBONS'
+            and any(p.settings.type == 'HAIR' and p.settings.render_type == 'PATH'
+                    for p in obj.particle_systems))
+
+
+def attach_coordinates(ctx, obj, bsdf, entry, placement):
     """Give procedural shaders the same attribute names as the source mesh."""
     import mitsuba as mi
     from .materials import coordinates
@@ -15,7 +22,7 @@ def attach_coordinates(ctx, obj, bsdf, entry):
     if used - {generated, local}:
         ctx.scene_loss('ribbon_attributes', 'This hair material needs unavailable mesh attributes.')
     if used & {generated, local}:
-        entry['to_object'] = ctx.transform_matrix(obj.matrix_world).inverse()
+        entry['to_object'] = ctx.transform_matrix(placement).inverse()
     if generated in used:
         scale, offset = coordinates._texture_space(obj.data)
         entry['generated_scale'] = mi.ScalarVector3f(*map(float, scale))
@@ -32,23 +39,22 @@ def _uniform_scale(matrix):
     return float(np.sqrt(scale_squared))
 
 
-def options(ctx, obj, psys, emitter):
+def options(ctx, inst, psys, emitter):
     """Use the paired path only on a backend that supports this geometry."""
     import mitsuba as mi
 
-    if ctx.deg is None or not ctx.use_cycles_surface:
-        return None
     curves = ctx.deg.scene_eval.cycles_curves
-    if curves.shape != 'RIBBONS':
-        return None
+    fallback = ('Omitting this hair instance.' if inst.is_instance else
+                'Using round linear strands.')
     if (not (mi.variant() or '').startswith('cuda_') or
             mi.PluginManager.instance().plugin_type('ribboncurve') != mi.ObjectType.Shape):
-        ctx.scene_loss('ribbon_backend', 'This backend lacks ribboncurve. Using round linear strands.')
+        ctx.scene_loss('ribbon_backend', 'This backend lacks ribboncurve. ' + fallback)
         return None
-    scale = _uniform_scale(obj.matrix_world)
-    if scale is None or emitter is not None:
+    scale = _uniform_scale(inst.matrix_world)
+    if (scale is None or emitter is not None
+            or (inst.is_instance and _uniform_scale(inst.object.matrix_world) is None)):
         ctx.scene_loss('ribbon_geometry', 'Nonuniform scales and mesh emitters are unsupported '
-                      'on hair ribbons. Using round linear strands.')
+                      'on hair ribbons. ' + fallback)
         return None
     render = ctx.deg.mode == 'RENDER'
     settings = psys.settings
@@ -85,7 +91,7 @@ def _radii(points, settings, scale):
     return radius
 
 
-def collect(ctx, obj, psys, scale, render):
+def collect(ctx, obj, psys, scale, render, *, placement=None):
     settings = psys.settings
     parents, children = len(psys.particles), len(psys.child_particles)
     if not render:
@@ -102,7 +108,12 @@ def collect(ctx, obj, psys, scale, render):
         raise ValueError('The hair system exceeds the packed curve index range.')
 
     points = np.empty((count, keys, 4), dtype=np.float32)
-    axis = np.asarray(ctx.axis_mat, dtype=np.float32)
+    matrix = ctx.axis_mat
+    if placement is not None:
+        # RNA returns the source object's world-space cache even on a
+        # collection instance. Place it once, including reflected copies.
+        matrix = matrix @ placement @ obj.matrix_world.inverted()
+    axis = np.asarray(matrix, dtype=np.float32)
     start = 0
     # RNA supplies individual world positions. Vectorize length and radius
     # calculations over batches without retaining millions of Python vectors.
@@ -121,7 +132,8 @@ def collect(ctx, obj, psys, scale, render):
             for row in np.flatnonzero(suffix):
                 if suffix[row] != keys:
                     xyz[row, -suffix[row]:] = xyz[row, -suffix[row] - 1]
-        xyz = xyz[np.any(xyz != xyz[:, :1], axis=(1, 2))]
+        # Keep zero-length curves so strand indices match the Cycles cache.
+        # A strip with coincident keys has zero area and cannot be hit.
         chunk = points[start:start + len(xyz)]
         chunk[:, :, :3] = xyz @ axis[:3, :3].T + axis[:3, 3]
         chunk[:, :, 3] = _radii(xyz, settings, scale)

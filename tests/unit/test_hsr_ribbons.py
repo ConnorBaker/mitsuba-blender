@@ -68,6 +68,65 @@ def test_linear_control(hsr_cuda_scene, tmp_path, paired, kind):
     assert len(_nodes(converter, 'linearcurve')) == 1 and not _nodes(converter, 'ribboncurve')
 
 
+@pytest.mark.parametrize('show_emitter,show_paths', [(False, True), (True, False)])
+def test_emitter_and_hair_visibility(hsr_cuda_scene, tmp_path, show_emitter, show_paths):
+    exporter, scene = hsr_cuda_scene
+    _hair(scene, 'NONE')
+    obj = bpy.data.objects['Cube']
+    obj.show_instancer_for_render = show_emitter
+    obj.show_instancer_for_viewport = not show_emitter
+    mod, = [m for m in obj.modifiers if m.type == 'PARTICLE_SYSTEM']
+    mod.show_render = show_paths
+    converter = exporter.SceneConverter(render=False, fail_on_scene_loss=True, use_cycles_surface=True)
+    _export(exporter, tmp_path, converter=converter)
+    assert bool(_nodes(converter, 'packed')) == show_emitter
+    assert bool(_nodes(converter, 'ribboncurve')) == show_paths
+
+
+def test_mirrored_hair_instance(hsr_cuda_scene, tmp_path):
+    """The particle cache is in the original placement even for collection copies."""
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    _hair(scene, 'NONE')
+    obj = bpy.data.objects['Cube']
+    obj.location = (1., 2., 3.)
+    obj.rotation_euler = (.2, -.3, .1)
+    obj.show_instancer_for_render = False
+    collection = bpy.data.collections.new('Strand collection')
+    scene.collection.children.link(collection)
+    collection.objects.link(obj)
+    for parent in tuple(obj.users_collection):
+        if parent != collection:
+            parent.objects.unlink(obj)
+    copy = bpy.data.objects.new('Strand copy', None)
+    copy.instance_type = 'COLLECTION'
+    copy.instance_collection = collection
+    copy.scale = (-3., 3., 3.)
+    copy.location = (20., -3., 5.)
+    copy.rotation_euler = (.2, -.1, .5)
+    scene.collection.objects.link(copy)
+    converter = exporter.SceneConverter(render=False, fail_on_scene_loss=True, use_cycles_surface=True)
+    converter.export_ctx.export_ids = True
+    _export(exporter, tmp_path, converter=converter)
+    assert not _nodes(converter, 'packed', 'instance', 'shapegroup')
+    paths = []
+    for shape in _nodes(converter, 'ribboncurve'):
+        packed = mi.PackedFile.open(str(tmp_path / shape['filename']))
+        entry = packed.entry(shape['index'])
+        assert entry.read(4) == b'CURV' and entry.read_uint32() == 1
+        n, m = entry.read_uint32(), entry.read_uint32()
+        assert (n, m) == (6, 30)
+        entry.read_array(4 * (n + 1))
+        paths.append(np.frombuffer(entry.read_array(16 * m), dtype='<f4').reshape(-1, 4))
+    base, placed = sorted(paths, key=lambda p: p[0, 3])
+    axis = np.asarray(converter.export_ctx.axis_mat)
+    transform = axis @ np.asarray(copy.matrix_world) @ np.linalg.inv(axis)
+    expected = base[:, :3] @ transform[:3, :3].T + transform[:3, 3]
+    np.testing.assert_allclose(placed[:, :3], expected, atol=1e-5)
+    np.testing.assert_allclose(placed[:, 3], base[:, 3] * 3., atol=2e-7)
+
+
 def test_generated_noise_uses_strand_roots(hsr_cuda_scene, tmp_path):
     import drjit as dr
     import mitsuba as mi
