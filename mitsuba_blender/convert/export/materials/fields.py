@@ -35,11 +35,56 @@ def _procedural_coordinate(ctx, ref):
     return vector(ctx, socket, ref.stack)
 
 
+def _matrix(source, destination):
+    import math
+    from mitsuba import ScalarTransform4f
+    try:
+        transform = destination.inverted() @ source
+        transform.inverted()
+    except ValueError as exc:
+        raise ConversionError('Shader coordinates require nonsingular transforms.') from exc
+    if not all(math.isfinite(item) for row in transform for item in row):
+        raise ConversionError('Nonfinite shader transform.')
+    return ScalarTransform4f([list(row) for row in transform])
+
+
+@texture_converter('CAMERA')
+def convert_camera_data(ctx, ref, output):
+    _require('blender_transform')
+    if ctx.bindings.obj is None:
+        raise ConversionError('Camera Data requires a surface shading position.')
+    if output.name not in ('Camera', 'View Vector', 'View Z Depth', 'View Distance'):
+        raise ConversionError(f'Unsupported Camera Data channel {output.name!r}.')
+    # Camera quantities use the optical pose, before crop, shift and lens fit.
+    camera = ctx.axis_mat @ ctx.bindings.frame('CAMERA')
+    return {'type': 'blender_transform', 'channel': output.name,
+            'transform': _matrix(ctx.bindings.frame('WORLD'), camera)}
+
+
+@texture_converter('VECT_TRANSFORM')
+def convert_vector_transform(ctx, ref, output):
+    _require('blender_transform')
+    node = ref.node
+    src, dst = node.convert_from, node.convert_to
+    if 'LIGHT' in (src, dst):
+        raise ConversionError('Vector Transform cannot bind a per-light frame.')
+    if src == dst:
+        # Cycles bypasses even normal normalization in this case.
+        return vector(ctx, node.inputs['Vector'], ref.stack)
+    if node.vector_type not in ('NORMAL', 'POINT', 'VECTOR'):
+        raise ConversionError(f'Unsupported Vector Transform type {node.vector_type!r}.')
+    return {'type': 'blender_transform', 'channel': node.vector_type,
+            'transform': _matrix(ctx.bindings.frame(src), ctx.bindings.frame(dst)),
+            'vector': vector(ctx, node.inputs['Vector'], ref.stack)}
+
+
 @texture_converter('TEX_COORD', 'UVMAP')
 def convert_coordinate(ctx, ref, output):
     node = ref.node
     if getattr(node, 'from_instancer', False):
         raise ConversionError(f'Node "{node.name}" needs coordinates from its instancer.')
+    if output.name == 'Camera':
+        return convert_camera_data(ctx, ref, output)
     if node.type == 'UVMAP' or output.name == 'UV':
         if node.type == 'UVMAP' and node.uv_map:
             return {'type': 'blender_uv', 'uv_set': coordinates.uv_attribute(node.uv_map)}

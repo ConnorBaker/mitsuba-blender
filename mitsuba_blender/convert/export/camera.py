@@ -372,6 +372,8 @@ def export_camera(export_ctx, camera_instance, b_scene):
         export_ctx.log(f'Failed to export camera "{b_camera.name_full}": '
                        f'{e}. Skipping it.', 'WARN')
         return
+    if hasattr(export_ctx, 'bindings'):
+        export_ctx.bindings.record_camera(export_ctx, camera_instance)
     if hasattr(export_ctx, 'medium_integrator'):
         from . import media
         media.sensor(export_ctx, params, camera_instance)

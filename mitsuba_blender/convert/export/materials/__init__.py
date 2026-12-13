@@ -226,7 +226,7 @@ def convert_material(export_ctx, b_mat):
                     'reflectance': export_ctx.spectrum(b_mat.diffuse_color),
                 },
             }, 'emitter': None}
-        medium_handled = material_id(b_mat) in getattr(export_ctx, 'volume_materials', {})
+        medium_handled = material_id(b_mat, export_ctx) in getattr(export_ctx, 'volume_materials', {})
         ref = surface_ref(b_mat, medium_handled=medium_handled)
         if ref is None:
             if medium_handled:
@@ -293,7 +293,7 @@ def export_material(export_ctx, b_mat):
     material name.'''
     if b_mat is None:
         return
-    mat_id = material_id(b_mat)
+    mat_id = material_id(b_mat, export_ctx)
     if export_ctx.data_get(mat_id) is not None \
             or mat_id in export_ctx.exported_mats:
         return

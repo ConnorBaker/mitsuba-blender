@@ -17,6 +17,7 @@ import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 from ._identity import material_id
+from ._placement import material_scope
 
 from .. import ConversionError
 from ...compat import uses_nodes
@@ -282,10 +283,11 @@ def material(ctx, owner):
     socket = volume_socket(owner)
     if socket is None:
         return
-    key = material_id(owner)
+    key = material_id(owner, ctx)
     if key in ctx.volume_materials:
         return
-    params = homogeneous(ctx, socket) if ctx.use_volumes else None
+    with material_scope(ctx, owner):
+        params = homogeneous(ctx, socket) if ctx.use_volumes else None
     ctx.volume_materials[key] = _store(ctx, params) if params is not None else None
 
 

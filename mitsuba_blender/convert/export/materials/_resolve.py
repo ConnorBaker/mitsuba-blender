@@ -338,6 +338,12 @@ def resolve(export_ctx, socket, stack=()):
             f'Node "{node.name}" requires per-light evaluation or shadow queries. '
             'A static texture cannot reproduce its interaction with scene lights.')
     ref = NodeRef(node, stack)
+    if node.type == 'OBJECT_INFO' and getattr(export_ctx, 'bindings', None) is not None:
+        try:
+            return Constant(export_ctx.bindings.info(source.name), source.type)
+        except ConversionError as exc:
+            export_ctx.scene_loss('object_info', str(exc))
+            return Constant(_get_object_info(ref, source), source.type)
     if node.type == 'LIGHT_PATH':
         from .visibility import event_field
         params = event_field(export_ctx, source.name)
@@ -551,14 +557,7 @@ def _get_value(ref, out_socket):
     return float(node.outputs['Value'].default_value)
 
 def _get_object_info(ref, out_socket):
-    # TODO: every output here depends on which object (and which instance
-    # of it) is being shaded. A Mitsuba texture is evaluated from a
-    # SurfaceInteraction, which carries no per-instance identity, so none
-    # of these can be reproduced yet. Until instance data is available
-    # (https://github.com/mitsuba-renderer/mitsuba3/pull/1885), Random
-    # takes its expected value: Cycles draws it uniformly from [0, 1), and
-    # materials use it to pick a colour or roughness from a ramp, where
-    # the end of the ramp is a worse stand-in than its middle.
+    # Used only after reporting the missing placement explicitly.
     if out_socket.name == 'Random':
         return 0.5
     if out_socket.type == 'VALUE':

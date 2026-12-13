@@ -11,6 +11,7 @@ import numpy as np
 from . import ray_visibility, sanitize_attribute_name
 from . import media
 from ._identity import material_id
+from ._placement import material_scope
 
 
 def read_attribute(b_mesh, name, prop, dtype, size, legacy=None):
@@ -238,8 +239,9 @@ DEFAULT_BSDF = {
 def material_refs(export_ctx, b_mat):
     '''Export the material if needed; return (bsdf_id, emitter_dict or None).'''
     from .materials import export_material
-    mat_id = material_id(b_mat)
-    export_material(export_ctx, b_mat)
+    mat_id = material_id(b_mat, export_ctx)
+    with material_scope(export_ctx, b_mat):
+        export_material(export_ctx, b_mat)
     mixed = export_ctx.exported_mats.get(mat_id)
     if mixed is not None:
         return mixed['bsdf'], mixed['emitter']
@@ -289,7 +291,7 @@ class GeometryExporter:
 
     def instance_key(self, deg_instance):
         b_object = deg_instance.object
-        materials = tuple(mat.original.session_uid if mat else None
+        materials = tuple(material_id(mat, self.export_ctx) if mat else None
                           for mat in self.materials(b_object))
         # The visibility class ends up on the shapes of the group, so
         # objects with different flags cannot share one

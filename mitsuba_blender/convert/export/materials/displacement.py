@@ -17,6 +17,7 @@ normals.
 '''
 from ... import ConversionError
 from .._identity import material_id
+from .._placement import material_scope
 from ....compat import uses_nodes
 from ._resolve import eval_float, scalar_from_socket, trace_source
 
@@ -36,9 +37,10 @@ def material_displacement(export_ctx, b_mat):
             or not uses_nodes(b_mat):
         return None
     cache = export_ctx.displacements
-    key = material_id(b_mat)
+    key = material_id(b_mat, export_ctx)
     if key not in cache:
-        cache[key] = _convert(export_ctx, b_mat)
+        with material_scope(export_ctx, b_mat):
+            cache[key] = _convert(export_ctx, b_mat)
     return cache[key]
 
 

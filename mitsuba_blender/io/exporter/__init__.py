@@ -5,6 +5,7 @@ from ...convert.export import camera, hair, lights, media, mesh, world
 from ...convert.export.region import RenderRegion
 from ...convert.export.integrator import convert_integrator
 from ...convert.export.motion import sample_motion
+from ...convert.export._placement import Bindings
 
 
 def _render_visible_objects(b_scene):
@@ -103,6 +104,7 @@ class SceneConverter:
         """
         ctx = self.export_ctx
         ctx.begin_conversion(depsgraph, render_engine is not None, self.fail_on_scene_loss)
+        ctx.bindings = Bindings()
         ctx.uses_ambient_occlusion = False
         # A zero-area crop cannot describe any valid film.
         RenderRegion.from_render(depsgraph.scene.render)
@@ -209,7 +211,8 @@ class SceneConverter:
                 if evaluated_obj.is_shadow_catcher:
                     ctx.scene_loss('shadow_catcher', f'Shadow catcher "{evaluated_obj.name}" '
                                    'cannot be rendered as ordinary geometry.')
-                geometry.count_instance(object_instance)
+                with ctx.bindings.object_scope(ctx, object_instance):
+                    geometry.count_instance(object_instance)
             elif object_type == 'CAMERA':
                 # When rendering inside blender, export only the active camera
                 render = self.export_ctx.render
@@ -239,13 +242,11 @@ class SceneConverter:
                 if ctx.use_volumes:
                     media.export_grid(ctx, object_instance)
             elif object_instance.object.type in {'MESH', 'FONT', 'SURFACE', 'META'}:
-                if layer.use_solid:
-                    geometry.export_instance(object_instance)
-                # Hair belongs to the object rather than to its mesh data, so
-                # it is written once for the object itself and not for the
-                # copies an instancer places
-                if layer.use_strand and not object_instance.is_instance:
-                    hair.export_hair(self.export_ctx, object_instance)
+                with ctx.bindings.object_scope(ctx, object_instance):
+                    if layer.use_solid:
+                        geometry.export_instance(object_instance)
+                    if layer.use_strand and not object_instance.is_instance:
+                        hair.export_hair(self.export_ctx, object_instance)
         final.finish()
 
     def _skip_instance(self, object_instance, use_selection, log=True):
