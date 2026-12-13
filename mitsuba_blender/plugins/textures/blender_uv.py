@@ -1,0 +1,34 @@
+"""Read Blender's unflipped UVs without rounding them through 1 - (1 - v)."""
+
+
+def register(mi, dr):
+    from ._compat import texture_api
+    base, _ = texture_api(mi)
+
+    class BlenderUV(base):
+        def __init__(self, props):
+            super().__init__(props)
+
+        def eval_3(self, si, active=True):
+            return mi.Color3f(si.uv.x, si.uv.y, 0.0)
+
+        if hasattr(mi, 'Texture'):
+            def eval(self, si, active=True):
+                return mi.UnpolarizedSpectrum(self.eval_3(si, active))
+
+        def eval_1(self, si, active=True):
+            return (si.uv.x + si.uv.y) / 3.0
+
+        def mean(self):
+            return 1.0 / 3.0
+
+        def is_spatially_varying(self):
+            return True
+
+        def to_string(self):
+            return 'BlenderUV[]'
+
+    if hasattr(mi, 'Texture'):
+        mi.register_texture('blender_uv', BlenderUV)
+    else:
+        mi.register_field('blender_uv', BlenderUV)

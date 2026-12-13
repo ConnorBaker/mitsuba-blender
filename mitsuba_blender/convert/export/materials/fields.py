@@ -1,0 +1,136 @@
+"""Lower Blender procedural nodes to the paired Mitsuba Field plugins."""
+
+from ... import ConversionError
+from . import texture_converter
+from . import coordinates
+from ._resolve import eval_color, eval_float, eval_vector, trace_source
+
+
+def available(name):
+    import mitsuba as mi
+    return (hasattr(mi.ObjectType, 'Field') and mi.is_rgb and not mi.is_polarized and
+            mi.PluginManager.instance().plugin_type(name) == mi.ObjectType.Field)
+
+
+def _require(name):
+    if not available(name):
+        raise ConversionError(f'The {name} Field requires the paired JIT RGB renderer.')
+
+
+def vector(ctx, socket, stack):
+    """Encode a constant as raw, unbounded RGB for get_unbounded_texture."""
+    value = eval_vector(ctx, socket, stack=stack)
+    return value if isinstance(value, dict) else ctx.spectrum(value)
+
+
+def _procedural_coordinate(ctx, ref):
+    socket = ref.node.inputs['Vector']
+    # A coordinate default applies only to the texture node's own socket.
+    # An unconnected group input routed to it has its own authored value.
+    source, terminal, _ = trace_source(socket, ref.stack)
+    if source is None and terminal == socket:
+        _require('texture_coordinate')
+        return coordinates.local_coordinate(generated=True)
+    return vector(ctx, socket, ref.stack)
+
+
+@texture_converter('TEX_COORD', 'UVMAP')
+def convert_coordinate(ctx, ref, output):
+    node = ref.node
+    if getattr(node, 'from_instancer', False):
+        raise ConversionError(f'Node "{node.name}" needs coordinates from its instancer.')
+    if node.type == 'UVMAP' or output.name == 'UV':
+        if node.type == 'UVMAP' and node.uv_map:
+            ctx.scene_loss('image_uv_layer', f'UV Map "{node.name}" selects '
+                           f'"{node.uv_map}". Using the active render UV map.')
+        return {'type': 'blender_uv'}
+    _require('texture_coordinate')
+    if output.name == 'Generated':
+        return coordinates.local_coordinate(generated=True)
+    if output.name == 'Object':
+        if node.object is None:
+            return coordinates.local_coordinate(generated=False)
+        obj = node.object.evaluated_get(ctx.deg)
+        if ctx.motion and (obj.animation_data or obj.parent or obj.constraints):
+            ctx.scene_loss('texture_coordinate_motion',
+                           f'Texture Coordinate "{node.name}" freezes the transform of "{obj.name}".')
+        transform = ctx.transform_matrix(obj.matrix_world)
+        if abs(obj.matrix_world.determinant()) < 1e-12:
+            raise ConversionError(f'Texture Coordinate object "{obj.name}" has a singular transform.')
+        return {'type': 'texture_coordinate', 'channel': 'Object',
+                'to_object': transform.inverse()}
+    raise ConversionError(f'Unsupported Texture Coordinate output "{output.name}".')
+
+
+@texture_converter('MAPPING')
+def convert_mapping(ctx, ref, output):
+    _require('mapping')
+    node = ref.node
+    params = {'type': 'mapping', 'vector_type': node.vector_type}
+    for name in ('Vector', 'Location', 'Rotation', 'Scale'):
+        if name == 'Location' and node.vector_type not in ('POINT', 'TEXTURE'):
+            continue
+        params[name.lower()] = vector(ctx, node.inputs[name], ref.stack)
+    return params
+
+
+@texture_converter('TEX_GRADIENT')
+def convert_gradient(ctx, ref, output):
+    _require('gradient')
+    return {'type': 'gradient', 'gradient_type': ref.node.gradient_type,
+            'vector': _procedural_coordinate(ctx, ref)}
+
+
+@texture_converter('TEX_WHITE_NOISE')
+def convert_noise(ctx, ref, output):
+    node = ref.node
+    white = node.type == 'TEX_WHITE_NOISE'
+    name = 'white_noise' if white else 'noise_texture'
+    _require(name)
+    dims = int(node.noise_dimensions[0])
+    params = {'type': name, 'dimensions': dims,
+              'channel': 'color' if output.name == 'Color' else 'fac'}
+    if dims != 1:
+        params['vector'] = _procedural_coordinate(ctx, ref)
+    if dims in (1, 4):
+        params['w'] = eval_float(ctx, node.inputs['W'], stack=ref.stack)
+    if not white:
+        params['noise_type'] = getattr(node, 'noise_type', 'FBM')
+        params['normalize'] = bool(node.normalize)
+        for name in ('Scale', 'Detail', 'Roughness', 'Lacunarity',
+                     'Offset', 'Gain', 'Distortion'):
+            socket = node.inputs.get(name)
+            if socket is not None and socket.enabled:
+                params[name.lower()] = eval_float(ctx, socket, stack=ref.stack)
+    return params
+
+
+@texture_converter('LAYER_WEIGHT')
+def convert_layer_weight(ctx, ref, output):
+    _require('layer_weight')
+    if ref.node.inputs['Normal'].is_linked:
+        raise ConversionError('Layer Weight with a custom normal needs a different shading frame.')
+    return {'type': 'layer_weight', 'weight_type': output.name.upper(),
+            'blend': eval_float(ctx, ref.node.inputs['Blend'], stack=ref.stack)}
+
+
+@texture_converter('AMBIENT_OCCLUSION')
+def convert_occlusion(ctx, ref, output):
+    _require('ambient_occlusion')
+    node = ref.node
+    if node.only_local or node.inputs['Normal'].is_linked:
+        raise ConversionError('Ambient Occlusion requires global tracing around the shading normal.')
+    result = {'type': 'ambient_occlusion', 'channel': output.name,
+              'samples': int(node.samples), 'inside': bool(node.inside),
+              'distance': eval_float(ctx, node.inputs['Distance'], stack=ref.stack)}
+    if output.name == 'Color':
+        result['color'] = eval_color(ctx, node.inputs['Color'], stack=ref.stack)
+    ctx.uses_ambient_occlusion = True
+    return result
+
+
+def geometry(ctx, output):
+    _require('blender_geometry')
+    from mitsuba import ScalarTransform4f
+    return {'type': 'blender_geometry', 'channel': output.name,
+            'to_blender': ScalarTransform4f([list(row) for row in ctx.axis_mat.inverted()])}

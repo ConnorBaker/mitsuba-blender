@@ -1,0 +1,110 @@
+"""Keep procedural coordinates local to the mesh across reuse and instancing."""
+
+import numpy as np
+
+from ... import ConversionError
+
+_GENERATED = 'vertex_hsr_generated'
+_OBJECT = 'vertex_hsr_object'
+
+
+def local_coordinate(generated):
+    # The paired texture_coordinate Field reads a float3 mesh attribute.
+    # Object uses the same barycentric interpolation, without texspace scaling.
+    return {'type': 'texture_coordinate', 'channel': 'Generated',
+            'generated_attribute': _GENERATED if generated else _OBJECT}
+
+
+def _attributes(params, ctx, seen):
+    if not isinstance(params, dict) or id(params) in seen:
+        return
+    seen.add(id(params))
+    if params.get('type') == 'ref':
+        yield from _attributes(ctx.data_get(params['id']), ctx, seen)
+    elif params.get('type') == 'texture_coordinate' and params['channel'] == 'Generated':
+        yield params['generated_attribute']
+    elif params.get('type') == 'mesh_attribute':
+        yield params['name']
+    else:
+        for child in params.values():
+            yield from _attributes(child, ctx, seen)
+
+
+def _texture_space(mesh):
+    # See Cycles mesh_texture_space and attr_create_generated. An axis
+    # without extent has Generated coordinate 0.5 everywhere.
+    location = np.asarray(mesh.texspace_location[:], dtype=np.float32)
+    size = np.asarray(mesh.texspace_size[:], dtype=np.float32)
+    scale = np.divide(.5, size, out=np.zeros_like(size), where=size != 0)
+    return scale, np.float32(.5) - location * scale
+
+
+def attach_coordinates(ctx, mesh, data, parts):
+    """Supply only the attributes used by active materials on this mesh."""
+    requested = set()
+    emitters = {}
+    for name, bsdf, emitter, _, _ in parts:
+        requested.update(_attributes(ctx.data_get(bsdf), ctx, set()))
+        if emitter:
+            attrs = set(_attributes(emitter, ctx, set()))
+            if attrs:
+                emitters[name] = attrs
+    if not requested and not emitters:
+        return parts
+    available = {'vertex_' + name for name, _ in data.colors}
+    for attr in sorted(requested - {_GENERATED, _OBJECT} - available):
+        # Loading a graph referencing a nonexistent attribute would fail
+        # during shading. Replacing it requires a per-mesh shader variant.
+        raise ConversionError(f'Mesh "{mesh.name}" has no attribute "{attr}".')
+    scale, offset = _texture_space(mesh)
+    undeformed = None
+    if _GENERATED in requested or any(_GENERATED in attrs for attrs in emitters.values()):
+        undeformed = np.empty(data.positions.size, dtype=np.float32)
+        mesh.vertices.foreach_get('undeformed_co', undeformed)
+        undeformed = undeformed.reshape(-1, 3)
+    for attr in sorted(requested & {_GENERATED, _OBJECT}):
+        if attr in available:
+            raise ConversionError(f'Mesh "{mesh.name}" already uses the reserved attribute "{attr}".')
+        values = undeformed * scale + offset if attr == _GENERATED else data.positions
+        data.colors.append((attr.removeprefix('vertex_'), np.ascontiguousarray(values[data.loop_vert])))
+
+    if not emitters:
+        return parts
+    result = []
+    for name, bsdf, emitter, visibility, mask in parts:
+        attrs = emitters.get(name)
+        if attrs:
+            if attrs - {_GENERATED, _OBJECT}:
+                raise ConversionError(f'Emitter "{name}" requires per-vertex attributes during light sampling.')
+            if _GENERATED in attrs and not np.array_equal(undeformed, data.positions):
+                raise ConversionError(f'Emitter "{name}" requires undeformed coordinates during light sampling.')
+            # Direction samples on an area light carry a position and UVs,
+            # but have no primitive index. Reconstruct coordinates from the
+            # position once the actual transform of this occurrence is known.
+            emitter = {**emitter, '_texspace': (scale, offset)}
+        result.append((name, bsdf, emitter, visibility, mask))
+    return result
+
+
+def emitter_coordinates(emitter, to_world):
+    """Replace local attribute reads in an emitter with an affine position map."""
+    if '_texspace' not in emitter:
+        return emitter
+    scale, offset = emitter['_texspace']
+    to_local = to_world.inverse()
+
+    def replace(value):
+        if not isinstance(value, dict):
+            return value
+        if value.get('type') == 'texture_coordinate' and value['channel'] == 'Generated':
+            if value['generated_attribute'] == _OBJECT:
+                return {'type': 'texture_coordinate', 'channel': 'Object', 'to_object': to_local}
+            # A zero scale is valid for Generated but cannot be inverted by
+            # the Object field. Apply the texspace map in a math field.
+            from .textures import _math
+            return _math('in[0] * in[1] + in[2]',
+                         {'type': 'texture_coordinate', 'channel': 'Object', 'to_object': to_local},
+                         scale.tolist(), offset.tolist())
+        return {k: replace(v) for k, v in value.items() if k != '_texspace'}
+
+    return replace(emitter)
