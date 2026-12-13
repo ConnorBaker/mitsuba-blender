@@ -42,6 +42,7 @@ radiance per nit. The renderer's `PAIRED_SURFACES.md` lists graph limits.
 [Filter the shader table](shader_coverage.tsv) for the [Blender 5.3
 API](https://docs.blender.org/api/5.3/bpy.types.ShaderNode.html). Columns
 03 and 04 describe paired RGB source snapshots `9822307` and `407290d`.
+The current column includes subsequent changes in this branch.
 `mapped` means a converter covers the stated controls, `partial` marks
 restrictions, `context` requires a specific graph, `loss` marks a reported
 substitution or refusal, and `absent` means no mapping. Probe names refer

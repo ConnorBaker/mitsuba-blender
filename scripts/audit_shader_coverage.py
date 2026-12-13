@@ -113,7 +113,7 @@ def table_rows(path):
                 raise ValueError(f'Duplicate table row for {name}')
             if not row['controls'] or not row['limits']:
                 raise ValueError(f'Missing controls or limits for {name}')
-            result[name] = (row['03'], row['04'])
+            result[name] = (row['03'], row['04'], row['current'])
     return result
 
 
@@ -136,8 +136,8 @@ def compare(args):
             'revisions': {},
         }
     print('Blender', data['version'], len(nodes), 'shader classes')
-    for column in (0, 1):
-        print(('03', '04')[column], dict(Counter(v[column] for v in rows.values())))
+    for index, column in enumerate(('03', '04', 'current')):
+        print(column, dict(Counter(v[index] for v in rows.values())))
     for rev in args.rev or ['HEAD']:
         routes, expressions = registrations(args.repo, rev)
         unmatched = routes.keys() - {record['type'] for record in facts.values()}

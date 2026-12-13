@@ -621,6 +621,9 @@ def _lut(export_ctx, table, input, kind, **params):
 
 @texture_converter('VALTORGB')
 def convert_color_ramp(export_ctx, ref: NodeRef, out_socket):
+    if export_ctx.use_cycles_surface:
+        from .curves import convert_ramp
+        return convert_ramp(export_ctx, ref, out_socket)
     import numpy as np
     node = ref.node
     ramp = node.color_ramp
@@ -709,6 +712,9 @@ def convert_hue_saturation_value(export_ctx: ExportContext, ref: NodeRef, out_so
 
 @texture_converter('CURVE_RGB')
 def convert_rgb_curve(export_ctx: ExportContext, ref : NodeRef, out_socket):
+    if export_ctx.use_cycles_surface:
+        from .curves import convert_curve
+        return convert_curve(export_ctx, ref, out_socket)
     import numpy as np
     node = ref.node
     mapping = node.mapping
@@ -716,10 +722,8 @@ def convert_rgb_curve(export_ctx: ExportContext, ref : NodeRef, out_socket):
     curves = mapping.curves # R, G, B and the combined curve
     n = RAMP_TABLE_SIZE
 
-    # Cycles tabulates the per-channel curves applied after the combined
-    # curve over the x range spanned by the control points of all four.
-    # Inputs beyond that range are clamped, whereas Blender's default
-    # extend mode continues the curves linearly.
+    # Generic LUTs clamp outside the curve union. Paired Fields above also
+    # handle the endpoint extrapolation selected by Blender.
     xs = [point.location[0] for curve in curves for point in curve.points]
     min_x, max_x = min(xs), max(xs)
     xs = np.linspace(min_x, max_x, n)

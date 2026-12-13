@@ -421,7 +421,8 @@ def eval_float(export_ctx, socket, default=None, stack=()):
         if result.source_type == 'VECTOR':
             return {'type': 'math', 'expr': 'mean(in[0])', 'in0': result.params}
         if result.source_type == 'RGBA' and result.params.get('type') in {
-                'noise_texture', 'white_noise', 'blender_blackbody', 'ambient_occlusion'}:
+                'noise_texture', 'white_noise', 'blender_blackbody', 'ambient_occlusion',
+                'rgb_curve'}:
             return {'type': 'math', 'expr': 'luminance(in[0])', 'in0': result.params}
         return result.params
 
