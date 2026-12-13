@@ -106,7 +106,7 @@ def principled_layers(params):
     return _enabled(params['clearcoat']) or _enabled(params['sheen'])
 
 
-def principled_emission(ctx, ref, alpha, layered):
+def principled_emission(ctx, ref, alpha, layered, *, surface=None):
     """Resolve Cycles emission independently of the selected reflection model."""
     inputs = ref.node.inputs
     strength = eval_float(ctx, inputs['Emission Strength'], stack=ref.stack,
@@ -129,8 +129,8 @@ def principled_emission(ctx, ref, alpha, layered):
     if radiance.get('type') == 'rgb' and max(radiance['value']) == 0.0:
         return None
     if layered:
-        ctx.scene_loss('principled_layered_emission', f'Node "{ref.node.name}" '
-                       'requires angle-dependent coat or sheen attenuation of emission.')
+        from .layered_emission import attenuate
+        radiance = attenuate(ctx, ref.node, radiance, surface)
     return {'type': 'area', 'radiance': radiance, 'twosided': True}
 
 
@@ -221,4 +221,4 @@ def convert_cycles_principled(ctx, ref):
         if normal is not None:
             params['clearcoat_normalmap'] = normal
     return {'bsdf': _thin_wall(params, alpha) if thin_wall else params,
-            'emitter': principled_emission(ctx, ref, alpha, layered)}
+            'emitter': principled_emission(ctx, ref, alpha, layered, surface=params)}

@@ -581,6 +581,8 @@ class GeometryExporter:
             check_displacements(export_ctx, b_object, b_mesh, name_clean,
                                 mesh_data.uvs is not None, displacements)
 
+        from .materials.layered_emission import bind_emission_normals
+        parts = bind_emission_normals(export_ctx, mesh_data, parts, matrix, displacements)
         if getattr(export_ctx, 'volume_materials', None):
             media.check_boundary(export_ctx, b_mesh, parts, matrix, displacements)
         from .materials.coordinates import attach_coordinates
