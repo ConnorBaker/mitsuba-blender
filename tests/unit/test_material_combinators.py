@@ -338,7 +338,7 @@ def test_mix_transparent_second_inverts_opacity(fresh_scene, exporter,
     assert entry['opacity'] == pytest.approx(0.3)
 
 
-def test_mix_transparent_textured_factor_uses_blend(fresh_scene, exporter,
+def test_mix_transparent_textured_factor_uses_mask(fresh_scene, exporter,
                                                     tmp_path, registry):
     b_mat = make_material('MaskedTex')
     mix = b_mat.node_tree.nodes.new('ShaderNodeMixShader')
@@ -355,10 +355,10 @@ def test_mix_transparent_textured_factor_uses_blend(fresh_scene, exporter,
                                 {'type': 'checkerboard'}):
         ctx = exporter(tmp_path).export_ctx
     entry = ctx.data_get('mat-MaskedTex')
-    assert entry['type'] == 'blendbsdf'
-    assert entry['weight'] == {'type': 'checkerboard'}
-    assert entry['bsdf1'] == diffuse_dict([0.2, 0.4, 0.6])
-    assert entry['bsdf2'] == {'type': 'null'}
+    assert entry['type'] == 'mask'
+    assert entry['opacity'] == {'type': 'math', 'expr': '1 - in[0]',
+                                'in0': {'type': 'checkerboard'}}
+    assert entry['bsdf'] == diffuse_dict([0.2, 0.4, 0.6])
 
 
 ################

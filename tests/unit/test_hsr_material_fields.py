@@ -205,7 +205,40 @@ def test_transparent_light_path(hsr_cuda_scene, tmp_path, monkeypatch):
         assert not shape['visible_diffuse'] and not shape['visible_shadow']
         assert converter.export_ctx.accepted_losses == {loss.value.key: 1}
     else:
+        import drjit as dr
         converter = _export(exporter, tmp_path)
         assert not converter.export_ctx.accepted_losses
-        assert converter.export_ctx.data_get('mat-Surface')['type'] == 'mask'
+        params = converter.export_ctx.data_get('mat-Surface')
+        assert params['type'] == 'mask'
+        si = dr.zeros(mi.SurfaceInteraction3f, 4)
+        si.ray_mask = mi.UInt32([int(getattr(mi.RayMask, e))
+                                for e in ('Camera', 'Glossy', 'Shadow', 'Diffuse')])
+        opacity = mi.load_dict(params['opacity']).eval_1(si, True)
+        dr.assert_allclose(opacity, mi.Float([1, 1, 0, 0]))
     assert converter.dict_to_scene() is not None
+
+
+def test_light_path_depth_requires_state(hsr_cuda_scene, tmp_path):
+    exporter, scene = hsr_cuda_scene
+    mat, shader = _surface(scene)
+    tree = mat.node_tree
+    path = tree.nodes.new('ShaderNodeLightPath')
+    tree.links.new(path.outputs['Ray Depth'], shader.inputs['Roughness'])
+    with pytest.raises(exporter.export_context.ExportLoss) as loss:
+        _export(exporter, tmp_path)
+    assert loss.value.key == 'light_path'
+
+
+def test_light_path_radiance_is_guarded(hsr_cuda_scene, tmp_path):
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    mat, shader = _surface(scene, 'ShaderNodeEmission')
+    tree = mat.node_tree
+    path = tree.nodes.new('ShaderNodeLightPath')
+    tree.links.new(path.outputs['Is Camera Ray'], shader.inputs['Strength'])
+    with pytest.raises(exporter.export_context.ExportLoss) as loss:
+        _export(exporter, tmp_path)
+    key = ('material_fallback/Surface' if hasattr(mi.SurfaceInteraction3f, 'ray_mask')
+           else 'light_path')
+    assert loss.value.key == key

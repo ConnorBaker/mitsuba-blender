@@ -333,6 +333,11 @@ def resolve(export_ctx, socket, stack=()):
             f'Node "{node.name}" requires per-light evaluation or shadow queries. '
             'A static texture cannot reproduce its interaction with scene lights.')
     ref = NodeRef(node, stack)
+    if node.type == 'LIGHT_PATH':
+        from .visibility import event_field
+        params = event_field(export_ctx, source.name)
+        if params is not None:
+            return Texture(params, source.type)
     if node.type == 'BLACKBODY':
         temperature = resolve(export_ctx, node.inputs['Temperature'], stack=stack)
         if isinstance(temperature, Unsupported):

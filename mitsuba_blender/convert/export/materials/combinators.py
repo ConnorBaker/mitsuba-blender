@@ -120,10 +120,12 @@ def _is_shadow_ray(socket, stack):
 
 @node_converter('MIX_SHADER')
 def convert_mix(ctx, ref):
+    from .visibility import event_field
     node = ref.node
     a = _shader_input(node.inputs[1], ref.stack)
     b = _shader_input(node.inputs[2], ref.stack)
-    if _white_transparent(ctx, b) and _is_shadow_ray(node.inputs['Fac'], ref.stack):
+    if (_white_transparent(ctx, b) and _is_shadow_ray(node.inputs['Fac'], ref.stack)
+            and event_field(ctx, 'Is Shadow Ray') is None):
         # A plain shadow test does not require the general Light Path mask.
         # Shadow null events still participate in the integrator's depth cap.
         result = _closure(ctx, a)
@@ -146,8 +148,11 @@ def convert_mix(ctx, ref):
         bsdf = x
     elif x == {'type': 'null'}:
         bsdf = {'type': 'mask', 'opacity': weight, 'bsdf': y}
-    elif y == {'type': 'null'} and not isinstance(weight, dict):
-        bsdf = {'type': 'mask', 'opacity': 1.0 - weight, 'bsdf': x}
+    elif y == {'type': 'null'}:
+        # Keep the transparent event discrete. Mixing densities across a
+        # null and an ordinary scattering lobe would give the wrong PDF.
+        opacity = _math('1 - in[0]', weight) if isinstance(weight, dict) else 1.0 - weight
+        bsdf = {'type': 'mask', 'opacity': opacity, 'bsdf': x}
     else:
         bsdf = {'type': 'blendbsdf', 'weight': weight, 'bsdf1': x, 'bsdf2': y}
     return {'bsdf': bsdf,
