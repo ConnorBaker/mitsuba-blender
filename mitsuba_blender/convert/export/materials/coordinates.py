@@ -28,6 +28,14 @@ def _attach_uvs(ctx, mesh, data, requested, available):
             continue
         if attr in available:
             raise ConversionError(f'Mesh "{mesh.name}" uses a reserved UV attribute "{attr}".')
+        if hasattr(data, 'final_uv'):
+            if data.final_uv is None or uv_attribute(data.final_uv) != attr:
+                raise ConversionError(f'Final mesh "{mesh.name}" lacks requested UV layer "{attr}".')
+            values = np.zeros((len(data.loop_vert), 3), dtype=np.float32)
+            values[:, :2] = data.uvs
+            data.colors.append((attr.removeprefix('vertex_'), values))
+            available.add(attr)
+            continue
         layer = layers.get(attr)
         values = np.zeros((len(mesh.loops), 3), dtype=np.float32)
         if layer is None:
@@ -100,7 +108,7 @@ def attach_coordinates(ctx, mesh, data, parts):
         import mitsuba.python as backend
         if getattr(backend, 'AREA_MESH_ATTRIBUTES', False):
             for name, attrs in emitters.items():
-                if attrs - {_GENERATED, _OBJECT}:
+                if attrs - {_GENERATED, _OBJECT} or (hasattr(data, 'final_uv') and _GENERATED in attrs):
                     requested.update(attrs)
                     sampled_fields.add(name)
     available = {'vertex_' + name for name, _ in data.colors}
@@ -115,15 +123,22 @@ def attach_coordinates(ctx, mesh, data, parts):
         # during shading. Replacing it requires a per-mesh shader variant.
         raise ConversionError(f'Mesh "{mesh.name}" has no attribute "{attr}".')
     scale, offset = _texture_space(mesh)
-    undeformed = None
+    undeformed = generated = None
     if _GENERATED in requested or any(_GENERATED in attrs for attrs in emitters.values()):
-        undeformed = np.empty(data.positions.size, dtype=np.float32)
-        mesh.vertices.foreach_get('undeformed_co', undeformed)
-        undeformed = undeformed.reshape(-1, 3)
+        if hasattr(data, 'final_uv'):
+            # Cycles already applied texture-space scaling before subdivision.
+            generated = data.final_generated
+            if generated is None:
+                raise ConversionError(f'Final mesh "{mesh.name}" lacks Generated coordinates.')
+        else:
+            undeformed = np.empty(data.positions.size, dtype=np.float32)
+            mesh.vertices.foreach_get('undeformed_co', undeformed)
+            undeformed = undeformed.reshape(-1, 3)
+            generated = undeformed * scale + offset
     for attr in sorted(requested & {_GENERATED, _OBJECT}):
         if attr in available:
             raise ConversionError(f'Mesh "{mesh.name}" already uses the reserved attribute "{attr}".')
-        values = undeformed * scale + offset if attr == _GENERATED else data.positions
+        values = generated if attr == _GENERATED else data.positions
         data.colors.append((attr.removeprefix('vertex_'), np.ascontiguousarray(values[data.loop_vert])))
 
     if not emitters:

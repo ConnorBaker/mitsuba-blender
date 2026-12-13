@@ -46,14 +46,21 @@ class SceneConverter:
     Converts a blender scene to a Mitsuba-compatible dict.
     Either save it as an XML or load it as a scene.
     '''
-    def __init__(self, render=False, *, fail_on_scene_loss=False, use_cycles_surface=None):
+    def __init__(self, render=False, *, fail_on_scene_loss=False, use_cycles_surface=None,
+                 final_meshes=None):
         """Report known scene differences, optionally refusing them before conversion.
 
         Source-only callers can select the paired surface shader without
         registering Blender UI settings. None reads the scene's setting,
         defaulting to the generic exporter when the UI is absent.
+
+        final_meshes accepts a mapping of original session IDs to object-space
+        triangles, or a callback that validates the graph and returns that mapping.
+        See convert.export.final_mesh for the array contract. The caller owns
+        freshness of the render data. Geometry is used once, without re-displacing.
         """
         self.use_cycles_surface = use_cycles_surface
+        self.final_meshes = final_meshes
         self.export_ctx = export_context.ExportContext()
         self.fail_on_scene_loss = fail_on_scene_loss
         self.export_ctx.render = render
@@ -175,7 +182,9 @@ class SceneConverter:
                 world.export_world(ctx, evaluated_world,
                                    ignore_background and world_override is None)
 
-        geometry = mesh.GeometryExporter(self.export_ctx)
+        from ...convert.export.final_mesh import FinalMeshes
+        final = FinalMeshes(self.final_meshes, depsgraph)
+        geometry = mesh.GeometryExporter(self.export_ctx, final)
 
         # First pass: cameras, lights, and a count of how often each mesh
         # data occurs (repeated data becomes a shapegroup with instances)
@@ -237,6 +246,7 @@ class SceneConverter:
                 # copies an instancer places
                 if layer.use_strand and not object_instance.is_instance:
                     hair.export_hair(self.export_ctx, object_instance)
+        final.finish()
 
     def _skip_instance(self, object_instance, use_selection, log=True):
         if use_selection:

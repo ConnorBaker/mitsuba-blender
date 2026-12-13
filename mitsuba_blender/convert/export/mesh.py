@@ -50,7 +50,23 @@ class MeshData:
     primitive, and the primitives are what a material slot selects.
     '''
 
-    def __init__(self, export_ctx, b_mesh, name):
+    def __init__(self, export_ctx, b_mesh, name, final=None):
+        if final is not None:
+            self.prim_mats = final['prim_mats']
+            self.prim_count = len(self.prim_mats)
+            self.all_triangles = True
+            self.tri_loops = self.face_offsets = None
+            self.positions = final['positions']
+            # Older from_corners bindings require a writable index array.
+            self.loop_vert = final['loop_vert'].copy()
+            self.normals = final['normals']
+            self.uvs = final.get('uvs')
+            self.final_uv = final.get('uv_name')
+            self.final_generated = final.get('generated')
+            self.undisplaced_positions = final.get('undisplaced_positions')
+            self.undisplaced_normals = final.get('undisplaced_normals')
+            self.colors = []
+            return
         face_count = len(b_mesh.polygons)
         loop_count = len(b_mesh.loops)
         self.face_offsets = None
@@ -247,8 +263,9 @@ class GeometryExporter:
     # carries an emitter, which Mitsuba does not allow on group members
     EMITTER_FALLBACK = object()
 
-    def __init__(self, export_ctx):
+    def __init__(self, export_ctx, final_meshes=None):
         self.export_ctx = export_ctx
+        self.final_meshes = final_meshes
         self.occurrences = {}
         self.group_ids = {}
         self.fallback_counts = {}
@@ -292,6 +309,8 @@ class GeometryExporter:
 
     def export_instance(self, deg_instance):
         count = self.occurrences[self.instance_key(deg_instance)]
+        if self.final_meshes is not None:
+            self.final_meshes.check_instance(deg_instance, count)
         if count == 0:
             return
         ctx = self.export_ctx
@@ -329,6 +348,24 @@ class GeometryExporter:
         export_ctx = self.export_ctx
         to_world = export_ctx.transform_matrix(deg_instance.matrix_world)
         converted = self.convert_parts(deg_instance.object, name_clean, deg_instance.matrix_world)
+        if (self.final_meshes is not None and self.final_meshes.local_shading and
+                deg_instance.object.original.session_uid in self.final_meshes.local_shading):
+            # Preserve interpolation in object space even for a single
+            # occurrence. An emitter cannot be instanced by Mitsuba.
+            group = {'type': 'shapegroup'}
+            for name, bsdf_id, emitter, visibility, mi_mesh, disp in converted:
+                if emitter is not None:
+                    from .. import ConversionError
+                    raise ConversionError(
+                        f'Nonuniform smooth final mesh "{name_clean}" cannot be an emitter.')
+                group[export_ctx.sanitize(name)] = self.make_entry(
+                    name, bsdf_id, None, visibility, mi_mesh, disp)
+            if len(group) > 1:
+                group_id = f'mesh-{name_clean}'
+                export_ctx.data_add(group, name=group_id)
+                export_ctx.data_add({'type': 'instance', 'shape': export_ctx.create_ref(group_id),
+                                     'to_world': to_world})
+            return
         for name, bsdf_id, emitter, visibility, mi_mesh, disp in converted:
             entry = self.make_entry(name, bsdf_id, emitter, visibility,
                                     mi_mesh, disp, to_world)
@@ -410,7 +447,10 @@ class GeometryExporter:
 
     def _convert_mesh(self, b_object, b_mesh, name_clean, matrix=None):
         export_ctx = self.export_ctx
-        mesh_data = MeshData(export_ctx, b_mesh, name_clean)
+        slots = self.materials(b_object)
+        final = (self.final_meshes.take(b_object, matrix, slots)
+                 if self.final_meshes is not None else None)
+        mesh_data = MeshData(export_ctx, b_mesh, name_clean, final)
         if mesh_data.prim_count == 0:
             return []
 
@@ -427,7 +467,6 @@ class GeometryExporter:
                                              material_displacement)
         parts = []
         displacements = {}
-        slots = self.materials(b_object)
         if len(slots) == 0:
             if visibility[False] is None:
                 return []
@@ -493,8 +532,8 @@ class GeometryExporter:
                 # Each slot is displaced on its own, like the parts are
                 # exported; a seam between slots with different
                 # displacements may open up
-                displacements[name] = material_displacement(export_ctx,
-                                                            material)
+                if final is None:
+                    displacements[name] = material_displacement(export_ctx, material)
 
         if not b_object.visible_shadow:
             # Shadow rays pass through the remaining parts while camera and
@@ -513,8 +552,9 @@ class GeometryExporter:
         if len(parts) == 1:
             displacements[name_clean] = displacements.get(parts[0][0])
             parts[0] = (name_clean, *parts[0][1:])
-        check_displacements(export_ctx, b_object, b_mesh, name_clean,
-                            mesh_data.uvs is not None, displacements)
+        if final is None:
+            check_displacements(export_ctx, b_object, b_mesh, name_clean,
+                                mesh_data.uvs is not None, displacements)
 
         if getattr(export_ctx, 'volume_materials', None):
             media.check_boundary(export_ctx, b_mesh, parts, matrix, displacements)
