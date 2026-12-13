@@ -91,7 +91,7 @@ def _normal(ctx, ref, socket):
     if not socket.is_linked:
         return None
     marker = {}
-    wrapped = convert_normal_input(ctx, socket, marker, ref.stack)
+    wrapped = convert_normal_input(ctx, socket, marker, ref.stack, paired_frame=True)
     if wrapped is marker:
         # A neutral normal, a constant bump or an already reported loss.
         return None

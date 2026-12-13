@@ -94,6 +94,7 @@ def convert_thin_glass(builder, props):
 
 @material_converter('blender_principled')
 def convert_principled(builder, props):
+    from mitsuba import Properties
     node = builder.node('ShaderNodeBsdfPrincipled')
     node.distribution = 'MULTI_GGX' if props.get('multiscatter', True) else 'GGX'
     for name, key, default in (
@@ -118,7 +119,14 @@ def convert_principled(builder, props):
     for name, key in [('Normal', 'normalmap'), ('Coat Normal', 'clearcoat_normalmap')]:
         if key in props:
             normal = builder.node('ShaderNodeNormalMap')
-            builder.set_color(normal.inputs['Color'], props, key, default=(.5, .5, 1.))
+            source, parameter = props, key
+            if props.type(key) == Properties.Type.ResolvedReference:
+                child = builder.child_props(props[key].index())
+                if child.plugin_name() == 'blender_tangent':
+                    # Cycles orients its Normal Map node on the incident
+                    # side automatically. Import the original map once.
+                    source, parameter = child, 'normal'
+            builder.set_color(normal.inputs['Color'], source, parameter, default=(.5, .5, 1.))
             builder.link(normal.outputs['Normal'], node.inputs[name])
     cycles = getattr(builder.bl_mat, 'cycles', None)
     if hasattr(cycles, 'use_bump_map_correction'):

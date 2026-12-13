@@ -51,7 +51,7 @@ ShaderNodeMixRGB	absent	mapped	mapped	Legacy color inputs and blend and clamp fl
 ShaderNodeMixShader	mapped	mapped	mapped	Blend closures and two-sided emission, transparent masks	Volume mixes require a constant factor	material_combinators hsr_material_fields
 ShaderNodeNewGeometry	partial	partial	partial	Position, Incoming, Normal, True Normal and selected backface graphs	Pointiness and unresolved backfaces use explicit losses. Other outputs lack a general route	hsr_material_fields
 ShaderNodeNormal	absent	mapped	mapped	Direction output and dot against normalized input	Requires a nonzero authored direction. Surface normal sockets have their own restrictions	hsr_spatial
-ShaderNodeNormalMap	partial	partial	partial	Tangent color and Strength, OpenGL or DirectX convention	No custom tangent UV layer, object or world space. Base selection on displaced meshes is unverified	hsr_material_fields hsr_displacement_bump texture_export
+ShaderNodeNormalMap	partial	partial	partial	Tangent color and Strength, OpenGL or DirectX, paired backface orientation	No custom tangent UV, object or world map. Nonuniform placement and displaced base frames need verification	hsr_material_fields hsr_displacement_bump hsr_tangent texture_export
 ShaderNodeObjectInfo	loss	loss	loss	Per-instance color, random, indices and transforms	Constant substitution explicitly reports object_info	-
 ShaderNodeOutputAOV	absent	absent	absent	Named color and scalar passes	Separate output disconnected from the active material path. Strict traversal can miss it	-
 ShaderNodeOutputLight	context	context	context	Active Cycles light output and emission input	Restricted light graph evaluation	light_export
