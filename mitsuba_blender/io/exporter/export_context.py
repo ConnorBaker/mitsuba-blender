@@ -58,6 +58,8 @@ class ExportContext:
         self.export_displacement = True
         # Material name -> its displacement dict, or None
         self.displacements = {}
+        self.automatic_bump = None
+        self.uses_displacement_bump = False
         self.export_ids = False # Export Object IDs in the XML file
         # The Cycles corner split also preserves openings in concave faces.
         # Keep the faster fan available independently of the surface model.
@@ -106,6 +108,8 @@ class ExportContext:
             self.material_ray_visibility.clear()
             self.light_path_warnings.clear()
             self.displacements.clear()
+            self.automatic_bump = None
+            self.uses_displacement_bump = False
             self.cycles_lights.clear()
             self.ies_profiles.clear()
             self.__dict__.pop('exported_images', None)

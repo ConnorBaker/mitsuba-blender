@@ -6,6 +6,7 @@ import math
 from . import node_converter
 from ._resolve import Constant, eval_color, eval_float, resolve, scalar_from_socket
 from .textures import convert_normal_input, _math
+from .autobump import reference
 
 # Mapping from MULTI_GGX is an approximation which diverges with high roughness
 _DISTRIBUTIONS = {
@@ -33,7 +34,7 @@ def convert_diffuse(export_ctx, ref):
     node = ref.node
     roughness = node.inputs['Roughness']
     value = eval_float(export_ctx, roughness, stack=ref.stack)
-    if isinstance(value, dict) or value >= 1e-5:
+    if isinstance(value, dict) or value >= 1e-5 or getattr(export_ctx, 'automatic_bump', None):
         if export_ctx.use_cycles_surface:
             from .openpbr import _normal, require_rgb
             require_rgb('blender_principled')
@@ -44,6 +45,7 @@ def convert_diffuse(export_ctx, ref):
                 'base_color': eval_color(export_ctx, node.inputs['Color'], stack=ref.stack),
                 'diffuse_roughness': value, 'spec_ior_level': 0.,
                 'bump_map_correction': export_ctx.bump_map_correction,
+                **reference(export_ctx),
             }
             normal = _normal(export_ctx, ref, node.inputs['Normal'])
             if normal is not None:

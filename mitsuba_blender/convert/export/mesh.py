@@ -526,7 +526,9 @@ class GeometryExporter:
             from .materials.displacement import displaced_entry
             entry = displaced_entry(export_ctx, entry, displacement, to_world,
                                     name)
-        entry['bsdf'] = export_ctx.create_ref(bsdf_id)
+        from .materials.autobump import specialize_bump
+        surface_id = specialize_bump(export_ctx, bsdf_id, to_world, name)
+        entry['bsdf'] = export_ctx.create_ref(surface_id)
         if to_world is not None:
             entry['to_world'] = to_world
         if emitter is not None:

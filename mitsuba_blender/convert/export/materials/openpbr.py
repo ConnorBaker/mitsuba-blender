@@ -8,6 +8,7 @@ Keep the two front ends distinct, sharing the renderer's GGX lobes.
 from ... import ConversionError
 from ._resolve import eval_color, eval_float
 from .textures import _math, convert_normal_input
+from .autobump import reference
 
 
 def require_rgb(shader):
@@ -160,6 +161,7 @@ def convert_cycles_principled(ctx, ref):
         'sheen_tint': color('Sheen Tint'),
         'multiscatter': node.distribution == 'MULTI_GGX',
         'bump_map_correction': ctx.bump_map_correction,
+        **reference(ctx),
     }
     if params['metallic'] == 1.0:
         params['transmission'] = 0.0
@@ -168,7 +170,8 @@ def convert_cycles_principled(ctx, ref):
     layered = _enabled(params['clearcoat']) or _enabled(params['sheen'])
     thin_wall = check_transmission(
         ctx, ref, transmission, params['metallic'],
-        allow_thin_wall=not layered and not node.inputs['Normal'].is_linked)
+        allow_thin_wall=not layered and not node.inputs['Normal'].is_linked
+        and 'bump_reference' not in params)
     if params['metallic'] != 1.0 and transmission != 1.0 and _enabled(scalar('Subsurface Weight')):
         ctx.scene_loss('principled_subsurface', f'Node "{node.name}" needs a BSSRDF.')
     if _enabled(scalar('Thin Film Thickness', 0.0)):

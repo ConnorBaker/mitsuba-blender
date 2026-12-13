@@ -193,6 +193,8 @@ def convert_material(export_ctx, b_mat):
     settings = getattr(original, 'mitsuba', None)
     external = settings and settings.materialx_file
     previous = getattr(export_ctx, 'current_material_name', None)
+    previous_bump = getattr(export_ctx, 'automatic_bump', None)
+    export_ctx.automatic_bump = None
     export_ctx.current_material_name = getattr(b_mat, 'name_full', b_mat.name)
     try:
         if external:
@@ -228,12 +230,18 @@ def convert_material(export_ctx, b_mat):
                            'a linked Surface input. Exporting a black BSDF, '
                            'which is what Cycles renders.', 'WARN')
             return {'bsdf': copy.deepcopy(BLACK_BSDF), 'emitter': None}
+        from .autobump import automatic_bump, needs_bump
+        export_ctx.automatic_bump = automatic_bump(export_ctx, b_mat)
+        if export_ctx.automatic_bump is not None:
+            export_ctx.uses_displacement_bump = True
         from .visibility import record_fallback, visibility_fallback
         ref, visibility = visibility_fallback(export_ctx, ref)
         if _uses_backfacing(b_mat.node_tree):
             result = _convert_sides(export_ctx, b_mat, ref)
         else:
             result = convert_shader_node(export_ctx, ref)
+        if export_ctx.automatic_bump is not None and needs_bump(result.get('emitter')):
+            raise ConversionError('Automatic bump has no shading footprint during area sampling.')
         return record_fallback(export_ctx, result, b_mat, visibility)
     except ExportLoss:
         raise
@@ -260,6 +268,7 @@ def convert_material(export_ctx, b_mat):
         return {'bsdf': copy.deepcopy(fallback), 'emitter': None}
     finally:
         export_ctx.current_material_name = previous
+        export_ctx.automatic_bump = previous_bump
 
 def add_material_to_dict(export_ctx, mat_id, bsdf, emitter):
     '''Store a converted BSDF/emitter pair in the scene dict, in the layout
