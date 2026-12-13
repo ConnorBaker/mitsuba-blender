@@ -132,6 +132,45 @@ def test_height_texture(fresh_scene, exporter, tmp_path):
     assert 'requires the paired Cycles surface model' in warning
 
 
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('legacy', [False, True])
+def test_uv_seam_height(fresh_scene, exporter, tmp_path, monkeypatch, reverse, legacy):
+    import drjit as dr
+    import mitsuba as mi
+    import mitsuba.python as backend
+
+    if legacy:
+        monkeypatch.delattr(backend, 'DISPLACE_FIRST_CORNER_HEIGHT', raising=False)
+    first = getattr(backend, 'DISPLACE_FIRST_CORNER_HEIGHT', False)
+    mesh = bpy.data.meshes.new('Seam')
+    faces = [(0, 1, 2), (0, 2, 3)]
+    mesh.from_pydata([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], [],
+                     faces[::-1] if reverse else faces)
+    mesh.materials.append(displacing_material('Disp', scale=.05, image=step_image()))
+    low, high = [(.1, 0), (.4, 0), (.4, 1)], [(.6, 0), (.9, 1), (.6, 1)]
+    uv = np.float32(high + low if reverse else low + high)
+    mesh.uv_layers.new(name='Seam').uv.foreach_set('vector', uv.ravel())
+    mesh.update()
+    obj = bpy.data.objects.new('Seam', mesh)
+    fresh_scene.collection.objects.link(obj)
+    bpy.context.view_layer.update()
+    converter = exporter(tmp_path)
+    assert mi.variant() == 'cuda_ad_rgb' and dr.backend_v(mi.Float) == dr.JitBackend.CUDA
+    entry = next(s for s in shapes_of(converter) if s['type'] == 'displace')
+    assert entry.get('first_corner_height', False) == first
+    displaced = load_shape(entry, tmp_path)
+    p = np.asarray(displaced.positions())
+    assert len(p) == 4 and displaced.vertex_count() == 6
+    expected = (.8 if reverse else .2) if first else .5
+    seam = p[:, 0] == p[:, 1]
+    assert seam.sum() == 2
+    np.testing.assert_allclose(p[seam, 2], expected * .05, atol=1e-4)
+    np.testing.assert_allclose(p[p[:, 0] > p[:, 1], 2], .2 * .05, atol=1e-4)
+    np.testing.assert_allclose(p[p[:, 0] < p[:, 1], 2], .8 * .05, atol=1e-4)
+    actual_uv = np.asarray(displaced.texcoords())[np.asarray(displaced.faces()).ravel()]
+    np.testing.assert_allclose(actual_uv, uv, atol=2e-6)
+
+
 def test_bump_method_is_not_displaced(fresh_scene, exporter, tmp_path):
     plane_with(displacing_material('Disp', method='BUMP'))
     converter = exporter(tmp_path)

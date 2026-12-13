@@ -1122,10 +1122,23 @@ def _wrap_normalmap(export_ctx, ref, bsdf, *, paired_frame=False):
     if node.space not in ('TANGENT', 'OBJECT', 'WORLD', 'BLENDER_OBJECT', 'BLENDER_WORLD'):
         raise ConversionError(f'Unsupported normal map space {node.space!r}.')
 
-    if node.space == 'TANGENT' and node.uv_map:
-        export_ctx.scene_loss('normal_uv_layer',
-            f'Normal Map "{node.name}" requests UV layer "{node.uv_map}". '
-            'The tangent frame uses the active render UV layer.')
+    named = node.space == 'TANGENT' and bool(node.uv_map)
+    if named:
+        from . import fields
+        if (not fields.available('blender_named_tangent') or
+                not export_ctx.blender_triangulation or
+                getattr(export_ctx, 'automatic_bump', None) is not None):
+            export_ctx.scene_loss('normal_uv_layer',
+                f'Normal Map "{node.name}" requests UV layer "{node.uv_map}". '
+                'The tangent frame uses the active render UV layer.')
+            named = False
+    elif (node.space == 'TANGENT' and getattr(export_ctx, 'automatic_bump', None) is None
+          and getattr(getattr(export_ctx, 'bindings', None), 'obj', None)
+          and export_ctx.bindings.obj.get('Scaled Tangent') is not None):
+        # Cycles maps in the local basis before applying the inverse
+        # transpose to the result. A normalized world basis loses scale.
+        from . import fields
+        named = fields.available('blender_named_tangent')
     texture = eval_color(export_ctx, node.inputs['Color'], stack=ref.stack)
     if (node.space == 'TANGENT' and texture['type'] == 'rgb'
             and tuple(texture['value']) == (0.5, 0.5, 1.0)
@@ -1187,6 +1200,18 @@ def _wrap_normalmap(export_ctx, ref, bsdf, *, paired_frame=False):
                        'rgb(tmp[0].r * tmp[1], tmp[0].g * tmp[1], '
                        '1 + clip(tmp[1], 0, 1) * (tmp[0].b - 1)) * 0.5 + 0.5',
                        params, strength)
+
+    if named:
+        from . import coordinates
+        from .tangents import tangent_attribute
+        world = export_ctx.axis_mat @ export_ctx.bindings.frame('OBJECT')
+        params = {
+            'type': 'blender_named_tangent',
+            'normal': params,
+            'to_world': fields._matrix(world, Matrix.Identity(4)),
+            'tangent_attribute': tangent_attribute(node.uv_map),
+            'normal_attribute': coordinates.box_normal(),
+        }
 
     return {
         'type': 'normalmap',

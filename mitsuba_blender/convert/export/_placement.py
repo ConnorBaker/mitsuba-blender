@@ -42,6 +42,28 @@ def _moving(ctx, instance):
     return track is not None and any(m != track.matrices[.5] for m in track.matrices.values())
 
 
+def _scaled_tangent(ctx, obj, matrix, moving):
+    """A rigid or uniformly scaled mesh can keep its ordinary shading frame."""
+    if (not ctx.use_cycles_surface or not ctx.blender_triangulation or moving
+            or obj.type != 'MESH' or not any(layer.active_render for layer in obj.data.uv_layers)):
+        return False
+    metric = matrix.transposed() @ matrix
+    scale = max(metric[i][i] for i in range(3))
+    deviation = max(abs(metric[i][j] - (scale if i == j else 0.))
+                    for i in range(3) for j in range(3))
+    if deviation <= 2e-6 * scale:
+        return False
+    from .materials import fields
+    if not fields.available('blender_named_tangent'):
+        return False
+    # A generic displace shape computes its frame on the moved surface.
+    # Never replace it with a tangent chart from the original positions.
+    from .final_mesh import _displacement
+    materials = ([ctx.material_override] if ctx.material_override is not None else
+                 [slot.material for slot in obj.material_slots])
+    return not any(_displacement(mat) in ('DISPLACEMENT', 'BOTH') for mat in materials)
+
+
 def _requirements(tree, seen):
     if tree is None or tree.as_pointer() in seen:
         return
@@ -49,9 +71,11 @@ def _requirements(tree, seen):
     for node in tree.nodes:
         if node.type == 'GROUP':
             yield from _requirements(node.node_tree, seen)
-        elif (node.type == 'NORMAL_MAP' and node.space in ('OBJECT', 'BLENDER_OBJECT')
-              and any(socket.is_linked for socket in node.outputs)):
-            yield 'Matrix'
+        elif node.type == 'NORMAL_MAP' and any(socket.is_linked for socket in node.outputs):
+            if node.space in ('OBJECT', 'BLENDER_OBJECT'):
+                yield 'Matrix'
+            elif node.space == 'TANGENT':
+                yield 'Tangent' if node.uv_map else 'Scaled Tangent'
         elif node.type == 'TEX_COORD' and node.outputs['Normal'].is_linked:
             yield 'Matrix'
         elif node.type == 'OBJECT_INFO':
@@ -96,11 +120,15 @@ class Bindings:
     def object_scope(self, ctx, instance):
         obj = instance.object
         matrix = instance.matrix_world.copy()
+        moving = _moving(ctx, instance)
+        linear = matrix.to_3x3()
+        tangent = tuple(x for row in linear for x in row)
         self.obj = {
             'Matrix': matrix, 'Location': tuple(matrix.translation),
             'Color': tuple(obj.color[:3]), 'Alpha': float(obj.color[3]),
             'Object Index': float(obj.pass_index), 'Random': _random(instance),
-            'Moving': _moving(ctx, instance),
+            'Moving': moving, 'Tangent': tangent,
+            'Scaled Tangent': tangent if _scaled_tangent(ctx, obj, linear, moving) else None,
         }
         try:
             yield
@@ -113,7 +141,7 @@ class Bindings:
         uid = material.original.session_uid
         if uid not in self.dependencies:
             self.dependencies[uid] = sorted(set(_requirements(material.node_tree, set())))
-        fields = self.dependencies[uid]
+        fields = [name for name in self.dependencies[uid] if self.obj[name] is not None]
         if not fields:
             return ''
         # Share a BSDF when its inputs agree. Never use RNA pointer values

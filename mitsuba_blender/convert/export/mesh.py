@@ -12,6 +12,7 @@ from . import ray_visibility, sanitize_attribute_name
 from . import media
 from ._identity import material_id
 from ._placement import material_scope
+from .triangle_normals import sharp_faces, split_sharp_normals
 
 
 def read_attribute(b_mesh, name, prop, dtype, size, legacy=None):
@@ -52,6 +53,7 @@ class MeshData:
     '''
 
     def __init__(self, export_ctx, b_mesh, name, final=None):
+        self.sharp_triangles = None
         if final is not None:
             self.prim_mats = final['prim_mats']
             self.prim_count = len(self.prim_mats)
@@ -108,10 +110,16 @@ class MeshData:
             tri_loops = np.empty(self.prim_count * 3, dtype=np.int32)
             b_mesh.loop_triangles.foreach_get('loops', tri_loops)
             self.tri_loops = tri_loops.reshape(-1, 3)
-            if materials is not None:
+            sharp = sharp_faces(b_mesh)
+            if materials is not None or sharp is not None:
                 tri_face = np.empty(self.prim_count, dtype=np.int32)
                 b_mesh.loop_triangle_polygons.foreach_get('value', tri_face)
+            if materials is not None:
                 materials = materials[tri_face]
+            if sharp is not None:
+                self.sharp_triangles = sharp[tri_face]
+        elif self.all_triangles and b_mesh.has_custom_normals:
+            self.sharp_triangles = sharp_faces(b_mesh)
         elif not self.all_triangles:
             # Mitsuba fans the polygons, so hand it their corner ranges
             self.face_offsets = np.empty(face_count + 1, dtype=np.int32)
@@ -208,6 +216,7 @@ def make_mesh(mesh_data, name, prim_mask, props=None):
     if props is None:
         props = mi.Properties()
 
+    split_sharp_normals(mesh_data)
     corners, face_offsets = mesh_data.topology(prim_mask)
     props.set_id(name)
     mesh = mi.Mesh(props)
@@ -584,7 +593,8 @@ class GeometryExporter:
         if getattr(export_ctx, 'volume_materials', None):
             media.check_boundary(export_ctx, b_mesh, parts, matrix, displacements)
         from .materials.coordinates import attach_coordinates
-        parts = attach_coordinates(export_ctx, b_mesh, mesh_data, parts)
+        parts = attach_coordinates(export_ctx, b_mesh, mesh_data, parts,
+                                   displaced=any(d is not None for d in displacements.values()))
         converted = [(name, bsdf_id, emitter, part_visibility,
                       make_mesh(mesh_data, name, prim_mask, None),
                       displacements.get(name))

@@ -75,6 +75,9 @@ def _attributes(params, ctx, seen):
     else:
         if params.get('type') == 'blender_projection' and params.get('projection') == 'BOX':
             yield params['normal_attribute']
+        if params.get('type') == 'blender_named_tangent':
+            yield params['normal_attribute']
+            yield params['tangent_attribute']
         for child in params.values():
             yield from _attributes(child, ctx, seen)
 
@@ -88,16 +91,23 @@ def _texture_space(mesh):
     return scale, np.float32(.5) - location * scale
 
 
-def attach_coordinates(ctx, mesh, data, parts):
+def attach_coordinates(ctx, mesh, data, parts, *, displaced=False):
     """Supply only the attributes used by active materials on this mesh."""
+    from .tangents import TANGENT, attach_tangents
     requested = set()
     emitters = {}
-    for name, bsdf, emitter, _, _ in parts:
-        requested.update(_attributes(ctx.data_get(bsdf), ctx, set()))
+    frames = {}
+    for name, bsdf, emitter, _, mask in parts:
+        used = set(_attributes(ctx.data_get(bsdf), ctx, set()))
+        requested.update(used)
         if emitter:
             attrs = set(_attributes(emitter, ctx, set()))
             if attrs:
                 emitters[name] = attrs
+                used.update(attrs)
+        for attr in used:
+            if attr.startswith(TANGENT):
+                frames.setdefault(attr, []).append(mask)
     if not requested and not emitters:
         return parts
     # On older renderers the emitter knows the sampled triangle but
@@ -111,6 +121,7 @@ def attach_coordinates(ctx, mesh, data, parts):
                 if attrs - {_GENERATED, _OBJECT} or (hasattr(data, 'final_uv') and _GENERATED in attrs):
                     requested.update(attrs)
                     sampled_fields.add(name)
+    requested.difference_update(frames)
     available = {'vertex_' + name for name, _ in data.colors}
     _attach_uvs(ctx, mesh, data, requested, available)
     if _NORMAL in requested:
@@ -140,6 +151,9 @@ def attach_coordinates(ctx, mesh, data, parts):
             raise ConversionError(f'Mesh "{mesh.name}" already uses the reserved attribute "{attr}".')
         values = generated if attr == _GENERATED else data.positions
         data.colors.append((attr.removeprefix('vertex_'), np.ascontiguousarray(values[data.loop_vert])))
+
+    if frames:
+        attach_tangents(ctx, mesh, data, frames, displaced)
 
     if not emitters:
         return parts
