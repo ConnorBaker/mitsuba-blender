@@ -228,9 +228,13 @@ def convert_material(export_ctx, b_mat):
                            'a linked Surface input. Exporting a black BSDF, '
                            'which is what Cycles renders.', 'WARN')
             return {'bsdf': copy.deepcopy(BLACK_BSDF), 'emitter': None}
+        from .visibility import record_fallback, visibility_fallback
+        ref, visibility = visibility_fallback(export_ctx, ref)
         if _uses_backfacing(b_mat.node_tree):
-            return _convert_sides(export_ctx, b_mat, ref)
-        return convert_shader_node(export_ctx, ref)
+            result = _convert_sides(export_ctx, b_mat, ref)
+        else:
+            result = convert_shader_node(export_ctx, ref)
+        return record_fallback(export_ctx, result, b_mat, visibility)
     except ExportLoss:
         raise
     except Exception as e:
@@ -277,6 +281,8 @@ def export_material(export_ctx, b_mat):
             or mat_id in export_ctx.exported_mats:
         return
     result = convert_material(export_ctx, b_mat)
+    if 'ray_visibility' in result:
+        export_ctx.material_ray_visibility[mat_id] = result['ray_visibility']
     add_material_to_dict(export_ctx, mat_id, result['bsdf'],
                          result['emitter'])
 
