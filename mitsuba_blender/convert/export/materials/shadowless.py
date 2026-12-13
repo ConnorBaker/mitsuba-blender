@@ -15,9 +15,9 @@ def shadowless_material(export_ctx, bsdf_id):
     cache = export_ctx.shadowless_materials
     if bsdf_id not in cache:
         variant_id = f'{bsdf_id}-shadowless'
-        export_ctx.data_add({'type': 'shadowless',
-                             'bsdf': export_ctx.create_ref(bsdf_id)},
-                            variant_id)
+        from .autobump import store_material
+        store_material(export_ctx, {'type': 'shadowless',
+                                    'bsdf': export_ctx.create_ref(bsdf_id)}, variant_id)
         cache[bsdf_id] = variant_id
     return cache[bsdf_id]
 

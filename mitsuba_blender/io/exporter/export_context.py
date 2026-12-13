@@ -60,6 +60,8 @@ class ExportContext:
         self.displacements = {}
         self.automatic_bump = None
         self.uses_displacement_bump = False
+        # Unspecialized BOTH materials are not loadable Mitsuba plugins.
+        self.bump_templates = {}
         self.export_ids = False # Export Object IDs in the XML file
         # The Cycles corner split also preserves openings in concave faces.
         # Keep the faster fan available independently of the surface model.
@@ -110,6 +112,7 @@ class ExportContext:
             self.displacements.clear()
             self.automatic_bump = None
             self.uses_displacement_bump = False
+            self.bump_templates.clear()
             self.cycles_lights.clear()
             self.ies_profiles.clear()
             self.__dict__.pop('exported_images', None)
@@ -251,7 +254,8 @@ class ExportContext:
         self.counter += 1
 
     def data_get(self, name):
-        return self.scene_data.get(self.sanitize(name))
+        key = self.sanitize(name)
+        return self.scene_data.get(key, self.bump_templates.get(key))
 
     def scene_loss(self, key, message):
         self.report_scene_loss(key, message, self.fail_on_scene_loss)

@@ -113,7 +113,8 @@ def primary_material(export_ctx, mat_id):
     messages = []
     variant = _copy(params)
     if _to_dielectric(variant, messages.append):
-        export_ctx.data_add(variant, variant_id)
+        from .autobump import store_material
+        store_material(export_ctx, variant, variant_id)
         cache[mat_id] = variant_id
     else:
         cache[mat_id] = mat_id

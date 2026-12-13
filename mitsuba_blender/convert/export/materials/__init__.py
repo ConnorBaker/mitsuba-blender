@@ -280,7 +280,8 @@ def add_material_to_dict(export_ctx, mat_id, bsdf, emitter):
     '''Store a converted BSDF/emitter pair in the scene dict, in the layout
     the shape exporter expects: the BSDF under mat_id, mixed pairs in the
     exported materials cache.'''
-    export_ctx.data_add(bsdf, mat_id)
+    from .autobump import store_material
+    store_material(export_ctx, bsdf, mat_id)
     if emitter is None:
         return
     export_ctx.exported_mats[mat_id] = {'bsdf': mat_id, 'emitter': emitter}

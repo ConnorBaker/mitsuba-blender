@@ -150,6 +150,8 @@ def test_both_uses_the_original_surface_for_bump(hsr_cuda_scene, tmp_path, space
     mesh['uvs'] = _frozen(mesh['generated'][mesh['loop_vert'], :2])
     converter = _convert(exporter, tmp_path, {obj.session_uid: mesh})
     assert not converter.export_ctx.accepted_losses
+    assert converter.export_ctx.bump_templates
+    assert not converter.export_ctx.bump_templates.keys() & converter.scene_dict().keys()
     with converter.bound_scene() as loaded:
         si = loaded.ray_intersect(mi.Ray3f([.5, -.5, 5.], [0., 0., -1.]))
         assert bool(si.is_valid()[0]) and int(si.instance_index[0]) != 0
@@ -168,9 +170,9 @@ def test_both_uses_the_original_surface_for_bump(hsr_cuda_scene, tmp_path, space
                                    np.array([-slope, 0., 1.]) / np.hypot(1., slope), atol=1.e-4)
 
 
-def test_base_differentials_respect_uv_seams_and_collapsed_triangles(hsr_cuda_scene):
-    exporter, _ = hsr_cuda_scene
-    from mitsuba_blender.convert.export.final_mesh import _base_chart
+def test_base_differentials_respect_uv_seams_and_collapsed_triangles(hsr_cuda_scene, mi_addon):
+    from importlib import import_module
+    _base_chart = import_module(mi_addon + '.convert.export.final_mesh')._base_chart
 
     p = np.array([[[1, 0, 0], [3, 0, 0], [2, 1, 1]]] * 3, 'f4')
     uv = np.array([[[1, 0], [3, 0], [2, 1]],

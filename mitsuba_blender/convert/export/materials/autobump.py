@@ -101,6 +101,37 @@ def needs_bump(value):
                  or any(needs_bump(v) for v in value.values())))
 
 
+def store_material(ctx, value, key):
+    """Hide unplaced BOTH templates and wrappers from both the XML and dict loaders."""
+    def unplaced(node):
+        if not isinstance(node, dict):
+            return False
+        if node.get('type') == 'ref':
+            return node['id'] in ctx.bump_templates
+        if node.get('type') == 'bump' and node.get('undisplaced') and 'to_world' not in node:
+            return True
+        return any(unplaced(v) for v in node.values())
+
+    if getattr(ctx, 'uses_displacement_bump', False) and unplaced(value):
+        ctx.bump_templates[ctx.sanitize(key)] = value
+    else:
+        ctx.data_add(value, key)
+
+
+def needs_placement(ctx, bsdf_id):
+    """Object-space bump scales with the geometry, including linked mesh copies."""
+    def check(node):
+        if not isinstance(node, dict):
+            return False
+        if node.get('type') == 'ref':
+            return needs_placement(ctx, node['id'])
+        if node.get('type') == 'bump' and node.get('displacement_space') == 'object':
+            return True
+        return any(check(v) for v in node.values())
+
+    return getattr(ctx, 'uses_displacement_bump', False) and check(ctx.data_get(bsdf_id))
+
+
 def _base_coordinates(value, to_world):
     """Use the pre-displacement shading point for object-space coordinates."""
     if not isinstance(value, dict):

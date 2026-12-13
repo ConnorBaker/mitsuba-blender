@@ -77,6 +77,26 @@ def test_scaled_placements(hsr_cuda_scene, tmp_path, kind, space, render):
         assert len(scene_mi.shapes()) >= 2
 
 
+def test_linked_objects_bind_independent_bump_slopes(hsr_cuda_scene, tmp_path):
+    exporter, scene = hsr_cuda_scene
+    _mapped(scene)
+    cube = bpy.data.objects['Cube']
+    cube.scale.z = 3.
+    other = cube.copy()
+    other.scale.z = .5
+    other.location.x = 4.
+    scene.collection.objects.link(other)
+    converter = _export(exporter, tmp_path)
+    shapes = _nodes(converter, 'packed')
+    assert len(shapes) == 2 and not _nodes(converter, 'shapegroup')
+    assert len({s['bsdf']['id'] for s in shapes}) == 2
+    for shape in shapes:
+        bump = converter.export_ctx.data_get(shape['bsdf']['id'])['bump_reference']
+        _normal(bump, .25 * float(shape['to_world'].matrix[2, 2]))
+    with converter.bound_scene() as loaded:
+        assert loaded.shapes()
+
+
 @pytest.mark.parametrize('direction,slope', [('vector', -.5), ('map', .25 / 2.**.5),
                                               ('geometry', .25)])
 def test_linked_displacement_direction(hsr_cuda_scene, tmp_path, direction, slope):
