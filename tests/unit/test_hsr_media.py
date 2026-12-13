@@ -683,6 +683,31 @@ def test_openvdb_and_world(fog, tmp_path, case):
 
 
 @pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')
+def test_openvdb_signed_world(fog, tmp_path):
+    import mitsuba as mi
+    _, scene, compat, _ = fog
+    _grid(fog, 'WORLD')
+    tree = compat.ensure_node_tree(scene.world)
+    node = tree.nodes.new('ShaderNodeVolumePrincipled')
+    node.inputs['Color'].default_value = (0., 0., 0., 1.)
+    node.inputs['Density'].default_value = .125
+    node.inputs['Temperature Attribute'].default_value = ''
+    node.inputs['Temperature'].default_value = 1200.
+    node.inputs['Blackbody Intensity'].default_value = 1.
+    tree.links.new(node.outputs[0], tree.get_output_node('CYCLES').inputs['Volume'])
+    converter = _export(fog, tmp_path)
+    target = converter.dict_to_scene()
+    xml = tmp_path / 'world.xml'
+    converter.dict_to_xml(str(xml))
+    expected = np.array([3.965532868, .227897341, -.087813011]) * (5.670373e-14 / math.pi * 1200. ** 4)
+    for loaded in (target, mi.load_file(str(xml))):
+        shape = loaded.shapes()[0]
+        for medium in (shape.interior_medium(), shape.exterior_medium()):
+            actual = np.asarray(medium.eval_emission(mi.MediumInteraction3f())).ravel()
+            np.testing.assert_allclose(actual, expected, rtol=4e-5, atol=2e-6)
+
+
+@pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')
 def test_openvdb_incompatible_world(fog, tmp_path):
     node = _grid(fog, 'WORLD')
     node.inputs['Color'].default_value = (.5, .25, .75, 1.)

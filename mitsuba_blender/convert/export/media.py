@@ -728,8 +728,10 @@ def export_grid(ctx, instance):
         # The positive B-spline weights sum to one. Leave a rounding margin.
         medium['majorant_factor'] = 1.00001
     if emission is not None:
-        medium['emission'] = (_spectrum(ctx, emission) if emission.ndim == 1
-                              else write('emission', emission))
+        # A constvolume accepts unbounded RGB. A direct RGB parameter
+        # on the heterogeneous plugin would reject signed thermal colors.
+        medium['emission'] = ({'type': 'constvolume', 'value': _spectrum(ctx, emission)}
+                              if emission.ndim == 1 else write('emission', emission))
         medium['emission_scale'] = peak
         extent = max(transform.to_3x3().col[i].length for i in range(3))
         medium['emission_sampling_rate'] = 2. / extent
