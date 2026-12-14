@@ -48,7 +48,7 @@ class SceneConverter:
     Either save it as an XML or load it as a scene.
     '''
     def __init__(self, render=False, *, fail_on_scene_loss=False, use_cycles_surface=None,
-                 final_meshes=None, use_cycles_ribbons=None):
+                 final_meshes=None, use_cycles_ribbons=None, use_nested_absorption=False):
         """Report known scene differences, optionally refusing them before conversion.
 
         Source-only callers can select the paired surface shader without
@@ -62,7 +62,11 @@ class SceneConverter:
         triangles, or a callback that validates the graph and returns that mapping.
         See convert.export.final_mesh for the array contract. The caller owns
         freshness of the render data. Geometry is used once, without re-displacing.
+
+        use_nested_absorption enables the experimental static RGB absorbing
+        box path for Cycles scenes with box-filtered orthographic sensors.
         """
+        self.use_nested_absorption = use_nested_absorption
         self.use_cycles_surface = use_cycles_surface
         self.final_meshes = final_meshes
         self.export_ctx = export_context.ExportContext()
@@ -158,7 +162,7 @@ class SceneConverter:
         if override is not None:
             ctx.material_override = override.evaluated_get(depsgraph)
         integrator = convert_integrator(ctx, b_scene)
-        media.begin(ctx, integrator, b_scene, layer)
+        media.begin(ctx, integrator, b_scene, layer, nested_absorption=self.use_nested_absorption)
         ctx.data_add(integrator)
 
         # HSR (ports 9e5bd4a): `hide_render` on the OBJECT is only HALF of
@@ -255,6 +259,7 @@ class SceneConverter:
                     if layer.use_strand:
                         hair.export_hair(self.export_ctx, object_instance)
         final.finish()
+        media.finish(ctx)
 
     def _skip_instance(self, object_instance, use_selection, log=True):
         if use_selection:

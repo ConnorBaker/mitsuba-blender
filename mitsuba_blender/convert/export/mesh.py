@@ -625,10 +625,10 @@ class GeometryExporter:
         placement = final_placement if final else to_world
         surface_id = specialize_bump(export_ctx, bsdf_id, placement, name, final=final)
         entry['bsdf'] = export_ctx.create_ref(surface_id)
-        if getattr(export_ctx, 'volume_materials', None):
-            media.bind_boundary(export_ctx, entry, bsdf_id)
         if to_world is not None:
             entry['to_world'] = to_world
+        if getattr(export_ctx, 'volume_materials', None):
+            media.bind_boundary(export_ctx, entry, bsdf_id, mi_mesh)
         if emitter is not None:
             from .materials.coordinates import emitter_coordinates
             entry['emitter'] = emitter_coordinates(emitter, to_world)

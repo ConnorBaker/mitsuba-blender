@@ -405,7 +405,7 @@ def homogeneous_parameters(ctx, absorption, scattering, phase, emission, *, infi
     return params
 
 
-def begin(ctx, integrator, scene, layer):
+def begin(ctx, integrator, scene, layer, *, nested_absorption=False):
     """Keep per-scene state out of node conversion and reset it on reuse."""
     ctx.medium_integrator = integrator
     ctx.volume_materials = {}
@@ -416,6 +416,26 @@ def begin(ctx, integrator, scene, layer):
     ctx.use_volumes = getattr(layer, 'use_volumes', True)
     ctx.volume_scene = scene
     ctx.volumes_enabled = False
+    ctx.nested_absorption = None
+    if nested_absorption and ctx.use_volumes:
+        import mitsuba as mi
+        from ._nested_absorption import NestedAbsorption
+
+        if (scene.render.engine != 'CYCLES' or scene.render.use_motion_blur or
+                'rgb' not in (mi.variant() or '')):
+            raise ConversionError('Nested absorption requires an RGB Cycles export without motion blur.')
+        if scene.cycles.pixel_filter_type != 'BOX' or getattr(scene.cycles, 'volume_biased', False):
+            raise ConversionError('Nested absorption requires a box camera filter and unbiased volume transport.')
+        ctx.nested_absorption = NestedAbsorption()
+
+
+def finish(ctx):
+    if ctx.nested_absorption is not None and ctx.nested_absorption.boundaries:
+        def store_absorption(absorption):
+            zeros = np.zeros(3)
+            return _store(ctx, homogeneous_parameters(ctx, absorption, zeros, None, zeros))
+
+        ctx.nested_absorption.finalize(ctx.world_medium, store_absorption)
 
 
 def _enable(ctx):
@@ -453,7 +473,12 @@ def _store(ctx, medium):
 def world(ctx, owner):
     socket = volume_socket(owner)
     if socket is not None and ctx.use_volumes:
-        params = homogeneous(ctx, socket, infinite=True)
+        if ctx.nested_absorption is None:
+            params = homogeneous(ctx, socket, infinite=True)
+        else:
+            terms = _transport_terms(ctx, socket)
+            ctx.nested_absorption.absorption(terms)
+            params = homogeneous_parameters(ctx, *terms, infinite=True)
         if params is not None:
             ctx.world_medium = _store(ctx, params)
 
@@ -466,8 +491,18 @@ def material(ctx, owner):
     key = material_id(owner, ctx)
     if key in ctx.volume_materials:
         return
-    with material_scope(ctx, owner):
-        params = homogeneous(ctx, socket) if ctx.use_volumes else None
+    params = None
+    if ctx.use_volumes:
+        with material_scope(ctx, owner):
+            if ctx.nested_absorption is None:
+                params = homogeneous(ctx, socket)
+            else:
+                surface = socket.node.inputs.get('Surface')
+                if surface is not None and surface.is_linked:
+                    raise ConversionError('Nested absorption requires volume-only boundary materials.')
+                absorption = ctx.nested_absorption.absorption(_transport_terms(ctx, socket))
+                if absorption.any():
+                    ctx.nested_absorption.materials[key] = absorption
     ctx.volume_materials[key] = _store(ctx, params) if params is not None else None
 
 
@@ -479,6 +514,8 @@ def materialx_interior(ctx, owner, params):
     if key in ctx.volume_materials or volume_socket(owner) is not None:
         raise ConversionError('A MaterialX interior conflicts with the Blender Volume connection.')
     if ctx.use_volumes:
+        if ctx.nested_absorption is not None:
+            raise ConversionError('Nested absorption does not support MaterialX interiors.')
         if ctx.world_medium is not None:
             raise ConversionError('A MaterialX interior and world volume need combined '
                                   'extinction, scattering and emission coefficients.')
@@ -523,6 +560,13 @@ def _register(ctx, bm, name, interior):
 def check_boundary(ctx, mesh, parts, matrix, displacements):
     """Mitsuba allows one interior medium per closed, oriented boundary."""
     keys = [p[1] for p in parts]
+    nested = getattr(ctx, 'nested_absorption', None)
+    if nested is not None and any(k in nested.materials for k in keys):
+        if len(parts) != 1 or parts[0][2] is not None or parts[0][3] != 'all':
+            raise ConversionError(f'{mesh.name}: nested absorption requires one fully visible volume-only part.')
+        if any(d is not None for d in displacements.values()):
+            raise ConversionError(f'{mesh.name}: displaced medium boundaries are unsupported.')
+        return
     interiors = [ctx.volume_materials.get(k) for k in keys]
     if not any(interiors):
         return
@@ -548,7 +592,11 @@ def check_boundary(ctx, mesh, parts, matrix, displacements):
         bm.free()
 
 
-def bind_boundary(ctx, entry, bsdf):
+def bind_boundary(ctx, entry, bsdf, mesh=None):
+    nested = ctx.nested_absorption
+    if nested is not None and bsdf in nested.materials:
+        nested.collect(nested.materials[bsdf], entry, mesh)
+        return
     interior = ctx.volume_materials.get(bsdf)
     if interior is not None:
         entry['interior'] = interior.copy()
@@ -559,6 +607,9 @@ def bind_boundary(ctx, entry, bsdf):
 def sensor(ctx, params, instance):
     if ctx.world_medium is not None:
         params['medium'] = ctx.world_medium.copy()
+    if ctx.nested_absorption is not None:
+        ctx.nested_absorption.sensors.append(params)
+        return
     camera = instance.object.data
     corners = camera.view_frame(scene=ctx.volume_scene)
     near = float(camera.clip_start)
@@ -710,6 +761,8 @@ def export_grid(ctx, instance):
     import bmesh
     import mitsuba as mi
     obj = instance.object
+    if ctx.nested_absorption is not None:
+        raise ConversionError('Nested absorption does not support OpenVDB boundaries.')
     if ctx.motion is not None:
         raise ConversionError(f'{obj.name}: OpenVDB motion over a shutter is unsupported.')
     check_visibility(obj)
