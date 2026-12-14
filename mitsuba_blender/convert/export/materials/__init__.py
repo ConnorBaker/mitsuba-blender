@@ -184,7 +184,7 @@ def _convert_sides(export_ctx, b_mat, ref):
     return {'bsdf': bsdf, 'emitter': front['emitter']}
 
 
-def convert_material(export_ctx, b_mat):
+def convert_material(export_ctx, b_mat, *, opaque_film_geometry=False):
     '''Convert a Blender material into {'bsdf': dict,
     'emitter': dict|None}. An unlinked Surface is a black BSDF. A failing
     view-layer override would change the entire scene and can be fatal.'''
@@ -194,11 +194,18 @@ def convert_material(export_ctx, b_mat):
     original = getattr(b_mat, "original", b_mat)
     settings = getattr(original, 'mitsuba', None)
     external = settings and settings.materialx_file
+    opaque_film = getattr(settings, 'use_materialx_opaque_film', False)
     previous = getattr(export_ctx, 'current_material_name', None)
     previous_bump = getattr(export_ctx, 'automatic_bump', None)
     export_ctx.automatic_bump = None
     export_ctx.current_material_name = getattr(b_mat, 'name_full', b_mat.name)
     try:
+        if opaque_film:
+            if not opaque_film_geometry:
+                raise ExportLoss('materialx_opaque_film_geometry',
+                                 f'Opaque film on "{b_mat.name}" needs a verified flat mesh placement.')
+            from .materialx import convert_materialx
+            return convert_materialx(export_ctx, b_mat, opaque_film=True)
         if external:
             from .materialx import convert_materialx
             return convert_materialx(export_ctx, b_mat)
@@ -253,6 +260,9 @@ def convert_material(export_ctx, b_mat):
     except ExportLoss:
         raise
     except Exception as e:
+        if opaque_film:
+            raise ExportLoss('materialx_opaque_film_profile',
+                             f'Opaque film on "{b_mat.name}": {e}') from e
         if os.environ.get('MITSUBA_BLENDER_DEBUG'):
             import traceback
             traceback.print_exc()
@@ -288,7 +298,7 @@ def add_material_to_dict(export_ctx, mat_id, bsdf, emitter):
     export_ctx.exported_mats[mat_id] = {'bsdf': mat_id, 'emitter': emitter}
 
 
-def export_material(export_ctx, b_mat):
+def export_material(export_ctx, b_mat, *, opaque_film_geometry=False):
     '''Convert a Blender material and store it in the scene dict, once per
     material name.'''
     if b_mat is None:
@@ -297,7 +307,7 @@ def export_material(export_ctx, b_mat):
     if export_ctx.data_get(mat_id) is not None \
             or mat_id in export_ctx.exported_mats:
         return
-    result = convert_material(export_ctx, b_mat)
+    result = convert_material(export_ctx, b_mat, opaque_film_geometry=opaque_film_geometry)
     if 'ray_visibility' in result:
         export_ctx.material_ray_visibility[mat_id] = result['ray_visibility']
     add_material_to_dict(export_ctx, mat_id, result['bsdf'],

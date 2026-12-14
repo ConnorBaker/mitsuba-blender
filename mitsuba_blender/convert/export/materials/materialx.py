@@ -33,14 +33,23 @@ def _copy_images(params, root, subfolder, copied, visited):
             params[name] = copied[path]
 
 
-def convert_materialx(ctx, material):
-    require_rgb('open_pbr_surface')
+def wants_opaque_film(material):
+    original = getattr(material, 'original', material)
+    return getattr(getattr(original, 'mitsuba', None), 'use_materialx_opaque_film', False)
+
+
+def convert_materialx(ctx, material, *, opaque_film=False):
+    require_rgb('materialx_opaque_film' if opaque_film else 'open_pbr_surface')
     from mitsuba.python.materialx import load_materialx
 
     settings = material.original.mitsuba
+    if opaque_film and not settings.materialx_file:
+        raise ConversionError('Opaque film requires an external MaterialX file.')
     medium_handled = material_id(material, ctx) in getattr(ctx, 'volume_materials', {})
-    if material.node_tree is not None and not medium_handled:
+    if material.node_tree is not None and (opaque_film or not medium_handled):
         output = material.node_tree.get_output_node('CYCLES')
+        if opaque_film and output is not None and output.inputs['Displacement'].is_linked:
+            raise ConversionError('Opaque film cannot bind a Blender Displacement output.')
         if output is not None and output.inputs['Volume'].is_linked:
             raise ConversionError('A Blender Volume connection cannot be replaced by a '
                                   'MaterialX surface. Keep the volume conversion explicit.')
@@ -58,6 +67,8 @@ def convert_materialx(ctx, material):
         if settings.use_cycles_layers:
             raise ConversionError('Select only one coating model.')
         layers = 'openpbr_coat'
+    if opaque_film:
+        binding['opaque_film'] = True
     result = load_materialx(
         path, material=settings.materialx_material or None,
         translate_standard_surface=settings.translate_standard_surface,

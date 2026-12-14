@@ -245,12 +245,17 @@ DEFAULT_BSDF = {
     }
 }
 
-def material_refs(export_ctx, b_mat):
+def material_refs(export_ctx, b_mat, *, opaque_film_geometry=False):
     '''Export the material if needed; return (bsdf_id, emitter_dict or None).'''
     from .materials import export_material
+    from .materials.materialx import wants_opaque_film
+    if wants_opaque_film(b_mat) and not opaque_film_geometry:
+        from ...io.exporter.export_context import ExportLoss
+        raise ExportLoss('materialx_opaque_film_geometry',
+                         f'Opaque film on "{b_mat.name}" needs a verified flat mesh placement.')
     mat_id = material_id(b_mat, export_ctx)
     with material_scope(export_ctx, b_mat):
-        export_material(export_ctx, b_mat)
+        export_material(export_ctx, b_mat, opaque_film_geometry=opaque_film_geometry)
     mixed = export_ctx.exported_mats.get(mat_id)
     if mixed is not None:
         return mixed['bsdf'], mixed['emitter']
@@ -340,6 +345,11 @@ class GeometryExporter:
             return
         ctx = self.export_ctx
         animation = ctx.motion.transform(ctx, deg_instance) if ctx.motion else None
+        from .materials.materialx import wants_opaque_film
+        if any(wants_opaque_film(mat) for mat in self.materials(deg_instance.object)):
+            self._require_opaque_film_placement(deg_instance, count)
+            self.export_single(deg_instance, opaque_film_geometry=True)
+            return
         if hasattr(ctx, 'medium_integrator') and any(
                 media.has_volume_boundary(m) for m in self.materials(deg_instance.object)):
             if self.is_prototype(deg_instance):
@@ -359,20 +369,45 @@ class GeometryExporter:
         else:
             self.export_instanced(deg_instance, animation)
 
-    def export_single(self, deg_instance):
+    def _require_opaque_film_placement(self, instance, count):
+        from ...io.exporter.export_context import ExportLoss
+
+        obj = instance.object
+        ctx = self.export_ctx
+        matrix = np.asarray(ctx.axis_mat @ instance.matrix_world)
+        if (instance.is_instance or self.is_prototype(instance)
+                or count != 1 or ctx.motion is not None or ctx.material_override is not None
+                or obj.type != 'MESH' or not obj.is_evaluated
+                or len(self.materials(obj)) != 1 or obj.modifiers
+                or (self.final_meshes is not None and self.final_meshes.meshes)
+                or not obj.visible_shadow
+                or not np.isfinite(matrix).all()
+                or not np.array_equal(matrix[:3, :3], np.eye(3))
+                or not np.array_equal(matrix[3], [0., 0., 0., 1.])):
+            raise ExportLoss('materialx_opaque_film_geometry',
+                             f'Opaque film on "{obj.name}" needs a static direct evaluated triangle '
+                             'mesh with one material and translation-only placement.')
+        mesh = obj.data
+        if (mesh.has_custom_normals or not any(uv.active_render for uv in mesh.uv_layers)
+                or any(poly.use_smooth or poly.loop_total != 3 for poly in mesh.polygons)):
+            raise ExportLoss('materialx_opaque_film_geometry',
+                             f'Opaque film on "{obj.name}" needs flat triangles with primary UVs and without custom normals.')
+
+    def export_single(self, deg_instance, *, opaque_film_geometry=False):
         key = self.instance_key(deg_instance)
         if key in self.group_ids:
             return
         self.group_ids[key] = None
         name_clean = bpy.path.clean_name(deg_instance.object.name_full)
-        self.export_plain(deg_instance, name_clean)
+        self.export_plain(deg_instance, name_clean, opaque_film_geometry=opaque_film_geometry)
 
-    def export_plain(self, deg_instance, name_clean):
+    def export_plain(self, deg_instance, name_clean, *, opaque_film_geometry=False):
         '''Export one occurrence as plain shapes carrying their own
         object-to-world transform.'''
         export_ctx = self.export_ctx
         to_world = export_ctx.transform_matrix(deg_instance.matrix_world)
-        converted = self.convert_parts(deg_instance.object, name_clean, deg_instance.matrix_world)
+        converted = self.convert_parts(deg_instance.object, name_clean, deg_instance.matrix_world,
+                                       opaque_film_geometry=opaque_film_geometry)
         if any(emitter is not None and visibility in {'all', 'primary'}
                for _, _, emitter, visibility, _, _ in converted):
             check_emitter_camera_visibility(export_ctx, deg_instance)
@@ -468,7 +503,7 @@ class GeometryExporter:
                     export_ctx.transform_matrix(deg_instance.matrix_world)
             })
 
-    def convert_parts(self, b_object, name_clean, matrix=None):
+    def convert_parts(self, b_object, name_clean, matrix=None, *, opaque_film_geometry=False):
         '''Convert the object into one (name, bsdf_id, emitter, visibility,
         mesh) tuple per non-empty material slot. Parts that no ray type can
         see are left out.'''
@@ -478,12 +513,13 @@ class GeometryExporter:
             b_mesh = b_object.to_mesh()
 
         try:
-            return self._convert_mesh(b_object, b_mesh, name_clean, matrix)
+            return self._convert_mesh(b_object, b_mesh, name_clean, matrix,
+                                      opaque_film_geometry=opaque_film_geometry)
         finally:
             if b_object.type != 'MESH':
                 b_object.to_mesh_clear()
 
-    def _convert_mesh(self, b_object, b_mesh, name_clean, matrix=None):
+    def _convert_mesh(self, b_object, b_mesh, name_clean, matrix=None, *, opaque_film_geometry=False):
         export_ctx = self.export_ctx
         slots = self.materials(b_object)
         final = (self.final_meshes.take(b_object, matrix, slots)
@@ -491,6 +527,24 @@ class GeometryExporter:
         mesh_data = MeshData(export_ctx, b_mesh, name_clean, final)
         if mesh_data.prim_count == 0:
             return []
+
+        if opaque_film_geometry:
+            from ...io.exporter.export_context import ExportLoss
+            translation = np.asarray((export_ctx.axis_mat @ matrix).translation, dtype=np.float32)
+            # Packed vertices use float32. Reject faces that collapse in the
+            # uploaded coordinates, including after a large translation.
+            corners = mesh_data.loop_vert.reshape(-1, 3)
+            if mesh_data.uvs is None or not np.isfinite(mesh_data.uvs).all():
+                raise ExportLoss('materialx_opaque_film_geometry',
+                                 f'Opaque film on "{name_clean}" needs finite primary UVs.')
+            for start in range(0, len(corners), 65536):
+                with np.errstate(over='ignore', invalid='ignore', under='ignore'):
+                    points = mesh_data.positions[corners[start:start + 65536]] + translation
+                    area = np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0])
+                    area2 = np.sum(np.square(area), axis=1)
+                if not np.isfinite(area2).all() or not np.all(area2 > 0.):
+                    raise ExportLoss('materialx_opaque_film_geometry',
+                                     f'Opaque film on "{name_clean}" requires finite nondegenerate triangles.')
 
         # Mitsuba applies the visibility per shape, and an emissive part is
         # judged by different flags than a plain one
@@ -543,9 +597,10 @@ class GeometryExporter:
                     suffix += 1
                     name = f'{base}-{suffix:03d}'
                 used_names.add(export_ctx.sanitize(name))
-                if hasattr(export_ctx, 'medium_integrator'):
+                if hasattr(export_ctx, 'medium_integrator') and not opaque_film_geometry:
                     media.material(export_ctx, material)
-                bsdf_id, emitter = material_refs(export_ctx, material)
+                bsdf_id, emitter = material_refs(
+                    export_ctx, material, opaque_film_geometry=opaque_film_geometry)
                 part_visibility = visibility[emitter is not None]
                 from .materials.shadowless import is_shadowless
                 if not b_object.visible_shadow or \
@@ -600,8 +655,13 @@ class GeometryExporter:
         from .materials.coordinates import attach_coordinates
         parts = attach_coordinates(export_ctx, b_mesh, mesh_data, parts,
                                    displaced=any(d is not None for d in displacements.values()))
+        mesh_props = None
+        if opaque_film_geometry:
+            import mitsuba as mi
+            mesh_props = mi.Properties()
+            mesh_props['face_normals'] = True
         converted = [(name, bsdf_id, emitter, part_visibility,
-                      make_mesh(mesh_data, name, prim_mask, None),
+                      make_mesh(mesh_data, name, prim_mask, mesh_props),
                       displacements.get(name))
                      for name, bsdf_id, emitter, part_visibility, prim_mask
                      in parts]

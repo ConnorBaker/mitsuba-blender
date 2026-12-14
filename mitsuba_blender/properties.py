@@ -424,6 +424,11 @@ class MitsubaRenderSettings(PropertyGroup):
 
 
 class MitsubaMaterialSettings(PropertyGroup):
+    use_materialx_opaque_film: BoolProperty(
+        name='Use Opaque OpenPBR Film',
+        description='Use the MaterialX 1.39.6 opaque-film closure on a verified flat mesh',
+        default=False)
+
     materialx_file: StringProperty(
         name='MaterialX File',
         description='Use a MaterialX surface for this material in Mitsuba. '
