@@ -624,14 +624,14 @@ def sensor(ctx, params, instance):
     ctx.camera_volumes.append((params, center, margin, animated))
 
 
-def _read_fields(data, modified, attributes, budget):
+def _read_fields(data, modified, attributes, cubic, budget):
     """Read referenced grids once under the same evaluated VDB snapshot."""
     tool = os.environ.get('MI_VDB_DENSITY') or shutil.which('mi-vdb-density')
     if not tool:
         raise ConversionError('OpenVDB export requires mi-vdb-density on PATH or MI_VDB_DENSITY.')
     if not data.grids.is_loaded and not data.grids.load():
         raise ConversionError(f'{data.name}: loading volume failed: {data.grids.error_message}')
-    result, bounds = {}, {}
+    result, descriptions, commands = {}, {}, {}
     settings = getattr(data, 'render', None)
     precision = getattr(settings, 'precision', 'FULL')
     clipping = float(getattr(settings, 'clipping', 0.))
@@ -643,6 +643,27 @@ def _read_fields(data, modified, attributes, budget):
             if not data.grids.save(filepath=source):
                 raise ConversionError(f'{data.name}: could not save evaluated volume.')
         raw = Path(directory) / 'samples.f32'
+
+        def source_stamp():
+            try:
+                stat = os.stat(source)
+            except OSError as e:
+                raise ConversionError(f'{data.name}: cannot stat the OpenVDB source: {e}') from e
+            return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+        stamp = source_stamp()
+
+        def read(attribute, *args):
+            try:
+                run = subprocess.run(commands[attribute] + list(args), check=True,
+                                     text=True, capture_output=True)
+            except subprocess.CalledProcessError as e:
+                raise ConversionError(
+                    f'{data.name}: OpenVDB {attribute!r} import failed: {e.stderr.strip()}') from e
+            except OSError as e:
+                raise ConversionError(f'Cannot start OpenVDB reader: {e}') from e
+            return json.loads(run.stdout)
+
         for attribute, channels in attributes.items():
             if data.grids.get(attribute) is None:
                 raise ConversionError(f'{data.name}: missing volume attribute {attribute!r}.')
@@ -650,25 +671,23 @@ def _read_fields(data, modified, attributes, budget):
                        '--precision', precision, '--clipping', str(clipping)]
             if channels == 3:
                 command.append('--rgb')
-            try:
-                run = subprocess.run(command, check=True, text=True, capture_output=True)
-            except subprocess.CalledProcessError as e:
-                raise ConversionError(
-                    f'{data.name}: OpenVDB {attribute!r} import failed: {e.stderr.strip()}') from e
-            except OSError as e:
-                raise ConversionError(f'Cannot start OpenVDB reader: {e}') from e
-            meta = json.loads(run.stdout)
-            shape = tuple(meta['shape_zyx'])
-            if (len(shape) != 3 or min(shape) < 1 or math.prod(shape) > budget
-                    or raw.stat().st_size != 4 * channels * math.prod(shape)):
-                raise ConversionError(f'{data.name}: invalid VDB dimensions {shape!r}.')
-            values = np.fromfile(raw, dtype=np.float32).reshape((*shape, channels))
-            if 'active_xyz' not in meta:
-                raise ConversionError('Rebuild mi-vdb-density with NanoVDB precision support.')
-            bounds[attribute] = meta['active_xyz']
-            # Retain double precision through the shared-lattice check.
-            result[attribute] = values, np.asarray(meta['unit_to_object'], dtype=np.float64)
-    return result, bounds
+            commands[attribute] = command
+            descriptions[attribute] = read(attribute, '--describe')
+
+        unit, shape, windows = lattice(descriptions, cubic, budget)
+        for attribute, window in windows.items():
+            channels = attributes[attribute]
+            meta = read(attribute, '--window', *map(str, window))
+            active = descriptions[attribute]['active_index_xyz']
+            expected_active = None if active is None else (np.asarray(active) - window[:3]).tolist()
+            if meta['active_xyz'] != expected_active:
+                raise ConversionError(f'{data.name}: OpenVDB {attribute!r} topology changed during export.')
+            if tuple(meta['shape_zyx']) != shape or raw.stat().st_size != 4 * channels * math.prod(shape):
+                raise ConversionError(f'{data.name}: invalid VDB dimensions {meta["shape_zyx"]!r}.')
+            result[attribute] = np.fromfile(raw, dtype=np.float32).reshape((*shape, channels)), unit
+        if source_stamp() != stamp:
+            raise ConversionError(f'{data.name}: OpenVDB source changed during export.')
+    return unit, shape, result
 
 
 def _grid_material(ctx, obj):
@@ -715,11 +734,11 @@ def _volume_fields(obj, grid, sigma_t, albedo, *, with_world=False):
         channels = 6
     channels += 3 * bool(grid.sources)
     budget = (64 * 1024 ** 2) // max(channels, sum(attributes.values()))
-    fields, bounds = _read_fields(obj.data, bool(obj.modifiers), attributes, budget)
-    unit, shape, regions = lattice(fields, grid.cubic, budget, bounds)
+    unit, shape, fields = _read_fields(obj.data, bool(obj.modifiers), attributes, grid.cubic, budget)
     if unit is None:
         # Clipping can remove the entire topology of all requested fields.
         return None, {}, 0., None, 0.
+    regions = dict.fromkeys(fields, np.s_[:, :, :])
     fit = matrix = None
     if any(s.blackbody for s in grid.sources):
         from mathutils import Color
@@ -734,8 +753,8 @@ def _volume_fields(obj, grid, sigma_t, albedo, *, with_world=False):
         values *= np.asarray(albedo, dtype=np.float32)
         if values.max(initial=0.) > 1.:
             raise ValueError('OpenVDB scattering albedo exceeds one.')
-        albedo = np.zeros((*shape, 3), dtype=np.float32)
-        albedo[regions[grid.color]] = values
+        # Density normalization also works in place and may share this field.
+        albedo = values.copy()
     if scale:
         values = fields[grid.density][0]
         maximum = float(values.max(initial=0.))
@@ -744,11 +763,7 @@ def _volume_fields(obj, grid, sigma_t, albedo, *, with_world=False):
         if color:
             values = values * np.asarray(sigma_t / scale, dtype=np.float32)
         scale *= maximum
-        if values.shape[:-1] == shape:
-            density = values
-        else:
-            density = np.zeros((*shape, values.shape[-1]), dtype=np.float32)
-            density[regions[grid.density]] = values
+        density = values
     else:
         # The extinction grid determines the tracking bounds even for a
         # transparent flame. The positive sampling floor supplies events.

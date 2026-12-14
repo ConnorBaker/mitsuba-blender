@@ -68,3 +68,42 @@ for grid, limit in (("missing", 45), ("invalid", 45), ("distance", 45), ("densit
     run = extract(grid, limit)
     assert run.returncode != 0 and run.stderr, (grid, run)
 print("Verified scalar and RGB samples, halo, affine map, missing and invalid data and memory bound.")
+
+# The default command retains its local crop. Describing a field ignores
+# dense storage but preserves clipped topology in native half-open indices.
+output = Path("samples.f32")
+old_samples = output.read_bytes()
+run = extract("off_topology", 1, "--describe")
+assert run.returncode == 0, run.stderr
+description = json.loads(run.stdout)
+assert description["active_index_xyz"] == [[0, 3, 1], [1, 4, 2]]
+center = [4, 3, 1, 1]
+world = [sum(a * b for a, b in zip(row, center)) for row in description["index_to_object"]]
+assert all(math.isclose(a, b, abs_tol=1e-12) for a, b in zip(world, (2.25, -1, .75, 1)))
+color = extract("off_topology_color", 1, "--rgb", "--describe")
+assert color.returncode == 0, color.stderr
+color_description = json.loads(color.stdout)
+color_center = [3, 3, 1, 1]
+color_world = [sum(a * b for a, b in zip(row, color_center))
+               for row in color_description["index_to_object"]]
+assert all(math.isclose(a, b, abs_tol=1e-12) for a, b in zip(world, color_world))
+assert output.read_bytes() == old_samples
+assert extract("off_topology", 26).returncode != 0
+
+# Read a shared 7 x 3 x 3 window even though x=4 lies past the legacy crop.
+window = ("--window", "-1", "2", "0", "7", "3", "3")
+for mode, levels in (("FULL", 0), ("HALF", 65535), ("VARIABLE", 65535)):
+    # This VARIABLE leaf uses 16 bits for its lone active sample at the
+    # endpoint. The mixed leaf above separately tests 8-bit selection.
+    run = extract("off_topology", 63, *window, "--precision", mode, "--clipping", ".5")
+    assert run.returncode == 0, run.stderr
+    meta = json.loads(run.stdout)
+    assert meta["active_xyz"] == [[1, 1, 1], [2, 2, 2]]
+    samples = struct.unpack("=63f", output.read_bytes())
+    expected = round(.375 * levels) / levels if levels else .375
+    assert math.isclose(samples[33], expected, abs_tol=1e-7), (mode, samples[33], expected)
+    assert samples[29] == 1.
+assert extract("off_topology", 62, *window).returncode != 0
+assert extract("off_topology", 63, *window, "--describe").returncode != 0
+assert extract("off_topology", 63, "--window", "2147483647", "0", "0", "2", "1", "1").returncode != 0
+print("Verified topology-only description and bounded sampling of off-topology values.")

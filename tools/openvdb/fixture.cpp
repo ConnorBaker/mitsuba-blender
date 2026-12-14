@@ -55,7 +55,21 @@ int main(int argc, char **argv) {
     for (int x = 0; x < 5; ++x)
         thin->tree().setValue(openvdb::Coord(x, 3, 1), profile[x]);
     thin->tree().setValue(openvdb::Coord(8, 3, 1), .004f);
+    auto off = openvdb::FloatGrid::create(0.f);
+    off->setName("off_topology");
+    off->setTransform(transform->copy());
+    off->tree().setValueOn(openvdb::Coord(0, 3, 1), 1.f);
+    off->tree().setValueOff(openvdb::Coord(4, 3, 1), .375f);
+
+    auto off_color = openvdb::Vec3fGrid::create(openvdb::Vec3f(0.f));
+    off_color->setName("off_topology_color");
+    off_color->setTransform(transform->copy());
+    // One integral x-voxel offset in the rotated index basis.
+    off_color->transform().postTranslate(openvdb::Vec3d(0, .25, 0));
+    off_color->tree().setValueOn(openvdb::Coord(3, 3, 1), openvdb::Vec3f(.5f));
+
     openvdb::io::File file(argv[1]);
-    file.write(openvdb::GridPtrVec{grid, negative, sdf, temperature, flame, shifted, color, thin});
+    file.write(openvdb::GridPtrVec{grid, negative, sdf, temperature, flame, shifted, color, thin,
+                                  off, off_color});
     file.close();
 }
