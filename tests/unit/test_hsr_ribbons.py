@@ -161,15 +161,20 @@ def test_generated_noise_uses_strand_roots(hsr_cuda_scene, tmp_path):
     np.testing.assert_allclose(np.asarray(coords).T, expected, atol=3e-6)
 
 
-@pytest.mark.parametrize('failure', ['nonuniform', 'viewport'])
+@pytest.mark.parametrize('failure', ['nonuniform', 'viewport', 'viewport_children'])
 def test_strict_ribbon_loss(hsr_cuda_scene, tmp_path, failure):
     exporter, scene = hsr_cuda_scene
-    settings = _hair(scene, 'NONE', scale=(1, 1, 1))
+    children = 'SIMPLE' if failure == 'viewport_children' else 'NONE'
+    settings = _hair(scene, children, scale=(1, 1, 1))
     if failure == 'nonuniform':
         bpy.data.objects['Cube'].scale = (2, 1, 1)
         message = 'Nonuniform'
     else:
-        settings.render_step = 3
+        # Neither render-only RNA property tags the viewport dependency graph.
+        if failure == 'viewport':
+            settings.render_step = 3
+        else:
+            settings.rendered_child_count = 4
         message = 'viewport path cache'
     converter = exporter.SceneConverter(render=False, fail_on_scene_loss=True, use_cycles_surface=True,
                                         use_cycles_ribbons=True)

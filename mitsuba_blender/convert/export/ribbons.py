@@ -58,12 +58,19 @@ def options(ctx, inst, psys, emitter):
         return None
     render = ctx.deg.mode == 'RENDER'
     settings = psys.settings
-    if not render and (settings.display_step != settings.render_step or
-                       (settings.child_type != 'NONE' and (
-                           settings.child_percent != settings.rendered_child_count or
-                           settings.display_percentage != 100))):
-        ctx.scene_loss('ribbon_viewport', 'Particle hair uses the viewport path cache. '
-                       'Pass the render dependency graph to export the final strands.')
+    if not render:
+        # Blender does not invalidate the viewport graph when render-only
+        # settings change. Either ID can reveal a different final sampling.
+        candidates = (settings, settings.original)
+        step_mismatch = any(candidate.render_step != settings.display_step
+                            for candidate in candidates)
+        child_mismatch = settings.child_type != 'NONE' and (
+            settings.display_percentage != 100 or
+            any(candidate.rendered_child_count != settings.child_percent
+                for candidate in candidates))
+        if step_mismatch or child_mismatch:
+            ctx.scene_loss('ribbon_viewport', 'Particle hair uses the viewport path cache. '
+                           'Pass the render dependency graph to export the final strands.')
     return 1 << min(curves.subdivisions, 4), scale, render
 
 
