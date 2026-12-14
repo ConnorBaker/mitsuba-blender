@@ -415,6 +415,24 @@ def _grid(fog, space):
 
 
 @pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')
+def test_openvdb_stale_viewport_interpolation(fog, tmp_path):
+    exporter, scene, _, _ = fog
+    _grid(fog, 'WORLD')
+    obj, = (o for o in scene.objects if o.type == 'VOLUME')
+    mat = obj.material_slots[0].material
+    assert _one(_export(fog, tmp_path / 'linear', cycles=True),
+                'heterogeneous')['sigma_t']['filter_type'] == 'trilinear'
+
+    mat.cycles.volume_interpolation = 'CUBIC'
+    with pytest.raises(exporter.media.ConversionError, match='OpenVDB volume interpolation differs'):
+        _export(fog, tmp_path / 'stale', cycles=True)
+
+    mat.update_tag()
+    assert _one(_export(fog, tmp_path / 'cubic', cycles=True),
+                'heterogeneous')['sigma_t']['filter_type'] == 'tricubic'
+
+
+@pytest.mark.skipif('MI_VDB_FIXTURE' not in os.environ, reason='requires tools/openvdb fixture')
 def test_openvdb_biased_cycles(fog, tmp_path):
     _, scene, _, _ = fog
     if not hasattr(scene.cycles, 'volume_biased'):

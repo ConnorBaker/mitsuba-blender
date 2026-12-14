@@ -635,6 +635,14 @@ def _grid_material(ctx, obj):
     socket = volume_socket(mat)
     if socket is None:
         return None
+    # Cycles' interpolation property can change without tagging the material
+    # ID. A viewport graph can then silently retain the previous filter.
+    original_cycles = getattr(mat.original, 'cycles', None)
+    original_interpolation = getattr(original_cycles, 'volume_interpolation', interpolation)
+    if ctx.deg.mode == 'VIEWPORT' and original_interpolation != interpolation:
+        raise ConversionError(f'{mat.name}: OpenVDB volume interpolation differs from the '
+                              'viewport material. Refresh the material or export the render '
+                              'dependency graph.')
     grid = Grid('', cubic=interpolation == 'CUBIC')
     absorption, scattering, phase, emission = _transport_terms(ctx, socket, grid)
     sigma_t, albedo = _extinction(absorption, scattering)
