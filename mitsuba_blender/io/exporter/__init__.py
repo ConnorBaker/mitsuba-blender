@@ -1,7 +1,7 @@
 from contextlib import contextmanager
 
 from . import export_context, plugin_bundle
-from ...convert.export import camera, hair, lights, media, mesh, placement_holdout, pointcloud, world
+from ...convert.export import camera, hair, lights, media, mesh, native_curves, placement_holdout, pointcloud, world
 from ...convert.export.region import RenderRegion
 from ...convert.export.integrator import convert_integrator
 from ...convert.export.motion import sample_motion
@@ -49,7 +49,7 @@ class SceneConverter:
     '''
     def __init__(self, render=False, *, fail_on_scene_loss=False, use_cycles_surface=None,
                  final_meshes=None, use_cycles_ribbons=None, use_nested_absorption=False,
-                 use_pointcloud_spheres=False):
+                 use_pointcloud_spheres=False, use_native_poly_curves=False):
         """Report known scene differences, optionally refusing them before conversion.
 
         Source-only callers can select the paired surface shader without
@@ -67,11 +67,15 @@ class SceneConverter:
         use_pointcloud_spheres enables static ordinary points with explicitly
         assigned smooth diffuse material on the paired CUDA renderer.
 
+        use_native_poly_curves enables the experimental packed export of
+        static opaque POLY strands with constant radius per strand.
+
         use_nested_absorption enables the experimental static RGB absorbing
         box path for Cycles scenes with box-filtered orthographic sensors.
         """
         self.use_nested_absorption = use_nested_absorption
         self.use_pointcloud_spheres = use_pointcloud_spheres
+        self.use_native_poly_curves = use_native_poly_curves
         self.use_cycles_surface = use_cycles_surface
         self.final_meshes = final_meshes
         self.export_ctx = export_context.ExportContext()
@@ -235,9 +239,18 @@ class SceneConverter:
             if object_type == 'CURVES':
                 if (layer.use_strand and self._native_curve_segments(depsgraph, evaluated_obj)
                         and self._visible_geometry(depsgraph, object_instance, use_selection)):
+                    reason = 'Native POLY strand export is disabled.'
+                    if self.use_native_poly_curves:
+                        try:
+                            with ctx.bindings.object_scope(ctx, object_instance):
+                                native_curves.export_native_poly_curves(ctx, object_instance)
+                        except native_curves.UnsupportedNativeCurves as exc:
+                            reason = str(exc)
+                        else:
+                            continue
                     ctx.scene_loss('native_curves_omitted',
-                                   f'Native Curves object "{evaluated_obj.name_full}" is unsupported '
-                                   'and will be omitted.')
+                                   f'Native Curves object "{evaluated_obj.name_full}" will be omitted. '
+                                   f'{reason}')
                 continue
 
             if self._skip_instance(object_instance, use_selection):
