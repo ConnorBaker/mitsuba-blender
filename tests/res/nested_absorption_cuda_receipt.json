@@ -1,0 +1,60 @@
+{
+  "passed": true,
+  "spp_per_draw": 8192,
+  "output_resolution": [
+    32,
+    32
+  ],
+  "cycles_seeds": [
+    1109,
+    9028,
+    16947,
+    24866,
+    32785,
+    40704
+  ],
+  "mitsuba_seeds": [
+    104729,
+    106272,
+    107815,
+    109358,
+    110901,
+    112444
+  ],
+  "exporter_revision": "af221cfee9d1f557f8a4c29fa19a467fa68504e9",
+  "renderer_revision": "fd1745f5f6231e67f0253e8eed8cb8f2eda609c5",
+  "devices": {
+    "cycles": "OPTIX",
+    "mitsuba": "cuda_ad_rgb"
+  },
+  "matched_case_count": 6,
+  "matched_band_count": 10,
+  "camera_max_abs_errors": {
+    "origin_scene_units": 1.1920928955078125E-7,
+    "direction_components": 8.742277657347586E-8
+  },
+  "maximum_absolute_channel_errors": {
+    "cycles_vs_oracle": 0.000028033873421429156,
+    "mitsuba_vs_oracle": 0.0001564965143798086,
+    "mitsuba_vs_cycles": 0.00015816521359446334
+  },
+  "independent_binding_control": {
+    "actual_rgb": [
+      0.04009631209251751,
+      0.23040507826570866,
+      0.0827075912973579
+    ],
+    "independent_oracle_rgb": [
+      0.040079369582281976,
+      0.2303107894368353,
+      0.08267314020185601
+    ],
+    "combined_oracle_rgb": [
+      0.008091885162083642,
+      0.06936827671930475,
+      0.037147436447217796
+    ],
+    "max_abs_error_vs_independent_oracle": 0.00009428882887335677,
+    "max_abs_error_vs_combined_oracle": 0.16103680154640393
+  }
+}

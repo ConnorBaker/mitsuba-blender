@@ -50,6 +50,28 @@ prints the tail of the pytest report plus a final `PASS`/`FAIL` line; the full
 end. The exit code is pytest's exit code (non-zero on failure, also when
 Blender crashes before pytest can report).
 
+
+## Nested absorption CUDA acceptance
+
+Set `R` to the HSR review workspace, which owns the Nix Blender and Mitsuba
+outputs and the shared GPU lock. The runner defaults to the verified nested
+absorption replay checkout and its saved Cycles OptiX baseline. Override
+`NESTED_REPLAY` and `NESTED_CYCLES_BASELINE` to point to equivalent inputs.
+
+```sh
+R=/path/to/hsr-review bash tests/run_nested_absorption_cuda --preflight
+R=/path/to/hsr-review bash tests/run_nested_absorption_cuda --queue
+```
+
+The preflight loads the packed export and checks the signed camera rays.
+The queued run compares six independent 8,192-spp Mitsuba CUDA draws per
+case against the saved OptiX draws and Beer–Lambert oracle. It covers camera
+starts outside and inside both boxes with world absorption or vacuum.
+The control changes only the child's medium interfaces. Outputs and
+input SHA-256 receipts go under `$R/results/volume-nested-export-cuda`.
+The [verified CUDA receipt](res/nested_absorption_cuda_receipt.json) records
+the matched and deliberately incorrect binding errors.
+
 ## Markers
 
 - `@pytest.mark.slow`: takes more than a few seconds (e.g. golden renders at

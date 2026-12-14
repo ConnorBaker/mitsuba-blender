@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+source "${R:?review workspace required}/tools/paths"
+source "$R/tools/resolve-drjit"
+source "$R/tools/mi-profile"
+
+pkg=cuda-09-parity-graph
+mi_test_profile "$pkg"
+renderer="$R/artifacts/render-135-fixed/bin/handheld-blender-render"
+blender=${NESTED_BLENDER:-$(awk '$1 == "exec" && $2 ~ /\/bin\/blender$/ { print $2; exit }' "$renderer")}
+test -x "$blender"
+renderer_site="$R/artifacts/$pkg/lib/python3.14/site-packages"
+drjit_site=$(dirname "$(mi_drjit_path "$renderer_site")")
+
+export NESTED_REPLAY=${NESTED_REPLAY:-$R/dev/volume-nested-replay/investigations/hsr_upstream_202612/renderer/volume_nested}
+baseline=${NESTED_CYCLES_BASELINE:-$R/dev/volume-nested-cuda/nested.DRsxX12P}
+export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 DRJIT_NO_RTLD_DEEPBIND=1
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2
+export LD_LIBRARY_PATH="/run/opengl-driver/lib:${LD_LIBRARY_PATH:-}"
+unset PYTHONHOME PYTHONSTARTUP PYTHONINSPECT PYTHONUSERBASE
+
+run_blender() {
+    PYTHONPATH="$H:$renderer_site:$drjit_site:$MI_NANOBIND_SITE" \
+        "$blender" -b --factory-startup --disable-autoexec -noaudio -t 2 --python-exit-code 17 \
+        --python "$here/_nested_absorption_cuda.py"
+}
+
+if [[ ${1:-} == --locked ]]; then
+    export NESTED_OUT=$2 BLENDER_USER_RESOURCES=$2/blender-gpu
+    unset NESTED_PREFLIGHT
+    mkdir "$BLENDER_USER_RESOURCES"
+    git -C "$here/.." diff --quiet HEAD -- mitsuba_blender
+    git -C "$here/.." rev-parse HEAD >"$NESTED_OUT/addon.rev"
+    cat "$R/artifacts/$pkg.rev" >"$NESTED_OUT/mitsuba.rev"
+    readlink -f "$R/artifacts/$pkg" >"$NESTED_OUT/mitsuba.nix-path"
+    printf '%s\n' "$blender" >"$NESTED_OUT/blender.nix-path"
+    sha256sum "$here/_nested_absorption_cuda.py" "$here/run_nested_absorption_cuda" "$NESTED_REPLAY"/*.py \
+        "$baseline"/*-cycles.npy "$baseline/cycles-device.json" >"$NESTED_OUT/inputs.sha256"
+    for source in "$baseline"/*-cycles.npy "$baseline/cycles-device.json"; do
+        ln -s "$(realpath "$source")" "$NESTED_OUT/${source##*/}"
+    done
+    run_blender >"$NESTED_OUT/mitsuba.log" 2>&1
+    sha256sum --check "$NESTED_OUT/inputs.sha256"
+    "$MI_PY_ENV/bin/python" -B "$NESTED_REPLAY/score_nested.py" "$NESTED_OUT"
+else
+    [[ ${1:-} == --preflight || ${1:-} == --queue ]] || {
+        echo 'Usage: bash tests/run_nested_absorption_cuda [--preflight|--queue]' >&2
+        exit 2
+    }
+    # Bind the authoring and scoring scripts to the original baseline.
+    for item in cycles_nested.py nested_fixture.py score_nested.py; do
+        checksum=$(awk -v name="/$item" 'index($2, name) == length($2)-length(name)+1 {print $1}' "$baseline/inputs.sha256")
+        test -n "$checksum"
+        printf '%s  %s\n' "$checksum" "$NESTED_REPLAY/$item" | sha256sum --check
+    done
+    result_root="$R/results/volume-nested-export-cuda"
+    mkdir -p "$result_root"
+    export NESTED_OUT
+    NESTED_OUT=$(mktemp -d "$result_root/nested.XXXXXXXX")
+    export BLENDER_USER_RESOURCES=$NESTED_OUT/blender-host
+    mkdir "$BLENDER_USER_RESOURCES"
+    echo "$NESTED_OUT"
+    CUDA_VISIBLE_DEVICES='' NESTED_PREFLIGHT=1 run_blender >"$NESTED_OUT/host.log" 2>&1
+    if [[ $1 == --queue ]]; then
+        echo 'Host preflight passed. Waiting for review GPU lock.'
+        flock "$R/dev/review-gpu.lock" bash "$here/run_nested_absorption_cuda" --locked "$NESTED_OUT"
+    fi
+fi
