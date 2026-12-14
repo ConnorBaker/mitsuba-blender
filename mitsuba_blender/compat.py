@@ -24,6 +24,8 @@ def ensure_node_tree(data):
 def image_colorspace(image):
     """Canonical names across OCIO configurations, including Blender 5.3 IDs."""
     settings = image.colorspace_settings
+    if settings.is_data:
+        return 'Non-Color'
     interop_id = getattr(settings, 'interop_id', None)
     if interop_id in {'srgb_rec709_scene', 'srgb_rec709_display'}:
         return 'sRGB'
@@ -35,9 +37,5 @@ def image_colorspace(image):
 
 
 def set_image_data(image):
-    """Read scalar, vector and normal data without a color-space transform."""
-    settings = image.colorspace_settings
-    if hasattr(settings, 'interop_id'):
-        settings.interop_id = 'data'
-    else:
-        settings.name = 'Non-Color'
+    """Use the active OCIO config's data role, even if hidden in the UI."""
+    image.colorspace_settings.is_data = True

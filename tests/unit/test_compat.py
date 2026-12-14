@@ -1,6 +1,9 @@
 """compat.py is the only module allowed to touch version-dependent API."""
 
 import os
+from runpy import run_path
+
+import bpy
 
 REPO_ROOT = os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.realpath(__file__))))
@@ -30,3 +33,14 @@ def test_use_nodes_only_in_compat():
     # use_nodes is deprecated in Blender 5.0 and removed in 6.0; go
     # through compat.uses_nodes / compat.ensure_node_tree instead
     assert _offenders('use_nodes') == []
+
+
+def test_image_data_uses_the_configured_ocio_role():
+    compat = run_path(os.path.join(ADDON_DIR, 'compat.py'))
+    image = bpy.data.images.new('Data Role Probe', 2, 2)
+    try:
+        compat['set_image_data'](image)
+        assert image.colorspace_settings.is_data
+        assert compat['image_colorspace'](image) == 'Non-Color'
+    finally:
+        bpy.data.images.remove(image)
