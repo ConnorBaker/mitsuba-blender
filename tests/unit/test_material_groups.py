@@ -158,3 +158,50 @@ def test_shader_socket_crosses_group_boundary(fresh_scene, export_ctx,
     assert result['bsdf'] != registry.ERROR_BSDF
     assert result['emitter'] is not None
     assert result['emitter']['type'] == 'area'
+
+
+@pytest.mark.skipif(bpy.app.version < (5, 3, 0), reason='Switch shader nodes require Blender 5.3')
+def test_literal_shader_switch_passes_only_the_selected_closure(eval_mod, export_ctx, registry):
+    material = bpy.data.materials.new('Literal Switch')
+    material.use_nodes = True
+    tree = material.node_tree
+    tree.nodes.clear()
+    switch = tree.nodes.new('GeometryNodeSwitch')
+    switch.input_type = 'SHADER'
+    diffuse = tree.nodes.new('ShaderNodeBsdfDiffuse')
+    emission = tree.nodes.new('ShaderNodeEmission')
+    surface = tree.nodes.new('ShaderNodeOutputMaterial').inputs['Surface']
+    tree.links.new(diffuse.outputs[0], switch.inputs['True'])
+    tree.links.new(emission.outputs[0], switch.inputs['False'])
+    tree.links.new(switch.outputs[0], surface)
+
+    for choice, expected in [(True, diffuse), (False, emission)]:
+        switch.inputs['Switch'].default_value = choice
+        assert eval_mod.trace_source(surface)[0] == expected
+        converted = registry.convert_material(export_ctx, material)
+        assert (converted['emitter'] is None) == choice
+
+
+@pytest.mark.skipif(bpy.app.version < (5, 3, 0), reason='Index Switch shader node requires Blender 5.3')
+def test_literal_shader_index_switch_keeps_the_selected_value(eval_mod, export_ctx):
+    material = bpy.data.materials.new('Literal Index Switch')
+    material.use_nodes = True
+    tree = material.node_tree
+    tree.nodes.clear()
+    switch = tree.nodes.new('GeometryNodeIndexSwitch')
+    switch.data_type = 'RGBA'
+    switch.index_switch_items.new()
+    color = tree.nodes.new('ShaderNodeBsdfDiffuse').inputs['Color']
+    tree.links.new(switch.outputs[0], color)
+
+    for i, expected in enumerate(((0., 1., 0., 1.), (1., 0., 0., 1.), (0., 0., 1., 1.))):
+        switch.inputs[i + 1].default_value = expected
+        switch.inputs['Index'].default_value = i
+        result = eval_mod.resolve(export_ctx, color)
+        assert isinstance(result, eval_mod.Constant)
+        assert result.value == expected
+
+    switch.inputs['Index'].default_value = len(switch.index_switch_items)
+    result = eval_mod.resolve(export_ctx, color)
+    assert isinstance(result, eval_mod.Unsupported)
+    assert 'out of range' in result.reason

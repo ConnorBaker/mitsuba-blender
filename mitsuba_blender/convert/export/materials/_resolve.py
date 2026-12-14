@@ -226,6 +226,31 @@ def _index_of(sockets, socket):
     return None
 
 
+def _literal_switch_input(node, source):
+    """Return one typed branch of a Blender shader switch with a literal selector."""
+    binary = node.bl_idname == 'GeometryNodeSwitch'
+    selector = node.inputs['Switch' if binary else 'Index']
+    if selector.is_linked:
+        raise ConversionError(f'shader switch "{node.name}" requires an unlinked selector')
+    index = int(selector.default_value)
+    if binary:
+        selected = node.inputs['True' if index else 'False']
+    else:
+        if not 0 <= index < len(node.index_switch_items):
+            raise ConversionError(f'shader switch "{node.name}" index {index} is out of range')
+        selected = node.inputs[index + 1]
+
+    if selected.type != source.type or source.type not in {'SHADER', 'RGBA', 'VECTOR', 'VALUE', 'INT', 'BOOLEAN'}:
+        raise ConversionError(f'shader switch "{node.name}" has an unsupported socket type {source.type}')
+    link = selected.links[0] if selected.is_linked else None
+    if link is not None and not link.is_muted:
+        if link.from_socket.type != selected.type:
+            raise ConversionError(f'shader switch "{node.name}" requires a same-type branch link')
+    elif source.type == 'SHADER':
+        raise ConversionError(f'shader switch "{node.name}" selects an unlinked shader')
+    return selected
+
+
 def trace_source(socket, stack=()):
     '''Given an input socket and the current path, return where its value comes from
     This gives us two cases:
@@ -267,6 +292,9 @@ def trace_source(socket, stack=()):
             if not internal:
                 return None, socket, stack
             socket = internal[0].from_socket
+
+        elif getattr(node, 'bl_idname', '') in {'GeometryNodeSwitch', 'GeometryNodeIndexSwitch'}:
+            socket = _literal_switch_input(node, source)
 
         # We enter into a new group.
         elif node.type == 'GROUP':
