@@ -89,7 +89,8 @@ Set `NESTED_SCATTER_REPLAY` and `NESTED_CYCLES_BASELINE` to equivalent
 review inputs if needed. The launcher checks packed interfaces, RGB
 coefficients, camera rays, point-light intensity and the bounce budget
 before rendering. The same scorer evaluates both the direct-integrator
-and packed-export comparisons.
+and packed-export comparisons. The [verified packed receipt](res/nested_scatter_export_cuda_receipt.json) also compares the two
+Mitsuba paths with identical seeds.
 
 ## Markers
 
