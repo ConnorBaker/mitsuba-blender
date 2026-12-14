@@ -1,7 +1,7 @@
 from contextlib import contextmanager
 
 from . import export_context, plugin_bundle
-from ...convert.export import camera, hair, lights, media, mesh, placement_holdout, world
+from ...convert.export import camera, hair, lights, media, mesh, placement_holdout, pointcloud, world
 from ...convert.export.region import RenderRegion
 from ...convert.export.integrator import convert_integrator
 from ...convert.export.motion import sample_motion
@@ -48,7 +48,8 @@ class SceneConverter:
     Either save it as an XML or load it as a scene.
     '''
     def __init__(self, render=False, *, fail_on_scene_loss=False, use_cycles_surface=None,
-                 final_meshes=None, use_cycles_ribbons=None, use_nested_absorption=False):
+                 final_meshes=None, use_cycles_ribbons=None, use_nested_absorption=False,
+                 use_pointcloud_spheres=False):
         """Report known scene differences, optionally refusing them before conversion.
 
         Source-only callers can select the paired surface shader without
@@ -63,10 +64,14 @@ class SceneConverter:
         See convert.export.final_mesh for the array contract. The caller owns
         freshness of the render data. Geometry is used once, without re-displacing.
 
+        use_pointcloud_spheres enables static ordinary points with explicitly
+        assigned smooth diffuse material on the paired CUDA renderer.
+
         use_nested_absorption enables the experimental static RGB absorbing
         box path for Cycles scenes with box-filtered orthographic sensors.
         """
         self.use_nested_absorption = use_nested_absorption
+        self.use_pointcloud_spheres = use_pointcloud_spheres
         self.use_cycles_surface = use_cycles_surface
         self.final_meshes = final_meshes
         self.export_ctx = export_context.ExportContext()
@@ -212,9 +217,19 @@ class SceneConverter:
             if object_type == 'POINTCLOUD':
                 if self._visible_pointcloud(depsgraph, object_instance, use_selection):
                     kind = getattr(evaluated_obj.data, 'type', 'POINTS')
+                    reason = 'The static sphere exporter is disabled.'
+                    if self.use_pointcloud_spheres:
+                        try:
+                            parent = object_instance.parent if object_instance.is_instance else None
+                            with ctx.bindings.object_scope(ctx, object_instance):
+                                pointcloud.export_spheres(ctx, object_instance, parent)
+                        except pointcloud.UnsupportedPointCloud as exc:
+                            reason = str(exc)
+                        else:
+                            continue
                     ctx.scene_loss('pointcloud_omitted',
-                                   f'Point cloud "{evaluated_obj.name_full}" ({kind}) is unsupported '
-                                   'and will be omitted.')
+                                   f'Point cloud "{evaluated_obj.name_full}" ({kind}) will be omitted. '
+                                   f'{reason}')
                 continue
 
             if self._skip_instance(object_instance, use_selection):
