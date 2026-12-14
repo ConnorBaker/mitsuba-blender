@@ -83,42 +83,39 @@ class Grid:
         return fields
 
 
-def lattice(data, cubic, budget, bounds):
-    """Return one affine transform and exact integer placements, in z,y,x order.
-
-    The reader returns both the original sample storage and the clipped
-    topology. Only the topology sets the boundary. Crop the stored fields
-    in place to that shared domain, retaining inactive values within it.
-    """
+def lattice(descriptions, cubic, budget):
+    """Plan the shared padded lattice and each field's native integer window."""
     origin = basis = lower = upper = None
     offsets = {}
-    for name, (values, unit) in data.items():
-        size = np.array(values.shape[2::-1], dtype=np.int64)
-        if not np.isfinite(unit).all():
-            raise ValueError(f'{name}: nonfinite OpenVDB transform.')
+    transforms = {}
+    for name, meta in descriptions.items():
+        transform = np.asarray(meta['index_to_object'], dtype=np.float64)
+        if transform.shape != (4, 4) or not np.isfinite(transform).all():
+            raise ValueError(f'{name}: invalid OpenVDB transform.')
         if origin is None:
-            origin = unit[:3, 3]
-            basis = unit[:3, :3] / size
+            origin = transform[:3, 3]
+            basis = transform[:3, :3]
         try:
-            delta = np.linalg.solve(basis, unit[:3, 3] - origin)
-            span = np.linalg.solve(basis, unit[:3, :3])
+            delta = np.linalg.solve(basis, transform[:3, 3] - origin)
+            span = np.linalg.solve(basis, transform[:3, :3])
         except np.linalg.LinAlgError as exc:
             raise ValueError(f'{name}: singular OpenVDB transform.') from exc
-        if (not np.allclose(span, np.diag(size), rtol=0, atol=1e-6)
+        if (not np.allclose(span, np.eye(3), rtol=0, atol=1e-6)
                 or not np.allclose(delta, delta.round(), rtol=0, atol=1e-6)):
             raise ValueError(f'{name}: expected OpenVDB fields on the same voxel lattice.')
-        if np.max(np.abs(delta)) > budget:
-            raise ValueError('OpenVDB field union exceeds the dense voxel budget.')
-        start = delta.round().astype(np.int64)
-        offsets[name] = start, start + size
-        if bounds[name] is None:
+        if np.max(np.abs(delta)) >= 2**32:
+            raise ValueError('OpenVDB field union exceeds the integer coordinate range.')
+        offsets[name] = delta.round().astype(np.int64)
+        transforms[name] = span
+
+        if meta['active_index_xyz'] is None:
             continue
-        active = np.asarray(bounds[name])
+        active = np.asarray(meta['active_index_xyz'])
         if (active.shape != (2, 3) or active.dtype.kind not in 'iu'
-                or np.any(active[0] < 1) or np.any(active[1] >= size)
+                or np.any(active[0] < -(2**31)) or np.any(active[1] > 2**31)
                 or np.any(active[0] >= active[1])):
             raise ValueError(f'{name}: invalid OpenVDB topology bounds.')
-        lo, hi = start + active
+        lo, hi = active + offsets[name]
         lower = lo if lower is None else np.minimum(lower, lo)
         upper = hi if upper is None else np.maximum(upper, hi)
     if not offsets:
@@ -126,26 +123,25 @@ def lattice(data, cubic, budget, bounds):
     if lower is None:
         return None, None, {}
     halo = 2 if cubic else 1
-    lower = lower - halo
+    lower -= halo
     size = upper + halo - lower
     shape = tuple(map(int, size[::-1]))
     if math.prod(shape) > budget:
         raise ValueError('OpenVDB field union exceeds the dense voxel budget.')
+
+    windows = {}
+    for name, offset in offsets.items():
+        first = lower - offset
+        if np.any(first < -(2**31)) or np.any(first + size > 2**31):
+            raise ValueError(f'{name}: OpenVDB sampling window exceeds the integer coordinate range.')
+        if not np.allclose(transforms[name] * size, np.diag(size), rtol=0, atol=1e-6):
+            raise ValueError(f'{name}: expected OpenVDB fields on the same voxel lattice.')
+        windows[name] = (*map(int, first), *map(int, size))
+
     unit = np.eye(4)
     unit[:3, :3] = basis * size
-    unit[:3, 3] = origin + basis @ lower
-    def slices(lo, hi):
-        return tuple(slice(int(x), int(y)) for x, y in zip(lo[::-1], hi[::-1]))
-
-    regions = {}
-    for name, (a, b) in offsets.items():
-        lo, hi = np.clip(np.array([a, b]) - lower, 0, size)
-        src = np.clip(lower - a + lo, 0, b - a)
-        values, matrix = data[name]
-        data[name] = values[slices(src, src + hi - lo)], matrix
-        regions[name] = slices(lo, hi)
-    return unit, shape, regions
-
+    unit[:3, 3] = origin + basis @ (lower - .5)
+    return unit, shape, windows
 
 def _radiance(t, source, fit, rec709_to_scene):
     # Cycles 5.3 kernel/svm/closure.h::svm_node_principled_volume applies
