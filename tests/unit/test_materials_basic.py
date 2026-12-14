@@ -128,10 +128,12 @@ def test_export_glossy_textured_roughness(fresh_scene, exporter, tmp_path,
     tree.links.new(brick.outputs['Fac'], node.inputs['Roughness'])
 
     entry = export_entry(exporter, tmp_path)
-    # Texture-driven roughness passes through without squaring
-    assert entry['bsdf']['alpha'] == {'type': 'math',
-                                      'expr' : 'in[0] >= 0 ? pow(in[0], (2.0)) : 0.0',
-                                      'in0' : {'type' : 'checkerboard'}}
+    # Clamp the linked perceptual value before squaring it for native alpha.
+    assert entry['bsdf']['alpha'] == {
+        'type': 'math',
+        'expr': 'tmp[0] = clip(in[0], 0, 1); tmp[0] * tmp[0]',
+        'in0': {'type': 'checkerboard'},
+    }
 
 
 ##########################

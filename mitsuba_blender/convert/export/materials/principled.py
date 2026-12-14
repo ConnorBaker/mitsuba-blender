@@ -9,6 +9,7 @@ from functools import lru_cache
 
 from . import node_converter, openpbr
 from ._resolve import Constant, eval_color, eval_float, resolve, scalar_from_socket, vector_from_socket
+from .basic import eval_microfacet_roughness
 from .textures import convert_normal_input, _math
 
 
@@ -69,8 +70,7 @@ def convert_principled(export_ctx, ref):
         'type': 'principled',
         'base_color': eval_color(export_ctx, node.inputs['Base Color'],
                                  stack=stack),
-        'roughness': eval_float(export_ctx, node.inputs['Roughness'],
-                                stack=stack),
+        'roughness': eval_microfacet_roughness(export_ctx, node.inputs['Roughness'], stack),
         'metallic': eval_float(export_ctx, node.inputs['Metallic'],
                                stack=stack),
         'anisotropic': eval_float(export_ctx, node.inputs['Anisotropic'],
