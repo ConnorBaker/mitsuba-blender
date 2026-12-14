@@ -73,6 +73,30 @@ def construct(scene, *, convert_to_mesh=False):
     return owner
 
 
+def viewport_switch(scene, *, dormant=False, nested=False):
+    obj = construct(scene)
+    group = obj.modifiers[0].node_group
+    predicate = group.nodes.new('GeometryNodeIsViewport')
+    out = next(node for node in group.nodes if node.bl_idname == 'NodeGroupOutput')
+    prior = out.inputs['Geometry'].links[0].from_socket
+    switch = group.nodes.new('GeometryNodeSwitch')
+    switch.input_type = 'GEOMETRY'
+    group.links.new(predicate.outputs['Is Viewport'], switch.inputs['Switch'])
+    group.links.new(prior, switch.inputs['False'])
+    if dormant:
+        group.links.remove(out.inputs['Geometry'].links[0])
+    else:
+        group.links.new(switch.outputs['Output'], out.inputs['Geometry'])
+    if nested:
+        outer = bpy.data.node_groups.new('Outer fixture', 'GeometryNodeTree')
+        outer.interface.new_socket(name='Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+        out = outer.nodes.new('NodeGroupOutput')
+        sub = outer.nodes.new('GeometryNodeGroup')
+        sub.node_tree = group
+        outer.links.new(sub.outputs['Geometry'], out.inputs['Geometry'])
+        obj.modifiers[0].node_group = outer
+
+
 def modifier_visible_in(scene, *, render):
     modifier = construct(scene).modifiers[0]
     modifier.show_render = render
@@ -111,6 +135,9 @@ def cases():
     yield 'construct_curves', construct, KEY
     yield 'render_only_modifier', lambda s: modifier_visible_in(s, render=True), KEY
     yield 'viewport_only_modifier', lambda s: modifier_visible_in(s, render=False), None
+    yield 'viewport_switch', viewport_switch, KEY
+    yield 'nested_viewport_switch', lambda s: viewport_switch(s, nested=True), KEY
+    yield 'dormant_viewport_switch', lambda s: viewport_switch(s, dormant=True), None
     yield 'construct_to_mesh', lambda s: construct(s, convert_to_mesh=True), None
     yield 'collection_instance', collection_instance, KEY
     yield 'hidden_placement', lambda s: collection_instance(s, hidden=True), None
@@ -177,6 +204,7 @@ for active, prepare, loss in cases():
 
 assert len(checks) == 2 * len(expected), len(checks)
 candidate = os.environ.get('HSR_CURVES_CANDIDATE') == '1'
+detects_switch = os.environ.get('HSR_CURVES_VIEWPORT_SWITCH') == '1'
 for row in checks:
     name = row['fixture']
     print('NATIVE_CURVES_HOST', json.dumps(row), flush=True)
@@ -184,11 +212,14 @@ for row in checks:
         assert row['native_shapes'], row
     if name == 'construct_curves':
         assert row['native_shapes'] == [['Canopy filaments', False, 3, 1]], row
-    if name in {'render_only_modifier', 'viewport_only_modifier'}:
-        generated = (name == 'render_only_modifier') == (row['graph'] == 'RENDER')
+    if name in {'render_only_modifier', 'viewport_only_modifier', 'viewport_switch', 'nested_viewport_switch'}:
+        generated = (name != 'viewport_only_modifier') == (row['graph'] == 'RENDER')
         count, curves = (3, 1) if generated else (0, 0)
         assert row['native_shapes'] == [['Canopy filaments', False, count, curves]], row
-    assert row['loss'] == (expected[name] if candidate else None), row
+    wanted = expected[name] if candidate else None
+    if not detects_switch and name in {'viewport_switch', 'nested_viewport_switch'} and row['graph'] == 'VIEWPORT':
+        wanted = None
+    assert row['loss'] == wanted, row
     if name == 'construct_to_mesh':
         assert row['packed_shapes'] == 2 and not row['native_shapes'], row
 

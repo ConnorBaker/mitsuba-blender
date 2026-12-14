@@ -29,6 +29,27 @@ def _render_visible_objects(b_scene):
     return visible
 
 
+def _uses_viewport_output(tree, checked):
+    if tree is None or tree in checked:
+        return False
+    checked.add(tree)
+    pending = [node for node in tree.nodes
+               if node.type == 'GROUP_OUTPUT' and node.is_active_output]
+    visited = set()
+    while pending:
+        node = pending.pop()
+        if node in visited:
+            continue
+        visited.add(node)
+        if node.bl_idname == 'GeometryNodeIsViewport':
+            return True
+        if node.type == 'GROUP' and _uses_viewport_output(node.node_tree, checked):
+            return True
+        pending.extend(link.from_node for socket in node.inputs for link in socket.links
+                       if socket.enabled and link.is_valid and not link.is_muted)
+    return False
+
+
 def _scene_losses(depsgraph):
     """Settings with measured effects in Cycles that have no exported equivalent."""
     scene = depsgraph.scene
@@ -233,8 +254,8 @@ class SceneConverter:
                 continue
 
             if object_type == 'CURVES':
-                if (layer.use_strand and self._native_curve_segments(depsgraph, evaluated_obj)
-                        and self._visible_geometry(depsgraph, object_instance, use_selection)):
+                if (layer.use_strand and self._visible_geometry(depsgraph, object_instance, use_selection)
+                        and self._native_curve_segments(depsgraph, evaluated_obj)):
                     ctx.scene_loss('native_curves_omitted',
                                    f'Native Curves object "{evaluated_obj.name_full}" is unsupported '
                                    'and will be omitted.')
@@ -298,6 +319,7 @@ class SceneConverter:
     def _native_curve_segments(depsgraph, obj):
         data = obj.data
         original = obj.original
+        render_modifiers = ()
         if depsgraph.mode == 'VIEWPORT' and original.type == 'CURVES':
             render_modifiers = [mod for mod in original.modifiers if mod.show_render]
             if not render_modifiers:
@@ -308,7 +330,13 @@ class SceneConverter:
                 return True
         # Every curve has at least one control point. A one-point curve has
         # no segment in the Cycles hair BVH.
-        return len(data.points) > len(data.curves)
+        if len(data.points) > len(data.curves):
+            return True
+        # A Geometry Nodes viewport branch can produce no strands even
+        # when the final branch has strands and both switches are enabled.
+        checked = set()
+        return any(_uses_viewport_output(mod.node_group, checked)
+                   for mod in render_modifiers if mod.type == 'NODES')
 
     def _visible_pointcloud(self, depsgraph, instance, use_selection):
         return bool(len(instance.object.data.points)) and self._visible_geometry(
