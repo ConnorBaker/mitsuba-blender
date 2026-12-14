@@ -232,6 +232,17 @@ class SceneConverter:
                                    f'{reason}')
                 continue
 
+            if object_type == 'CURVES':
+                data = evaluated_obj.data
+                # Every native curve has at least one control point. A
+                # one-point curve has no segment in the Cycles hair BVH.
+                if (layer.use_strand and len(data.points) > len(data.curves)
+                        and self._visible_geometry(depsgraph, object_instance, use_selection)):
+                    ctx.scene_loss('native_curves_omitted',
+                                   f'Native Curves object "{evaluated_obj.name_full}" is unsupported '
+                                   'and will be omitted.')
+                continue
+
             if self._skip_instance(object_instance, use_selection):
                 continue
 
@@ -287,12 +298,16 @@ class SceneConverter:
         media.finish(ctx)
 
     def _visible_pointcloud(self, depsgraph, instance, use_selection):
+        return bool(len(instance.object.data.points)) and self._visible_geometry(
+            depsgraph, instance, use_selection)
+
+    def _visible_geometry(self, depsgraph, instance, use_selection):
         obj = instance.object
         placement = instance.parent if instance.is_instance else obj
         original = placement.original
         layer = depsgraph.view_layer
 
-        if obj.hide_render or placement.hide_render or not len(obj.data.points):
+        if obj.hide_render or placement.hide_render:
             return False
         if use_selection and not original.select_get(view_layer=layer):
             return False
