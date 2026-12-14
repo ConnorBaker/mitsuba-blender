@@ -70,6 +70,13 @@ def construct(scene, *, convert_to_mesh=False):
         effective = sweep.outputs['Mesh']
     tree.links.new(effective, out.inputs['Geometry'])
     owner.modifiers.new('Curve topology', 'NODES').node_group = tree
+    return owner
+
+
+def modifier_visible_in(scene, *, render):
+    modifier = construct(scene).modifiers[0]
+    modifier.show_render = render
+    modifier.show_viewport = not render
 
 
 def collection_instance(scene, *, hidden=False):
@@ -102,6 +109,8 @@ def layer_off(scene):
 def cases():
     yield 'native', lambda s: native(s.collection), KEY
     yield 'construct_curves', construct, KEY
+    yield 'render_only_modifier', lambda s: modifier_visible_in(s, render=True), KEY
+    yield 'viewport_only_modifier', lambda s: modifier_visible_in(s, render=False), None
     yield 'construct_to_mesh', lambda s: construct(s, convert_to_mesh=True), None
     yield 'collection_instance', collection_instance, KEY
     yield 'hidden_placement', lambda s: collection_instance(s, hidden=True), None
@@ -175,6 +184,10 @@ for row in checks:
         assert row['native_shapes'], row
     if name == 'construct_curves':
         assert row['native_shapes'] == [['Canopy filaments', False, 3, 1]], row
+    if name in {'render_only_modifier', 'viewport_only_modifier'}:
+        generated = (name == 'render_only_modifier') == (row['graph'] == 'RENDER')
+        count, curves = (3, 1) if generated else (0, 0)
+        assert row['native_shapes'] == [['Canopy filaments', False, count, curves]], row
     assert row['loss'] == (expected[name] if candidate else None), row
     if name == 'construct_to_mesh':
         assert row['packed_shapes'] == 2 and not row['native_shapes'], row

@@ -233,10 +233,7 @@ class SceneConverter:
                 continue
 
             if object_type == 'CURVES':
-                data = evaluated_obj.data
-                # Every native curve has at least one control point. A
-                # one-point curve has no segment in the Cycles hair BVH.
-                if (layer.use_strand and len(data.points) > len(data.curves)
+                if (layer.use_strand and self._native_curve_segments(depsgraph, evaluated_obj)
                         and self._visible_geometry(depsgraph, object_instance, use_selection)):
                     ctx.scene_loss('native_curves_omitted',
                                    f'Native Curves object "{evaluated_obj.name_full}" is unsupported '
@@ -296,6 +293,22 @@ class SceneConverter:
                         hair.export_hair(self.export_ctx, object_instance)
         final.finish()
         media.finish(ctx)
+
+    @staticmethod
+    def _native_curve_segments(depsgraph, obj):
+        data = obj.data
+        original = obj.original
+        if depsgraph.mode == 'VIEWPORT' and original.type == 'CURVES':
+            render_modifiers = [mod for mod in original.modifiers if mod.show_render]
+            if not render_modifiers:
+                # Viewport-only geometry never contributes to a Cycles render.
+                data = original.data
+            elif any(not mod.show_viewport for mod in render_modifiers):
+                # A render-only modifier can create strands on an empty base.
+                return True
+        # Every curve has at least one control point. A one-point curve has
+        # no segment in the Cycles hair BVH.
+        return len(data.points) > len(data.curves)
 
     def _visible_pointcloud(self, depsgraph, instance, use_selection):
         return bool(len(instance.object.data.points)) and self._visible_geometry(
