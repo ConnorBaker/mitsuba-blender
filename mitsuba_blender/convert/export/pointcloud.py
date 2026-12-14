@@ -6,6 +6,7 @@ from tempfile import NamedTemporaryFile
 
 import numpy as np
 
+from ...compat import uses_nodes
 from . import placement_holdout
 
 
@@ -94,8 +95,7 @@ def _material(ctx, obj):
     settings = getattr(material.original, 'mitsuba', None)
     if getattr(settings, 'materialx_file', ''):
         raise UnsupportedPointCloud('MaterialX overrides are unsupported on point-cloud spheres.')
-    tree = material.node_tree
-    output = tree.get_output_node('CYCLES') if material.use_nodes and tree else None
+    output = material.node_tree.get_output_node('CYCLES') if uses_nodes(material) else None
     if output is not None:
         surface = output.inputs['Surface']
         if (len(surface.links) == 1 and not output.inputs['Volume'].is_linked
