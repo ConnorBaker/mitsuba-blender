@@ -70,7 +70,7 @@ class SceneConverter:
     '''
     def __init__(self, render=False, *, fail_on_scene_loss=False, use_cycles_surface=None,
                  final_meshes=None, use_cycles_ribbons=None, use_nested_absorption=False,
-                 use_pointcloud_spheres=False):
+                 use_pointcloud_spheres=False, use_cycles_rgb_phase_mean=False):
         """Report known scene differences, optionally refusing them before conversion.
 
         Source-only callers can select the paired surface shader without
@@ -90,8 +90,12 @@ class SceneConverter:
 
         use_nested_absorption enables the experimental static RGB absorbing
         box path for Cycles scenes with box-filtered orthographic sensors.
+
+        use_cycles_rgb_phase_mean enables the Cycles scalar phase preference
+        for a homogeneous Rayleigh plus HG scatter material in RGB.
         """
         self.use_nested_absorption = use_nested_absorption
+        self.use_cycles_rgb_phase_mean = use_cycles_rgb_phase_mean
         self.use_pointcloud_spheres = use_pointcloud_spheres
         self.use_cycles_surface = use_cycles_surface
         self.final_meshes = final_meshes
@@ -188,7 +192,8 @@ class SceneConverter:
         if override is not None:
             ctx.material_override = override.evaluated_get(depsgraph)
         integrator = convert_integrator(ctx, b_scene)
-        media.begin(ctx, integrator, b_scene, layer, nested_absorption=self.use_nested_absorption)
+        media.begin(ctx, integrator, b_scene, layer, nested_absorption=self.use_nested_absorption,
+                    cycles_rgb_phase_mean=self.use_cycles_rgb_phase_mean)
         ctx.data_add(integrator)
 
         # HSR (ports 9e5bd4a): `hide_render` on the OBJECT is only HALF of

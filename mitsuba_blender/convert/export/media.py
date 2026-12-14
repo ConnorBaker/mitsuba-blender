@@ -183,7 +183,7 @@ def _blackbody(ctx, ref):
     return max(0., scale) * tint * scene_linear(t, clamp=False)
 
 
-def _coefficient_terms(ctx, socket, stack, factor, grid):
+def _coefficient_terms(ctx, socket, stack, factor, grid, phase_leaves=None):
     if not factor:
         return
     node, _, group = _resolve.trace_source(socket, stack=stack)
@@ -198,7 +198,7 @@ def _coefficient_terms(ctx, socket, stack, factor, grid):
         else:
             weights = (1., 1.)
         for branch, w in zip(list(node.inputs)[-2:], weights):
-            yield from _coefficient_terms(ctx, branch, group, factor * w, grid)
+            yield from _coefficient_terms(ctx, branch, group, factor * w, grid, phase_leaves)
         return
 
     def read(name):
@@ -294,15 +294,27 @@ def _coefficient_terms(ctx, socket, stack, factor, grid):
         raise ConversionError(f'Unsupported volume closure {kind!r}.')
     if np.any(a < 0.) or np.any(s < 0.) or np.any(e < 0.):
         raise ConversionError('Negative volume coefficients cannot be transported.')
+    if phase_leaves is not None:
+        phase_leaves.append(node.phase if kind == 'ShaderNodeVolumeScatter' else None)
     yield a * factor, s * factor, (e + thermal) * factor, _phase(ctx, ref) if s.any() else None
 
 
-def _transport_terms(ctx, socket, grid=None):
+def _transport_terms(ctx, socket, grid=None, *, cycles_rgb_phase_mean=False):
     absorption = np.zeros(3)
     scattering = np.zeros(3)
     phase = None
     emission = np.zeros(3)
-    for a, s, e, p in _coefficient_terms(ctx, socket, (), 1., grid):
+    phase_leaves = [] if cycles_rgb_phase_mean else None
+    terms = _coefficient_terms(ctx, socket, (), 1., grid, phase_leaves)
+    if phase_leaves is not None:
+        terms = list(terms)
+        cycles_rgb_phase_mean = (
+            len(terms) == 2 and set(phase_leaves) == {'RAYLEIGH', 'HENYEY_GREENSTEIN'}
+            and {p['type'] for _, _, _, p in terms if p} == {'rayleigh', 'hg'}
+            and all(not a.any() and not e.any() and np.isfinite(s).all() and (s > 0.).all()
+                    for a, s, e, _ in terms)
+        )
+    for a, s, e, p in terms:
         if p is not None:
             if grid and phase is not None and phase != p:
                 # A common spatial multiplier cancels from every ratio.
@@ -310,7 +322,7 @@ def _transport_terms(ctx, socket, grid=None):
                 fields = {(t.attribute, t.rgb) for t in grid.scattering}
                 if len(fields) != 1:
                     raise ConversionError('Mixed OpenVDB closures require spatial phase weights.')
-            phase = _combined_phase(phase, scattering, p, s)
+            phase = _combined_phase(phase, scattering, p, s, cycles_rgb_phase_mean=cycles_rgb_phase_mean)
         absorption += a
         scattering += s
         emission += e
@@ -349,11 +361,15 @@ def _spectrum(ctx, color):
 
 
 def homogeneous(ctx, socket, *, infinite=False):
-    return homogeneous_parameters(ctx, *_transport_terms(ctx, socket), infinite=infinite)
+    surface = socket.node.inputs.get('Surface')
+    mean_phase = (getattr(ctx, 'cycles_rgb_phase_mean', False) and not infinite and ctx.world_terms is None
+                  and (surface is None or not surface.is_linked))
+    return homogeneous_parameters(
+        ctx, *_transport_terms(ctx, socket, cycles_rgb_phase_mean=mean_phase), infinite=infinite)
 
 
-def _combined_phase(phase, scattering, other, extra):
-    """A scalar blend can represent two lobes only with one ratio across RGB."""
+def _combined_phase(phase, scattering, other, extra, *, cycles_rgb_phase_mean=False):
+    """Use the existing common ratio or the explicitly enabled Cycles compatibility rule."""
     if not extra.any():
         return phase
     if not scattering.any():
@@ -369,7 +385,19 @@ def _combined_phase(phase, scattering, other, extra):
     if (not 0. < np.float32(ratio) < 1. or
             not np.allclose(weight, ratio, rtol=2e-6, atol=0.) or
             not np.allclose(1. - weight, 1. - ratio, rtol=2e-6, atol=0.)):
-        raise ConversionError('These volume phase functions require RGB-dependent weights.')
+        if not cycles_rgb_phase_mean:
+            raise ConversionError('These volume phase functions require RGB-dependent weights.')
+        # Cycles closure_sample_weight uses average(RGB); phase evaluation
+        # and sampling normalize these two weights after summing extinction.
+        with np.errstate(over='ignore', invalid='ignore'):
+            sample_weights = np.asarray((scattering, extra), dtype=np.float32).sum(axis=1)
+            sample_weights *= np.float32(1. / 3.)
+            combined = sample_weights[0] + sample_weights[1]
+        if not np.isfinite(combined) or not (sample_weights > 0.).all():
+            raise ConversionError('Invalid Cycles RGB phase sample weights.')
+        ratio = float(sample_weights[1] / combined)
+        if not 0. < ratio < 1.:
+            raise ConversionError('Unrepresentable Cycles RGB phase sample ratio.')
     return {'type': 'blendphase', 'weight': ratio, 'phase1': phase, 'phase2': other}
 
 
@@ -405,7 +433,7 @@ def homogeneous_parameters(ctx, absorption, scattering, phase, emission, *, infi
     return params
 
 
-def begin(ctx, integrator, scene, layer, *, nested_absorption=False):
+def begin(ctx, integrator, scene, layer, *, nested_absorption=False, cycles_rgb_phase_mean=False):
     """Keep per-scene state out of node conversion and reset it on reuse."""
     ctx.medium_integrator = integrator
     ctx.volume_materials = {}
@@ -417,6 +445,15 @@ def begin(ctx, integrator, scene, layer, *, nested_absorption=False):
     ctx.volume_scene = scene
     ctx.volumes_enabled = False
     ctx.nested_absorption = None
+    ctx.cycles_rgb_phase_mean = False
+    if cycles_rgb_phase_mean and ctx.use_volumes:
+        import mitsuba as mi
+
+        ctx.cycles_rgb_phase_mean = (
+            scene.render.engine == 'CYCLES'
+            and mi.variant() in {'scalar_rgb', 'cuda_ad_rgb'}
+            and not getattr(scene.cycles, 'volume_biased', False)
+        )
     if nested_absorption and ctx.use_volumes:
         import mitsuba as mi
         from ._nested_absorption import NestedAbsorption
