@@ -8,7 +8,7 @@ from test_hsr_render_features import _export, _nodes
 
 LOSS_KEY = 'pointcloud_omitted'
 RAY_FLAGS = ('visible_camera', 'visible_diffuse', 'visible_glossy',
-             'visible_transmission', 'visible_shadow', 'visible_volume_scatter')
+             'visible_transmission', 'visible_shadow', 'visible_volume_scatter', 'visible_raycast')
 
 
 def _pointcloud(scene, kind, *, count=2):

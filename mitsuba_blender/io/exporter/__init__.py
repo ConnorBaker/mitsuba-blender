@@ -207,11 +207,19 @@ class SceneConverter:
                 window_manager.progress_update(progress_counter)
             progress_counter += 1
 
+            evaluated_obj = object_instance.object
+            object_type = evaluated_obj.type
+            if object_type == 'POINTCLOUD':
+                if self._visible_pointcloud(depsgraph, object_instance, use_selection):
+                    kind = getattr(evaluated_obj.data, 'type', 'POINTS')
+                    ctx.scene_loss('pointcloud_omitted',
+                                   f'Point cloud "{evaluated_obj.name_full}" ({kind}) is unsupported '
+                                   'and will be omitted.')
+                continue
+
             if self._skip_instance(object_instance, use_selection):
                 continue
 
-            evaluated_obj = object_instance.object
-            object_type = evaluated_obj.type
             if object_type in {'MESH', 'FONT', 'SURFACE', 'META'}:
                 if (evaluated_obj.is_holdout or
                     (not object_instance.is_instance and
@@ -233,23 +241,6 @@ class SceneConverter:
                     camera_exported = True
             elif object_type == 'LIGHT':
                 lights.export_light(self.export_ctx, object_instance)
-            elif object_type == 'POINTCLOUD':
-                # Ignore empty containers and instancers with hidden source
-                # geometry. Their visible instances are checked separately.
-                if depsgraph.mode == 'RENDER':
-                    show_self = object_instance.show_self
-                else:
-                    show_self = (not evaluated_obj.is_instancer or
-                                 evaluated_obj.show_instancer_for_render)
-                if show_self and len(evaluated_obj.data.points):
-                    parent = object_instance.parent if object_instance.is_instance else None
-                    ray_flags = ('visible_camera', 'visible_diffuse', 'visible_glossy',
-                                 'visible_transmission', 'visible_shadow', 'visible_volume_scatter')
-                    if any(getattr(evaluated_obj, flag) and (parent is None or getattr(parent, flag))
-                           for flag in ray_flags):
-                        ctx.scene_loss('pointcloud_omitted',
-                                       f'Point cloud "{evaluated_obj.name_full}" is unsupported '
-                                       'and will be omitted.')
             elif object_type == 'VOLUME':
                 # Camera endpoints are known in the second pass.
                 pass
@@ -277,6 +268,45 @@ class SceneConverter:
                         hair.export_hair(self.export_ctx, object_instance)
         final.finish()
         media.finish(ctx)
+
+    def _visible_pointcloud(self, depsgraph, instance, use_selection):
+        obj = instance.object
+        placement = instance.parent if instance.is_instance else obj
+        original = placement.original
+        layer = depsgraph.view_layer
+
+        if obj.hide_render or placement.hide_render or not len(obj.data.points):
+            return False
+        if use_selection and not original.select_get(view_layer=layer):
+            return False
+
+        if depsgraph.mode == 'RENDER':
+            if not instance.show_self:
+                return False
+        else:
+            # Viewport graphs still contain placements disabled for render.
+            # Objects from a background scene can be absent from scene.objects.
+            if (depsgraph.scene.objects.get(original.name) == original
+                    and original not in self.render_visible_objects):
+                return False
+            collection = placement.instance_collection
+            if (instance.is_instance and placement.instance_type == 'COLLECTION'
+                    and collection is not None and collection.hide_render):
+                return False
+            if not instance.is_instance and obj.is_instancer and not obj.show_instancer_for_render:
+                return False
+
+        indirect_flags = ('visible_diffuse', 'visible_glossy', 'visible_transmission',
+                          'visible_shadow', 'visible_volume_scatter', 'visible_raycast')
+        if any(getattr(obj, flag, False) and getattr(placement, flag, False)
+               for flag in indirect_flags):
+            return True
+        if not (obj.visible_camera and placement.visible_camera):
+            return False
+        # Cycles uses the placement's base flags. Holdout preserves camera
+        # visibility even for an indirect-only collection.
+        return placement.is_holdout or original.holdout_get(view_layer=layer) or not (
+            original.indirect_only_get(view_layer=layer))
 
     def _skip_instance(self, object_instance, use_selection, log=True):
         if use_selection:
