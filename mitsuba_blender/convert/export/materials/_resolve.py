@@ -300,7 +300,7 @@ def trace_source(socket, stack=(), *, required_type=None):
             socket = internal[0].from_socket
 
         elif getattr(node, 'bl_idname', '') in {'GeometryNodeSwitch', 'GeometryNodeIndexSwitch'}:
-            if source.type == 'VALUE':
+            if source.type == 'VALUE' or (node.bl_idname == 'GeometryNodeSwitch' and source.type == 'SHADER'):
                 selector = node.inputs[0]
                 if selector.is_linked and selector.links[0].from_socket.type == 'VALUE':
                     return node, source, stack
@@ -424,7 +424,7 @@ def resolve(export_ctx, socket, stack=(), *, required_type=None):
     backfacing = getattr(export_ctx, 'backfacing', None)
     if node.bl_idname == 'ShaderNodeNewGeometry' and \
             source.name == 'Backfacing' and backfacing is not None:
-        return Constant(_convert(backfacing, socket.type))
+        return Constant(_convert(backfacing, required_type or socket.type))
 
     if ref.node.type in _GETTERS:
         getter = _GETTERS[ref.node.type]

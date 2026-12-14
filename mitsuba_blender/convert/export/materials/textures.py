@@ -436,20 +436,26 @@ def _math(expr, *inputs):
     return params
 
 
+def _switch_float_operand(export_ctx, ref, name):
+    result = resolve(export_ctx, ref.node.inputs[name], stack=ref.stack, required_type='VALUE')
+    if isinstance(result, Constant):
+        return _constant_float(result)
+    if isinstance(result, Texture):
+        return result.params
+    raise ConversionError(result.reason)
+
+
 @texture_converter('GeometryNodeSwitch', 'GeometryNodeIndexSwitch')
 def convert_linked_float_switch(export_ctx, ref, out_socket):
     '''Lower Float switches with a linked scalar selector to a math field.'''
+    if out_socket.type != 'VALUE':
+        raise ConversionError('A linked Shader Switch must feed a Shader input.')
     from . import fields
     fields._require('math')
     node = ref.node
 
     def value(name):
-        result = resolve(export_ctx, node.inputs[name], stack=ref.stack, required_type='VALUE')
-        if isinstance(result, Constant):
-            return _constant_float(result)
-        if isinstance(result, Texture):
-            return result.params
-        raise ConversionError(result.reason)
+        return _switch_float_operand(export_ctx, ref, name)
 
     if node.bl_idname == 'GeometryNodeIndexSwitch':
         count = len(node.index_switch_items)

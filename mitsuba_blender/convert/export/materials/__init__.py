@@ -1,7 +1,7 @@
 '''Registry of Blender shader node to Mitsuba material converters.
 
 Converter modules in this package register functions with
-@node_converter('<node.type>'). A converter receives (export_ctx, ref),
+@node_converter('<node.bl_idname or node.type>'). A converter receives (export_ctx, ref),
 where `ref` is a resolve.NodeRef pairing the shader node with the group
 instance path it was reached through, and returns either a Mitsuba BSDF
 dict, or a {'bsdf': dict, 'emitter': dict|None} pair when the node
@@ -30,7 +30,7 @@ _node_converters = {}
 
 
 def node_converter(*node_types):
-    '''Register a converter for the given shader node types (node.type).'''
+    '''Register a converter by Blender node identifier or legacy node type.'''
     def decorator(func):
         for node_type in node_types:
             _node_converters[node_type] = func
@@ -62,7 +62,7 @@ BLACK_BSDF = {
 def convert_shader_node(export_ctx, ref):
     '''Convert one shader node into a {'bsdf', 'emitter'} pair.'''
     node = ref.node
-    converter = _node_converters.get(node.type)
+    converter = _node_converters.get(getattr(node, 'bl_idname', '')) or _node_converters.get(node.type)
     if converter is None:
         raise ConversionError(f'shader node "{node.name}" of type '
                               f'{node.type} is not supported')

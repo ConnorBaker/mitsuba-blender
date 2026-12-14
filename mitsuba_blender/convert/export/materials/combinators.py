@@ -4,7 +4,7 @@ import copy
 
 from ... import ConversionError
 from . import convert_shader_node, node_converter
-from .textures import _math
+from .textures import _math, _switch_float_operand
 from ._resolve import (Constant, NodeRef, _to_color, eval_color, eval_float, resolve,
                        scalar_from_socket, trace_source)
 
@@ -15,8 +15,8 @@ DEFAULT_BSDF = {
 }
 
 
-def _shader_input(socket, stack):
-    child, _, child_stack = trace_source(socket, stack)
+def _shader_input(socket, stack, *, required_type=None):
+    child, _, child_stack = trace_source(socket, stack, required_type=required_type)
     return NodeRef(child, child_stack) if child is not None else None
 
 
@@ -138,7 +138,10 @@ def convert_mix(ctx, ref):
             return _closure(ctx, a)
         if weight >= 1.:
             return _closure(ctx, b)
-    first, second = _closure(ctx, a), _closure(ctx, b)
+    return _blend_closures(ctx, _closure(ctx, a), _closure(ctx, b), weight)
+
+
+def _blend_closures(ctx, first, second, weight):
     # Cycles scales every closure independently. Keep emission on the area
     # light, and use the same weights for both BSDFs, including the black
     # scattering contribution of a pure Emission or empty input.
@@ -157,3 +160,41 @@ def convert_mix(ctx, ref):
         bsdf = {'type': 'blendbsdf', 'weight': weight, 'bsdf1': x, 'bsdf2': y}
     return {'bsdf': bsdf,
             'emitter': _combine_emission(ctx, first['emitter'], second['emitter'], weight)}
+
+
+@node_converter('GeometryNodeSwitch')
+def convert_linked_shader_switch(ctx, ref):
+    '''Lower Blender's linked Shader Switch to a binary closure mixture.'''
+    from .fields import _require
+    node = ref.node
+    selector = _switch_float_operand(ctx, ref, 'Switch')
+
+    def branch(name):
+        result = _shader_input(node.inputs[name], ref.stack, required_type='SHADER')
+        if result is None:
+            raise ConversionError(f'shader switch "{node.name}" selects an unlinked shader')
+        return result
+
+    if isinstance(selector, float):
+        return _closure(ctx, branch('True' if selector > 0.0 else 'False'))
+
+    _require('math')
+    branches = []
+    failure = f'dynamic shader switch "{node.name}" requires opaque Lambertian diffuse branches'
+    for name in ('False', 'True'):
+        child = branch(name)
+        # blendbsdf merges both branches' flags before evaluating their
+        # weight. Limit the dynamic case to the same opaque diffuse lobe.
+        if child.node.type != 'BSDF_DIFFUSE':
+            raise ConversionError(failure)
+        result = _closure(ctx, child)
+        bsdf = result['bsdf']
+        if not (result['emitter'] is None and isinstance(bsdf, dict) and bsdf.get('type') == 'twosided'
+                and bsdf.get('bsdf', {}).get('type') == 'diffuse'):
+            raise ConversionError(failure)
+        branches.append(result)
+    # Compare the replicated Float before any luminance reduction, then
+    # re-quantize the mask to exactly zero or one for blendbsdf's scalar read.
+    mask = _math('in[0].r > 0', selector)
+    weight = _math('in[0] > 0.5', mask)
+    return _blend_closures(ctx, branches[0], branches[1], weight)
