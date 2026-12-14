@@ -48,7 +48,8 @@ class SceneConverter:
     Either save it as an XML or load it as a scene.
     '''
     def __init__(self, render=False, *, fail_on_scene_loss=False, use_cycles_surface=None,
-                 final_meshes=None, use_cycles_ribbons=None, use_nested_absorption=False):
+                 final_meshes=None, use_cycles_ribbons=None, use_nested_absorption=False,
+                 use_nested_isotropic_scattering=False):
         """Report known scene differences, optionally refusing them before conversion.
 
         Source-only callers can select the paired surface shader without
@@ -65,8 +66,11 @@ class SceneConverter:
 
         use_nested_absorption enables the experimental static RGB absorbing
         box path for Cycles scenes with box-filtered orthographic sensors.
+        use_nested_isotropic_scattering selects the same path with exact
+        isotropy and first-event direct volume lighting enabled.
         """
         self.use_nested_absorption = use_nested_absorption
+        self.use_nested_isotropic_scattering = use_nested_isotropic_scattering
         self.use_cycles_surface = use_cycles_surface
         self.final_meshes = final_meshes
         self.export_ctx = export_context.ExportContext()
@@ -162,7 +166,8 @@ class SceneConverter:
         if override is not None:
             ctx.material_override = override.evaluated_get(depsgraph)
         integrator = convert_integrator(ctx, b_scene)
-        media.begin(ctx, integrator, b_scene, layer, nested_absorption=self.use_nested_absorption)
+        media.begin(ctx, integrator, b_scene, layer, nested_absorption=self.use_nested_absorption,
+                    nested_isotropic_scattering=self.use_nested_isotropic_scattering)
         ctx.data_add(integrator)
 
         # HSR (ports 9e5bd4a): `hide_render` on the OBJECT is only HALF of

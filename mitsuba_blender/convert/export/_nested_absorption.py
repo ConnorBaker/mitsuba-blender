@@ -1,4 +1,4 @@
-"""Opt-in static absorbing boxes, using one medium per spatial region."""
+"""Opt-in static homogeneous boxes, using one medium per spatial region."""
 
 from dataclasses import dataclass
 from itertools import product
@@ -106,22 +106,24 @@ def _sensor_start(params):
 @dataclass
 class Boundary:
     bounds: Box
-    absorption: np.ndarray
+    coefficients: np.ndarray
     entry: dict
 
 
 class NestedAbsorption:
-    def __init__(self):
+    def __init__(self, *, allow_scattering=False):
+        self.allow_scattering = allow_scattering
         self.materials = {}
         self.boundaries = []
         self.sensors = []
 
-    @staticmethod
-    def absorption(terms):
+    def coefficients(self, terms, *, world=False):
         absorption, scattering, _, emission = terms
-        if scattering.any() or emission.any():
+        if not self.allow_scattering and (scattering.any() or emission.any()):
             raise ConversionError('Nested absorption cannot combine scattering or emitting volumes.')
-        return absorption
+        if emission.any() or (world and scattering.any()):
+            raise ConversionError('Nested box scattering cannot combine volume emission or a scattering world.')
+        return np.stack((absorption, scattering))
 
     def collect(self, coeff, entry, mesh):
         bounds = _box(mesh, entry.get('to_world'))
@@ -135,10 +137,10 @@ class NestedAbsorption:
         boundaries = sorted(self.boundaries, key=lambda b: b.bounds.lower[0] - b.bounds.upper[0])
         regions = []
         for child in boundaries:
-            outside, total = world_medium, child.absorption.copy()
+            outside, total = world_medium, child.coefficients
             for parent, combined, inside in regions:
                 if parent.bounds.contains(child.bounds):
-                    outside, total = inside, combined + child.absorption
+                    outside, total = inside, combined + child.coefficients
                 elif not parent.bounds.disjoint(child.bounds):
                     raise ConversionError('Nested absorption boundaries must be strictly nested or separated.')
             inside = make_medium(total)

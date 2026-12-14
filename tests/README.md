@@ -72,6 +72,25 @@ input SHA-256 receipts go under `$R/results/volume-nested-export-cuda`.
 The [verified CUDA receipt](res/nested_absorption_cuda_receipt.json) records
 the matched and deliberately incorrect binding errors.
 
+## Nested isotropic scattering CUDA acceptance
+
+The same packed-box path has a separate opt-in
+`use_nested_isotropic_scattering=True`. It requires exact common isotropy
+and Cycles volume bounces set to zero. This preserves first-event direct
+volume lighting. The source-only replay starts with the verified HSR
+single-scatter scene and its saved OptiX baseline.
+
+```sh
+R=/path/to/hsr-review bash tests/run_nested_scatter_export_cuda --preflight
+R=/path/to/hsr-review bash tests/run_nested_scatter_export_cuda --queue
+```
+
+Set `NESTED_SCATTER_REPLAY` and `NESTED_CYCLES_BASELINE` to equivalent
+review inputs if needed. The launcher checks packed interfaces, RGB
+coefficients, camera rays, point-light intensity and the bounce budget
+before rendering. The same scorer evaluates both the direct-integrator
+and packed-export comparisons.
+
 ## Markers
 
 - `@pytest.mark.slow`: takes more than a few seconds (e.g. golden renders at

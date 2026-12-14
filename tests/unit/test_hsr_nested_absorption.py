@@ -69,8 +69,9 @@ def boxes(fresh_scene):
             mi.set_variant(previous_variant)
 
 
-def _export(path, *, opt_in=True):
-    converter = SceneConverter(render=True, fail_on_scene_loss=True, use_nested_absorption=opt_in)
+def _export(path, *, opt_in=True, scattering=False):
+    converter = SceneConverter(render=True, fail_on_scene_loss=True, use_nested_absorption=opt_in,
+                               use_nested_isotropic_scattering=scattering)
     converter.export_ctx.export_ids = True
     converter.set_path(str(path / 'scene.xml'))
     bpy.context.view_layer.update()
@@ -197,3 +198,107 @@ def test_nested_absorption_refusals(boxes, tmp_path, failure, reason):
         inner.data.polygons[0].material_index = 1
     with pytest.raises(ConversionError, match=reason):
         _export(tmp_path, opt_in=failure != 'default')
+
+
+SIGMA_T_A = np.array([.33, .25, .38])
+SIGMA_S_A = np.array([.12, .15, .07])
+SIGMA_T_B = np.array([.29, .4, .26])
+
+
+@pytest.fixture
+def scattering_boxes(boxes):
+    scene, objects, terms = boxes
+    scene.world = None
+    scene.cycles.volume_bounces = 0
+    parent = terms
+    child_material = bpy.data.materials.new('Child coefficients')
+    objects['Inner'].data.materials[0] = child_material
+    child = _medium(child_material, tuple(SIGMA_T_B))
+    parent.phase = child.phase = 'HENYEY_GREENSTEIN'
+    parent.inputs['Anisotropy'].default_value = 0.
+    child.inputs['Anisotropy'].default_value = 0.
+    parent.inputs['Absorption Coefficients'].default_value = tuple(SIGMA_T_A - SIGMA_S_A)
+    parent.inputs['Scatter Coefficients'].default_value = tuple(SIGMA_S_A)
+    return scene, objects, parent, child
+
+
+@pytest.mark.parametrize('child_scatter', [(0., 0., 0.), (.09, .19, .1)])
+@pytest.mark.parametrize('with_world', [False, True])
+def test_nested_isotropic_scattering_coefficients(scattering_boxes, tmp_path, child_scatter, with_world):
+    scene, _, _, child_node = scattering_boxes
+    scene.camera.location.z = 0.
+    world = np.array([.05, .02, .1]) if with_world else np.zeros(3)
+    if with_world:
+        scene.world = bpy.data.worlds.new('Absorbing world')
+        _medium(scene.world, tuple(world))
+    child_node.inputs['Absorption Coefficients'].default_value = tuple(SIGMA_T_B - child_scatter)
+    child_node.inputs['Scatter Coefficients'].default_value = child_scatter
+    converter = _export(tmp_path, opt_in=False, scattering=True)
+    nodes = converter.scene_dict()
+    outer, inner = nodes['mesh-Outer'], nodes['mesh-Inner']
+    assert ('exterior' in outer) == with_world
+    assert inner['exterior'] == outer['interior']
+    assert nodes['Camera']['medium'] == inner['interior']
+    integrator, = (node for node in nodes.values() if isinstance(node, dict) and node.get('type') == 'volpath')
+    assert integrator['cycles_lobe_limits'] and integrator['volume_max_depth'] == 0
+
+    loaded = converter.dict_to_scene()
+    ray = mi.Ray3f([0., 0., 1.375], [0., 0., -1.])
+    entry = loaded.ray_intersect(ray)
+    inside = entry.target_medium(ray.d)
+    outside = entry.target_medium(-ray.d)
+    assert loaded.sensors()[0].get_medium().id() == inside.id() == inner['interior']['id']
+    exit_hit = loaded.ray_intersect(entry.spawn_ray(ray.d))
+    assert exit_hit.target_medium(ray.d).id() == outside.id() == outer['interior']['id']
+    for medium, want_t, want_s in ((outside, world + SIGMA_T_A, SIGMA_S_A),
+                                    (inside, world + SIGMA_T_A + SIGMA_T_B, SIGMA_S_A + child_scatter)):
+        interaction = mi.MediumInteraction3f()
+        interaction.wi = mi.Vector3f(0, 0, -1)
+        sigma_s, _, sigma_t = medium.get_scattering_coefficients(interaction)
+        np.testing.assert_allclose(sigma_t, want_t, atol=0., rtol=1e-6)
+        np.testing.assert_allclose(sigma_s, want_s, atol=0., rtol=1e-6)
+        assert medium.use_emitter_sampling()
+        sampler = mi.load_dict({'type': 'independent'})
+        phase = medium.phase_function()
+        value, pdf = phase.eval_pdf(mi.PhaseFunctionContext(sampler), interaction, mi.Vector3f(1, 0, 0))
+        for component in (value, pdf):
+            np.testing.assert_allclose(component, 1 / (4 * np.pi), atol=0., rtol=1e-6)
+
+
+@pytest.mark.parametrize('failure, reason', (
+    ('unequal_small_g', 'requires exact isotropy'),
+    ('unequal_large_g', 'requires exact isotropy'),
+    ('anisotropic_phase', 'requires exact isotropy'),
+    ('emission', 'cannot combine volume emission'),
+    ('scattering_world', 'scattering world'),
+    ('multiple_scattering', 'requires first-event'),
+    ('partial_overlap', 'strictly nested or separated'),
+    ('grid', 'does not support OpenVDB'),
+    ('default', 'possible overlap'),
+    ('absorption_option', 'cannot combine scattering'),
+))
+def test_nested_isotropic_scattering_refusals(scattering_boxes, tmp_path, failure, reason):
+    scene, objects, _, child = scattering_boxes
+    child.inputs['Scatter Coefficients'].default_value = (.09, .19, .1)
+    if failure == 'unequal_small_g':
+        child.inputs['Anisotropy'].default_value = .0001
+    elif failure == 'unequal_large_g':
+        child.inputs['Anisotropy'].default_value = .2
+    elif failure == 'anisotropic_phase':
+        child.phase = 'RAYLEIGH'
+    elif failure == 'emission':
+        child.inputs['Emission Coefficients'].default_value = (.1, 0., 0.)
+    elif failure == 'scattering_world':
+        scene.world = bpy.data.worlds.new('Scattering world')
+        terms = _medium(scene.world, (.1, .2, .3))
+        terms.inputs['Scatter Coefficients'].default_value = (.1, .2, .3)
+    elif failure == 'multiple_scattering':
+        scene.cycles.volume_bounces = 1
+    elif failure == 'partial_overlap':
+        objects['Inner'].location.x = 2.8
+    elif failure == 'grid':
+        volume = bpy.data.volumes.new('Unqualified OpenVDB volume')
+        scene.collection.objects.link(bpy.data.objects.new('Grid', volume))
+    with pytest.raises(ConversionError, match=reason):
+        _export(tmp_path, opt_in=failure == 'absorption_option',
+                scattering=failure not in {'default', 'absorption_option'})

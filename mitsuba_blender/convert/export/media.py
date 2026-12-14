@@ -59,6 +59,11 @@ def _constant(ctx, ref, name):
 
 def _phase(ctx, ref):
     phase = getattr(ref.node, 'phase', 'HENYEY_GREENSTEIN')
+    nested = getattr(ctx, 'nested_absorption', None)
+    if nested is not None and nested.allow_scattering:
+        if phase != 'HENYEY_GREENSTEIN' or _constant(ctx, ref, 'Anisotropy') != 0.:
+            raise ConversionError('Nested box scattering requires exact isotropy (Henyey–Greenstein g=0).')
+        return {'type': 'isotropic'}
     return translate_phase(phase, lambda name: _constant(ctx, ref, name))
 
 
@@ -405,7 +410,7 @@ def homogeneous_parameters(ctx, absorption, scattering, phase, emission, *, infi
     return params
 
 
-def begin(ctx, integrator, scene, layer, *, nested_absorption=False):
+def begin(ctx, integrator, scene, layer, *, nested_absorption=False, nested_isotropic_scattering=False):
     """Keep per-scene state out of node conversion and reset it on reuse."""
     ctx.medium_integrator = integrator
     ctx.volume_materials = {}
@@ -417,7 +422,7 @@ def begin(ctx, integrator, scene, layer, *, nested_absorption=False):
     ctx.volume_scene = scene
     ctx.volumes_enabled = False
     ctx.nested_absorption = None
-    if nested_absorption and ctx.use_volumes:
+    if (nested_absorption or nested_isotropic_scattering) and ctx.use_volumes:
         import mitsuba as mi
         from ._nested_absorption import NestedAbsorption
 
@@ -426,16 +431,19 @@ def begin(ctx, integrator, scene, layer, *, nested_absorption=False):
             raise ConversionError('Nested absorption requires an RGB Cycles export without motion blur.')
         if scene.cycles.pixel_filter_type != 'BOX' or getattr(scene.cycles, 'volume_biased', False):
             raise ConversionError('Nested absorption requires a box camera filter and unbiased volume transport.')
-        ctx.nested_absorption = NestedAbsorption()
+        if nested_isotropic_scattering and scene.cycles.volume_bounces != 0:
+            raise ConversionError('Nested box scattering requires first-event direct lighting (volume bounces=0).')
+        ctx.nested_absorption = NestedAbsorption(allow_scattering=nested_isotropic_scattering)
 
 
 def finish(ctx):
     if ctx.nested_absorption is not None and ctx.nested_absorption.boundaries:
-        def store_absorption(absorption):
-            zeros = np.zeros(3)
-            return _store(ctx, homogeneous_parameters(ctx, absorption, zeros, None, zeros))
+        def store_region(coefficients):
+            absorption, scattering = coefficients
+            phase = {'type': 'isotropic'} if scattering.any() else None
+            return _store(ctx, homogeneous_parameters(ctx, absorption, scattering, phase, np.zeros(3)))
 
-        ctx.nested_absorption.finalize(ctx.world_medium, store_absorption)
+        ctx.nested_absorption.finalize(ctx.world_medium, store_region)
 
 
 def _enable(ctx):
@@ -477,7 +485,7 @@ def world(ctx, owner):
             params = homogeneous(ctx, socket, infinite=True)
         else:
             terms = _transport_terms(ctx, socket)
-            ctx.nested_absorption.absorption(terms)
+            ctx.nested_absorption.coefficients(terms, world=True)
             params = homogeneous_parameters(ctx, *terms, infinite=True)
         if params is not None:
             ctx.world_medium = _store(ctx, params)
@@ -500,9 +508,9 @@ def material(ctx, owner):
                 surface = socket.node.inputs.get('Surface')
                 if surface is not None and surface.is_linked:
                     raise ConversionError('Nested absorption requires volume-only boundary materials.')
-                absorption = ctx.nested_absorption.absorption(_transport_terms(ctx, socket))
-                if absorption.any():
-                    ctx.nested_absorption.materials[key] = absorption
+                coefficients = ctx.nested_absorption.coefficients(_transport_terms(ctx, socket))
+                if coefficients.any():
+                    ctx.nested_absorption.materials[key] = coefficients
     ctx.volume_materials[key] = _store(ctx, params) if params is not None else None
 
 
