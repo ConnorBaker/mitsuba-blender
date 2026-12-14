@@ -300,8 +300,8 @@ def trace_source(socket, stack=(), *, required_type=None):
             socket = internal[0].from_socket
 
         elif getattr(node, 'bl_idname', '') in {'GeometryNodeSwitch', 'GeometryNodeIndexSwitch'}:
-            if node.bl_idname == 'GeometryNodeSwitch' and source.type == 'VALUE':
-                selector = node.inputs['Switch']
+            if source.type == 'VALUE':
+                selector = node.inputs[0]
                 if selector.is_linked and selector.links[0].from_socket.type == 'VALUE':
                     return node, source, stack
             socket = _literal_switch_input(node, source)

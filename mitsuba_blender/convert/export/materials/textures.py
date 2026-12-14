@@ -436,9 +436,9 @@ def _math(expr, *inputs):
     return params
 
 
-@texture_converter('GeometryNodeSwitch')
+@texture_converter('GeometryNodeSwitch', 'GeometryNodeIndexSwitch')
 def convert_linked_float_switch(export_ctx, ref, out_socket):
-    '''Convert a linked scalar condition with Blender's Float-to-Boolean rule.'''
+    '''Lower Float switches with a linked scalar selector to a math field.'''
     from . import fields
     fields._require('math')
     node = ref.node
@@ -450,6 +450,31 @@ def convert_linked_float_switch(export_ctx, ref, out_socket):
         if isinstance(result, Texture):
             return result.params
         raise ConversionError(result.reason)
+
+    if node.bl_idname == 'GeometryNodeIndexSwitch':
+        count = len(node.index_switch_items)
+        if count == 0:
+            return _math('0')
+        index = value('Index')
+        if isinstance(index, float):
+            if not -1.0 < index < count:
+                raise ConversionError(f'shader switch "{node.name}" index {index:g} is out of range')
+            return _math('in[0]', value(int(index) + 1))
+        # The math field stores constants in an 8-bit pool. Every branch
+        # can add one literal besides its clamped mix's integer offset.
+        if count > 128:
+            raise ConversionError(f'shader switch "{node.name}" exceeds the math field branch limit')
+        inputs = [index, *(value(i + 1) for i in range(count))]
+        # Cycles truncates first. It then folds the branches between two
+        # zero-valued endpoints, clamping each interpolation factor.
+        expr = '0'
+        for i in range(count + 1):
+            factor = f'clip(tmp[0] + ({1 - i}), 0, 1)'
+            branch = f'in[{i + 1}]' if i < count else '0'
+            expr = f'((1 - {factor}) * {expr} + {factor} * {branch})'
+        # Select on the scalar's replicated RGB value. A field's eval_1
+        # can reduce replicated color through luminance and move a tie.
+        return _math(f'tmp[0] = trunc(in[0].r); {expr}', *inputs)
 
     condition = value('Switch')
     if isinstance(condition, float):
