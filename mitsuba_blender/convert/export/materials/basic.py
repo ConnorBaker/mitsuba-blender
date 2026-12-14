@@ -18,15 +18,15 @@ _DISTRIBUTIONS = {
 _HANDLED_DISTRIBUTION = ('BECKMANN', 'GGX')
 
 
-def _eval_roughness(export_ctx, socket, stack):
-    '''Blender roughness -> Mitsuba alpha. Cycles has used the square root
-    of the internal roughness as the UI value since 2.8, so the socket
-    value is squared; roughconductor and friends take alpha directly.
-    '''
+def eval_microfacet_roughness(export_ctx, socket, stack, *, alpha=False):
+    """Clamp Cycles' perceptual roughness and square only for alpha inputs."""
     value = eval_float(export_ctx, socket, stack=stack)
     if isinstance(value, dict):
-        return _math('in[0] >= 0 ? pow(in[0], in[1]) : 0.0', value, 2.0)
-    return value * value
+        clamp = 'clip(in[0], 0, 1)'
+        expr = f'tmp[0] = {clamp}; tmp[0] * tmp[0]' if alpha else clamp
+        return _math(expr, value)
+    value = min(max(value, 0.0), 1.0)
+    return value * value if alpha else value
 
 
 @node_converter('BSDF_DIFFUSE')
@@ -71,7 +71,7 @@ def convert_glossy(export_ctx, ref):
         from .reflection import has_microfacet_shader, microfacet_closure
         if has_microfacet_shader('glossy'):
             return microfacet_closure(export_ctx, ref, 'glossy')
-    alpha = _eval_roughness(export_ctx, node.inputs['Roughness'], stack=ref.stack)
+    alpha = eval_microfacet_roughness(export_ctx, node.inputs['Roughness'], ref.stack, alpha=True)
     anisotropy = scalar_from_socket(export_ctx, node.inputs['Anisotropy'], stack=ref.stack)
     anisotropy = min(max(anisotropy, -0.99), 0.99)
     if abs(anisotropy) > 1e-4 and node.inputs['Tangent'].is_linked:
@@ -157,7 +157,7 @@ def _glass_axes(ctx, ref, params):
 def _convert_dielectric(export_ctx, ref, transmission_only=False):
     node = ref.node
     ior = scalar_from_socket(export_ctx, node.inputs['IOR'], stack=ref.stack)
-    alpha = _eval_roughness(export_ctx, node.inputs['Roughness'], stack=ref.stack)
+    alpha = eval_microfacet_roughness(export_ctx, node.inputs['Roughness'], ref.stack, alpha=True)
     if isinstance(alpha, float) and alpha == 0.0:
         params = {'type': 'thindielectric' if ior == 1.0 else 'dielectric'}
     else:
