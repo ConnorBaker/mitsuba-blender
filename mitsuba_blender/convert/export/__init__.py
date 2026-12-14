@@ -56,6 +56,26 @@ def ray_visibility(b_object, emissive):
     return visibility_class(b_object.visible_camera, secondary)
 
 
+def placement_holdout(placement, layer):
+    return placement.is_holdout or placement.original.holdout_get(view_layer=layer)
+
+
+def check_emitter_camera_visibility(ctx, instance):
+    obj = instance.object
+    placement = instance.parent if instance.is_instance else obj
+    layer = ctx.deg.view_layer
+    # Cycles intersects with both masks, then uses the placement's layer
+    # flags. An indirect-only holdout keeps its camera intersection.
+    camera_hidden = not placement.visible_camera or (
+        placement.original.indirect_only_get(view_layer=layer)
+        and not placement_holdout(placement, layer))
+    if obj.visible_camera and camera_hidden:
+        ctx.scene_loss(
+            'emitter_camera_visibility',
+            f'Emitter "{obj.name_full}" at placement "{placement.name_full}" is hidden from '
+            'camera rays in Cycles. This export would keep it camera-visible.')
+
+
 def _refractive_caustics():
     # scene.cycles only exists while the Cycles addon is enabled
     cycles = getattr(bpy.context.scene, 'cycles', None)

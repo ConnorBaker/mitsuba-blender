@@ -1,7 +1,7 @@
 from contextlib import contextmanager
 
 from . import export_context, plugin_bundle
-from ...convert.export import camera, hair, lights, media, mesh, world
+from ...convert.export import camera, hair, lights, media, mesh, placement_holdout, world
 from ...convert.export.region import RenderRegion
 from ...convert.export.integrator import convert_integrator
 from ...convert.export.motion import sample_motion
@@ -221,11 +221,13 @@ class SceneConverter:
                 continue
 
             if object_type in {'MESH', 'FONT', 'SURFACE', 'META'}:
+                placement = object_instance.parent if object_instance.is_instance else evaluated_obj
+                placement_can_affect_matte = not object_instance.is_instance or (
+                    object_type == 'MESH' and layer.use_solid and len(evaluated_obj.data.polygons))
                 if (evaluated_obj.is_holdout or
-                    (not object_instance.is_instance and
-                     evaluated_obj.original.holdout_get(view_layer=layer))):
-                    ctx.scene_loss('holdout', f'Holdout on "{evaluated_obj.name}" '
-                                   'requires a matte in the camera alpha channel.')
+                        (placement_can_affect_matte and placement_holdout(placement, layer))):
+                    ctx.scene_loss('holdout', f'Holdout on "{evaluated_obj.name}" at '
+                                   f'placement "{placement.name}" requires a matte in the camera alpha channel.')
                 if evaluated_obj.is_shadow_catcher:
                     ctx.scene_loss('shadow_catcher', f'Shadow catcher "{evaluated_obj.name}" '
                                    'cannot be rendered as ordinary geometry.')

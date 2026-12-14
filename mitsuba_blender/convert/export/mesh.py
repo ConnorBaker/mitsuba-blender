@@ -8,7 +8,7 @@ index and carries its own `to_world`.
 import bpy
 import numpy as np
 
-from . import ray_visibility, sanitize_attribute_name
+from . import check_emitter_camera_visibility, ray_visibility, sanitize_attribute_name
 from . import media
 from ._identity import material_id
 from ._placement import material_scope
@@ -373,6 +373,9 @@ class GeometryExporter:
         export_ctx = self.export_ctx
         to_world = export_ctx.transform_matrix(deg_instance.matrix_world)
         converted = self.convert_parts(deg_instance.object, name_clean, deg_instance.matrix_world)
+        if any(emitter is not None and visibility in {'all', 'primary'}
+               for _, _, emitter, visibility, _, _ in converted):
+            check_emitter_camera_visibility(export_ctx, deg_instance)
         final = (self.final_meshes is not None and self.final_meshes.used and
                  deg_instance.object.original.session_uid in self.final_meshes.used)
         if final and deg_instance.object.original.session_uid in self.final_meshes.local_shading:

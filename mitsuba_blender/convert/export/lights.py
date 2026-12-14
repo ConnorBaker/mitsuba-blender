@@ -12,7 +12,7 @@ import os
 import bpy
 from mathutils import Matrix, Vector
 
-from . import ray_visibility
+from . import check_emitter_camera_visibility, ray_visibility
 from .ies import parse_ies, format_table, light_direction_factor
 from .. import ConversionError
 from ...compat import uses_nodes
@@ -586,6 +586,9 @@ def export_light(export_ctx, light_instance):
         return
     if params is None:
         return
+    if (b_light.data.type == 'AREA' and params.get('emitter') is not None
+            and params.get('visibility', 'all') in {'all', 'primary'}):
+        check_emitter_camera_visibility(export_ctx, light_instance)
     if params['type'] == 'cycles_lights':
         export_ctx.add_cycles_light(params)
         return
