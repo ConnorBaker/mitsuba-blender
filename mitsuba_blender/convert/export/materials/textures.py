@@ -436,6 +436,27 @@ def _math(expr, *inputs):
     return params
 
 
+@texture_converter('GeometryNodeSwitch')
+def convert_linked_float_switch(export_ctx, ref, out_socket):
+    '''Convert a linked scalar condition with Blender's Float-to-Boolean rule.'''
+    from . import fields
+    fields._require('math')
+    node = ref.node
+
+    def value(name):
+        result = resolve(export_ctx, node.inputs[name], stack=ref.stack, required_type='VALUE')
+        if isinstance(result, Constant):
+            return _constant_float(result)
+        if isinstance(result, Texture):
+            return result.params
+        raise ConversionError(result.reason)
+
+    condition = value('Switch')
+    if isinstance(condition, float):
+        return _math('in[0]', value('True' if condition > 0.0 else 'False'))
+    return _math('in[0] > 0 ? in[1] : in[2]', condition, value('True'), value('False'))
+
+
 @texture_converter('TEX_IMAGE')
 def convert_image_texture(export_ctx, ref, out_socket):
     '''Convert an image texture node. An image that cannot be loaded is

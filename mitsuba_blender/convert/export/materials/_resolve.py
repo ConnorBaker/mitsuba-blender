@@ -251,15 +251,17 @@ def _literal_switch_input(node, source):
     return selected
 
 
-def trace_source(socket, stack=()):
+def trace_source(socket, stack=(), *, required_type=None):
     '''Given an input socket and the current path, return where its value comes from
     This gives us two cases:
         - (node, out_socket, stack) a real node produces the value
         - (node, terminal, stack)   nothing does: `terminal` is where the walk stopped
 
     Raise a ConversionError when the links form a cycle (Blender permits cycles made
-    of reroutes or muted nodes).'''
+    of reroutes or muted nodes). If required_type is provided, reject conversions
+    between the producing socket and the original input.'''
 
+    original_input = socket
     visited = set()
     # The loop rewrites `socket` and `stack` in place and iterates.
     # Every branch either moves or stops (return)
@@ -268,6 +270,8 @@ def trace_source(socket, stack=()):
     # - `socket` is an input socket which we want its feeding value
     # - `stack` lists the group instances we are currently inside, outermost first
     while socket.is_linked:
+        if required_type is not None and socket != original_input and socket.type != required_type:
+            raise ConversionError(f'"{socket.node.name}.{socket.name}" requires a {required_type} source path')
         key = (socket.as_pointer(), stack)
         if key in visited:
             raise ConversionError(f'the links feeding socket '
@@ -278,11 +282,13 @@ def trace_source(socket, stack=()):
 
         link = socket.links[0]
         if link.is_muted:
-            return None, socket, stack
+            break
         if not link.is_valid:
             raise ConversionError(f'invalid link to "{socket.node.name}.{socket.name}"')
 
         node, source = link.from_node, link.from_socket
+        if required_type is not None and source.type != required_type:
+            raise ConversionError(f'"{socket.node.name}.{socket.name}" requires a {required_type} source path')
         # pass through
         if node.type == 'REROUTE':
             socket = node.inputs[0]
@@ -294,6 +300,10 @@ def trace_source(socket, stack=()):
             socket = internal[0].from_socket
 
         elif getattr(node, 'bl_idname', '') in {'GeometryNodeSwitch', 'GeometryNodeIndexSwitch'}:
+            if node.bl_idname == 'GeometryNodeSwitch' and source.type == 'VALUE':
+                selector = node.inputs['Switch']
+                if selector.is_linked and selector.links[0].from_socket.type == 'VALUE':
+                    return node, source, stack
             socket = _literal_switch_input(node, source)
 
         # We enter into a new group.
@@ -329,6 +339,8 @@ def trace_source(socket, stack=()):
             socket = outer.inputs[i]
         else:
             return node, source, stack
+    if required_type is not None and socket.type != required_type:
+        raise ConversionError(f'"{socket.node.name}.{socket.name}" requires a {required_type} source path')
     return None, socket, stack
 
 def socket_default(socket):
@@ -346,10 +358,10 @@ _LIGHT_EVALUATION = {
 }
 
 
-def resolve(export_ctx, socket, stack=()):
+def resolve(export_ctx, socket, stack=(), *, required_type=None):
     '''Classify the input of a socket as Constant, Texture or Unsupported.'''
     try:
-        node, source, stack = trace_source(socket, stack=stack)
+        node, source, stack = trace_source(socket, stack=stack, required_type=required_type)
     except ConversionError as e:
         return Unsupported(str(e))
 
@@ -434,7 +446,7 @@ def resolve(export_ctx, socket, stack=()):
             f'Object Info output "{source.name}" of "{node.name}" is '
             'replaced by a constant across instances.')
     try:
-        return Constant(_convert(getter(ref, source), socket.type))
+        return Constant(_convert(getter(ref, source), required_type or socket.type))
     except _Uncastable as e:
         return Unsupported(f'{e} (feeding socket "{socket.name}" of node '
                            f'"{socket.node.name}")')
