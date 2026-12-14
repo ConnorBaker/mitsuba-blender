@@ -68,6 +68,13 @@ def convert_microfacet(builder, props):
         builder.set_color(node.inputs['Color'], props, 'color', ((1. if glass else .8),) * 3)
         if glass:
             builder.set_float(node.inputs['IOR'], props, 'ior', default=1.5)
+            if 'thin_film_thickness' in props:
+                from ...thin_film import check_working_space
+                if 'Thin Film Thickness' not in node.inputs or 'Thin Film IOR' not in node.inputs:
+                    raise ConversionError('Blender lacks Glass thin-film support.')
+                check_working_space(props)
+                builder.set_float(node.inputs['Thin Film Thickness'], props, 'thin_film_thickness')
+                builder.set_float(node.inputs['Thin Film IOR'], props, 'thin_film_ior', default=1.33)
     return node.outputs['BSDF']
 
 

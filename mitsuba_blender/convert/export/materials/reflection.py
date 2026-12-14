@@ -1,5 +1,7 @@
 """Blender 5.3 microfacet and microfiber closures."""
 
+from numpy import float32
+
 from ... import ConversionError
 from . import node_converter
 from ._resolve import eval_color, eval_float
@@ -39,8 +41,21 @@ def microfacet_closure(ctx, ref, kind):
         if node.inputs['Tangent'].is_linked:
             ctx.scene_loss(f'{kind}_tangent', f'Node "{node.name}" needs a custom tangent frame.')
         params['rotation'] = scalar('Rotation')
-    if 'Thin Film Thickness' in node.inputs and _enabled(scalar('Thin Film Thickness')):
-        ctx.scene_loss(f'{kind}_thin_film', f'Node "{node.name}" needs thin-film interference.')
+    if 'Thin Film Thickness' in node.inputs:
+        thickness = scalar('Thin Film Thickness')
+        if kind == 'glass' and (isinstance(thickness, dict) or thickness > float32(.1)):
+            from mitsuba.python.ad.bsdfs.blender_glass import BlenderGlass
+            if (not getattr(BlenderGlass, 'supports_thin_film_ggx', False)
+                    or node.distribution != 'GGX' or isinstance(a, dict) or abs(a) > 1e-4):
+                ctx.scene_loss('glass_thin_film', f'Glass "{node.name}" needs the paired '
+                               'isotropic single-scatter GGX thin-film renderer.')
+            else:
+                from ...thin_film import color_matrix
+                params.update(anisotropy=0., thin_film_thickness=thickness,
+                              thin_film_ior=scalar('Thin Film IOR'),
+                              thin_film_xyz_to_rgb=','.join(format(x, '.9g') for x in color_matrix()))
+        elif kind != 'glass' and _enabled(thickness):
+            ctx.scene_loss(f'{kind}_thin_film', f'Node "{node.name}" needs thin-film interference.')
     if metallic:
         if node.fresnel_type == 'F82':
             params.update(fresnel='f82', base_color=color('Base Color'), edge_tint=color('Edge Tint'))

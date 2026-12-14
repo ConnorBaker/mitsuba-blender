@@ -8,7 +8,7 @@ ShaderNodeBlackbody	mapped	mapped	mapped	Temperature field or constant, also a c
 ShaderNodeBrightContrast	mapped	mapped	mapped	Color, Bright and Contrast with a floor at zero	Input socket conversion applies before the expression	material_eval hsr_material_losses
 ShaderNodeBsdfAnisotropic	partial	partial	partial	Glossy color, roughness and signed anisotropy. 04 adds rotation and multiscatter	03 restricts textured anisotropy and rotation. Custom tangents and Ashikhmin-Shirley remain unsupported	materials_basic hsr_reflective
 ShaderNodeBsdfDiffuse	mapped	mapped	mapped	Color, Roughness, Normal	Rough diffuse requires the paired Cycles surface switch	hsr_shader_graphs
-ShaderNodeBsdfGlass	partial	partial	partial	Color, IOR, roughness, anisotropy and rotation. 04 adds paired multiscatter and varying IOR	03 restricts rotations to quarter turns. Thin film and custom tangents remain unsupported	hsr_surfaces hsr_reflective
+ShaderNodeBsdfGlass	partial	partial	partial	Color, IOR, roughness, anisotropy and rotation. 04 adds paired multiscatter and varying IOR	03 restricts rotations to quarter turns. Paired thin film requires isotropic single-scatter GGX. Generic thin film and custom tangents remain unsupported	hsr_surfaces hsr_reflective
 ShaderNodeBsdfHair	absent	absent	absent	Reflection or transmission, offset and strand roughness	Curve geometry support does not supply a hair closure	-
 ShaderNodeBsdfHairPrincipled	absent	absent	absent	Hair models and pigment or coefficient inputs	No corresponding strand closure	-
 ShaderNodeBsdfMetallic	absent	partial	partial	04 supports F82 tint or physical conductor, rotation, anisotropy and distribution	Requires paired RGB closures. No custom tangent or film	hsr_reflective
