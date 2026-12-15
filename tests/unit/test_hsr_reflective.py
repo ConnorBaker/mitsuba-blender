@@ -252,3 +252,53 @@ def test_smooth_reflection_setting(hsr_cuda_scene, tmp_path, kind, enabled):
     params = converter.export_ctx.data_get('mat-Surface')
     assert params['bump_map_correction'] is enabled
     converter.dict_to_scene()
+
+
+@pytest.mark.parametrize('kind', ['ShaderNodeBsdfMetallic', 'ShaderNodeBsdfAnisotropic'])
+@pytest.mark.parametrize('enabled,roughness', [(False, 0.), (False, .23), (True, 0.)])
+def test_grazing_paired_mesh(hsr_cuda_scene, tmp_path, kind, enabled, roughness):
+    """The two panels have opposite winding and the same oriented normals."""
+    import bpy
+    import drjit as dr
+    import mitsuba as mi
+    from mitsuba.python.ad.bsdfs.blender_reflection import BlenderReflection
+    if not getattr(BlenderReflection, 'supports_isotropic_bump_correction', False):
+        pytest.skip('Requires paired reflection correction')
+    exporter, scene = hsr_cuda_scene
+    mesh = bpy.data.meshes.new('Grazing reflection')
+    points = [(cx + dx, y, -.75 * dx) for cx in (-.5, .5)
+              for dx, y in ((-.4, -.5), (.4, -.5), (.4, .5), (-.4, .5))]
+    mesh.from_pydata(points, [], [(0, 1, 2, 3), (4, 7, 6, 5)])
+    mesh.update()
+    for face in mesh.polygons:
+        face.use_smooth = True
+    mesh.normals_split_custom_set_from_vertices(
+        [(sign * .96 ** .5, 0., -sign * .2) for sign in (1., -1.) for _ in range(4)])
+    bpy.data.objects['Cube'].data = mesh
+    mat, node = _surface(scene, kind)
+    node.distribution = 'GGX'
+    node.inputs['Anisotropy'].default_value = 0.
+    node.inputs['Roughness'].default_value = roughness
+    mat.cycles.use_bump_map_correction = enabled
+    converter = _export(exporter, tmp_path)
+    xml = tmp_path / 'scene.xml'
+    converter.dict_to_xml(str(xml))
+    for target in (converter.dict_to_scene(), mi.load_file(str(xml))):
+        ray = mi.Ray3f(mi.Point3f([-.5, .5], .1, 3.), mi.Vector3f(0., 0., -1.))
+        si = target.ray_intersect(ray)
+        assert dr.all(si.is_valid())
+        dr.assert_allclose(si.n.z, mi.Float([.8, -.8]), atol=1.e-5)
+        dr.assert_allclose(si.wi.z, mi.Float([-.2, .2]), atol=3.e-4)
+        ctx = mi.BSDFContext()
+        bs, weight = si.bsdf().sample(ctx, si, .4, [.5, .5])
+        if enabled:
+            dr.assert_allclose(bs.pdf, 1.)
+            assert dr.all(weight > 0., axis=None)
+            dr.assert_allclose(dr.dot(si.n, si.to_world(bs.wo)),
+                               mi.Float([.01, -.01]), atol=1.e-5)
+        else:
+            dr.assert_allclose(bs.pdf, 0.)
+            dr.assert_allclose(weight, 0.)
+            value, pdf = si.bsdf().eval_pdf(ctx, si, mi.reflect(si.wi))
+            dr.assert_allclose(value, 0.)
+            dr.assert_allclose(pdf, 0.)
