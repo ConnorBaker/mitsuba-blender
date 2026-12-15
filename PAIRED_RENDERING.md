@@ -18,6 +18,11 @@ fill openings in concave faces. Both surface models support either split.
 For spectral research, source callers can pass
 `reconstruct_rgb_spectra=True` to `SceneConverter`. This requires the paired
 renderer’s `blender_rgb_reflectance` and `blender_rgb_radiance` fields.
+Run the exporter with a JIT RGB variant and load the output XML with a
+spectral variant. This covers Principled, Glossy, Glass, thin-wall glass
+and Refraction color graphs, area emitters and paired lamps. Material IORs
+remain scalar. Standalone Metallic and the Cycles RGB thin-film model
+require separate spectral formulations.
 The XML and in-memory paths evaluate Blender color graphs in RGB, then
 reconstruct reflectance or D65-modulated emission. Native spectral data
 retain their original representation. Reconstruction assumes linear sRGB

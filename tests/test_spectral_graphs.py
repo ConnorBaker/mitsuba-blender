@@ -48,3 +48,16 @@ def test_bitmap_reflectance_and_light_have_distinct_roles():
     result = reconstruct(scene)
     assert result['surface'] is scene['surface']
     assert result['light']['radiance']['color'] is image
+
+
+@pytest.mark.parametrize('shader,socket', [
+    ('blender_thin_glass', 'color'), ('blender_thin_glass', 'spec_tint'),
+    ('blender_refraction', 'color'),
+])
+def test_transmission_socket_uses_reflectance(shader, socket):
+    graph = {'type': 'math', 'expr': 'rgb(0.5, 0.6, 0.4)'}
+    data = {'type': shader, socket: graph, 'ior': graph}
+    result = reconstruct(data)
+    assert result[socket] == {'type': 'blender_rgb_reflectance', 'color': graph}
+    assert result['ior'] is graph
+    assert data[socket] is graph

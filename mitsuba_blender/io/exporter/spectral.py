@@ -13,6 +13,8 @@ _REFLECTANCE = {
     'blender_principled': ('base_color', 'spec_tint', 'sheen_tint',
                            'clearcoat_tint', 'thin_subsurface_color'),
     'blender_glass': ('color',),
+    'blender_thin_glass': ('color', 'spec_tint'),
+    'blender_refraction': ('color',),
     'blender_glossy': ('color',),
 }
 
