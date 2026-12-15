@@ -150,7 +150,7 @@ def export_spheres(ctx, instance, parent):
     records = _sphere_records(xyz, radii, np.asarray(ctx.axis_mat @ instance.matrix_world,
                                                     dtype=np.float64))
     material = _material(ctx, obj)
-    bsdf, emitter = material_refs(ctx, material)
+    bsdf, emitter = material_refs(ctx, material, has_uvs=False)
     if emitter is not None:
         raise UnsupportedPointCloud('The analytic ellipsoid shape cannot sample emitted light.')
     entry = {'type': 'ellipsoids',

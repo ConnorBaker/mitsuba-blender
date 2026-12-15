@@ -245,10 +245,13 @@ DEFAULT_BSDF = {
     }
 }
 
-def material_refs(export_ctx, b_mat, *, opaque_film_geometry=False):
+def material_refs(export_ctx, b_mat, *, opaque_film_geometry=False, has_uvs=None):
     '''Export the material if needed; return (bsdf_id, emitter_dict or None).'''
     from .materials import export_material
     from .materials.materialx import wants_opaque_film
+    reflectances = getattr(export_ctx, 'measured_reflectances', None)
+    if reflectances is not None and b_mat is not None and has_uvs is not None:
+        reflectances.check_placement(b_mat, has_uvs)
     if wants_opaque_film(b_mat) and not opaque_film_geometry:
         from ...io.exporter.export_context import ExportLoss
         raise ExportLoss('materialx_opaque_film_geometry',
@@ -600,7 +603,8 @@ class GeometryExporter:
                 if hasattr(export_ctx, 'medium_integrator') and not opaque_film_geometry:
                     media.material(export_ctx, material)
                 bsdf_id, emitter = material_refs(
-                    export_ctx, material, opaque_film_geometry=opaque_film_geometry)
+                    export_ctx, material, opaque_film_geometry=opaque_film_geometry,
+                    has_uvs=mesh_data.uvs is not None)
                 part_visibility = visibility[emitter is not None]
                 from .materials.shadowless import is_shadowless
                 if not b_object.visible_shadow or \
