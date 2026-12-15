@@ -58,8 +58,8 @@ def convert_materialx(ctx, material, *, opaque_film=False):
     if getattr(ctx, 'reconstruct_rgb_spectra', False):
         binding['reconstruct_rgb_spectra'] = True
     if settings.materialx_geometry or settings.materialx_look:
-        binding = {'geometry': settings.materialx_geometry or None,
-                   'look': settings.materialx_look or None}
+        binding.update(geometry=settings.materialx_geometry or None,
+                       look=settings.materialx_look or None)
     if settings.materialx_units_per_meter:
         binding['scene_units_per_meter'] = settings.materialx_units_per_meter
     if settings.use_openpbr_subsurface:

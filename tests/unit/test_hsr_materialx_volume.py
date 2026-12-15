@@ -124,13 +124,24 @@ def test_materialx_boundary_requirements(fog, tmp_path, case, reason):
         _export(fog, tmp_path, cycles=True)
 
 
-def test_spectral_slab_xml(fog, tmp_path):
+@pytest.mark.parametrize('use_look', [False, True])
+def test_spectral_slab_xml(fog, tmp_path, use_look):
     """Write in the Blender RGB variant. Trace the resulting XML at four wavelengths."""
     import drjit as dr
     import mitsuba as mi
 
     exporter, scene, _, _ = fog
-    _solid(fog, tmp_path)
+    material = _solid(fog, tmp_path)
+    if use_look:
+        import MaterialX as mx
+
+        settings = material.mitsuba
+        doc = mx.createDocument()
+        mx.readFromXmlFile(doc, settings.materialx_file)
+        doc.addLook('Clear').addMaterialAssign('Volume', 'Block').setGeom('/Asset/Block')
+        mx.writeToXmlFile(doc, settings.materialx_file)
+        settings.materialx_geometry = '/Asset/Block'
+        settings.materialx_look = 'Clear'
     scene.render.engine = 'MITSUBA'
     scene.mitsuba.use_cycles_path = False
     scene.mitsuba.active_integrator = 'volpath'
