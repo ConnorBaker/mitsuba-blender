@@ -72,7 +72,8 @@ class SceneConverter:
                  final_meshes=None, use_cycles_ribbons=None, use_nested_absorption=False,
                  use_pointcloud_spheres=False, use_cycles_rgb_phase_mean=False,
                  reconstruct_rgb_spectra=False, measured_media=None,
-                 scene_units_per_meter=None, measured_sources=None, measured_reflectances=None):
+                 scene_units_per_meter=None, measured_sources=None, measured_reflectances=None,
+                 measured_mesh_emissions=None):
         """Report known scene differences, optionally refusing them before conversion.
 
         Source-only callers can select the paired surface shader without
@@ -117,6 +118,18 @@ class SceneConverter:
         The working RGB scene remains the preview. Missing, hidden or
         instanced measured placements are rejected.
 
+        measured_mesh_emissions maps exact original local Materials with
+        direct constant Emission or static constant opaque Principled BSDF
+        without sheen or coat to per-side spectral radiance in W/m²/sr/nm.
+        Supply quantity='radiance', wavelengths_nm, values and a positive
+        reference_strength. The spectral shape is fixed and radiance scales
+        linearly with Blender Strength relative to this setting. The RGB
+        preview color is already represented by the supplied spectrum.
+        Each nonempty exported material slot owns one area emitter.
+        Only direct Emission accepts reference_temperature_K. Its Color must
+        come directly from a static Blackbody matching that float32 setting.
+        This field checks the preview only. It never supplies a spectrum.
+
         measured_reflectances maps exact original local Materials to
         wavelengths_nm and dimensionless reflectance values in [0, 1].
         Assign a direct constant Lambertian Diffuse BSDF in Blender. For
@@ -129,6 +142,7 @@ class SceneConverter:
         self.measured_media = measured_media
         self.measured_sources = measured_sources
         self.measured_reflectances = measured_reflectances
+        self.measured_mesh_emissions = measured_mesh_emissions
         self.scene_units_per_meter = scene_units_per_meter
         self.use_nested_absorption = use_nested_absorption
         self.use_cycles_rgb_phase_mean = use_cycles_rgb_phase_mean
@@ -218,6 +232,8 @@ class SceneConverter:
                 ctx.finalize_lights()
                 if ctx.measured_sources is not None:
                     ctx.measured_sources.apply(ctx.scene_data)
+                if ctx.measured_mesh_emissions is not None:
+                    ctx.measured_mesh_emissions.apply(ctx.scene_data)
                 if ctx.measured_reflectances is not None:
                     ctx.measured_reflectances.apply(ctx.scene_data)
         finally:
@@ -238,6 +254,12 @@ class SceneConverter:
         override = layer.material_override
         if override is not None:
             ctx.material_override = override.evaluated_get(depsgraph)
+        ctx.measured_mesh_emissions = None
+        if self.measured_mesh_emissions:
+            from ...convert.export.measured_mesh_emissions import MeasuredMeshEmissions
+            ctx.measured_mesh_emissions = MeasuredMeshEmissions(
+                self.measured_mesh_emissions, self.scene_units_per_meter, self.reconstruct_rgb_spectra, override,
+                source_layer=b_scene.original.view_layers[layer.name])
         ctx.measured_reflectances = None
         if self.measured_reflectances:
             from ...convert.export.measured_reflectances import MeasuredReflectances
@@ -516,7 +538,8 @@ class SceneConverter:
 
     def _measurement_settings(self):
         """Freeze the scene-level overrides when the dependency graph is converted."""
-        if not (self.measured_media or self.measured_sources or self.measured_reflectances):
+        if not (self.measured_media or self.measured_sources or self.measured_reflectances
+                or self.measured_mesh_emissions):
             return None
         media_tables = {
             owner.session_uid: (tuple(values['wavelengths_nm']), tuple(values['sigma_s']),
@@ -530,8 +553,11 @@ class SceneConverter:
         }
         from ...convert.export.measured_reflectances import reflectance_signatures
         reflectance_tables = reflectance_signatures(self.measured_reflectances or {})
+        from ...convert.export.measured_mesh_emissions import _signature
+        mesh_tables = {owner.session_uid: _signature(owner, data)
+                       for owner, data in (self.measured_mesh_emissions or {}).items()}
         return (self.reconstruct_rgb_spectra, self.scene_units_per_meter, media_tables,
-                source_tables, reflectance_tables)
+                source_tables, reflectance_tables, mesh_tables)
 
     def _output_data(self):
         if getattr(self.export_ctx, 'measurement_settings', None) != self._measurement_settings():
@@ -546,6 +572,9 @@ class SceneConverter:
         sources = getattr(self.export_ctx, 'measured_sources', None)
         if sources is not None:
             data = sources.apply(data)
+        emissions = getattr(self.export_ctx, 'measured_mesh_emissions', None)
+        if emissions is not None:
+            data = emissions.apply(data)
         reflectances = getattr(self.export_ctx, 'measured_reflectances', None)
         if reflectances is not None:
             data = reflectances.apply(data)
@@ -590,6 +619,8 @@ class SceneConverter:
                 raise ValueError('Loading a measured medium requires the cuda_ad_spectral variant.')
             if getattr(self.export_ctx, 'measured_sources', None):
                 raise ValueError('Loading measured sources requires the cuda_ad_spectral variant.')
+            if getattr(self.export_ctx, 'measured_mesh_emissions', None):
+                raise ValueError('Loading measured mesh emission requires the cuda_ad_spectral variant.')
             if getattr(self.export_ctx, 'measured_reflectances', None):
                 raise ValueError('Loading measured reflectances requires the cuda_ad_spectral variant.')
         return mi.load_dict(self.scene_dict())
