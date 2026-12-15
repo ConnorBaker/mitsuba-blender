@@ -61,3 +61,19 @@ def test_transmission_socket_uses_reflectance(shader, socket):
     assert result[socket] == {'type': 'blender_rgb_reflectance', 'color': graph}
     assert result['ior'] is graph
     assert data[socket] is graph
+
+
+def test_emission_reconstructs_before_layer_attenuation():
+    graph = {'type': 'math', 'expr': 'rgb(.4, .6, .8)'}
+    field = {'type': 'blender_layered_emission', 'radiance': graph,
+             'clearcoat_tint': graph, 'sheen_tint': graph, 'mesh_normal': graph}
+    scene = {'type': 'area', 'radiance': field}
+    converted = reconstruct(scene)
+    result = converted['radiance']
+    assert result['type'] == field['type']
+    assert result['radiance'] == {'type': 'blender_rgb_radiance', 'color': graph}
+    for key in ('clearcoat_tint', 'sheen_tint'):
+        assert result[key] == {'type': 'blender_rgb_reflectance', 'color': graph}
+    assert result['mesh_normal'] is graph
+    assert reconstruct(converted) is converted
+    assert scene['radiance']['radiance'] is graph

@@ -55,6 +55,8 @@ def convert_materialx(ctx, material, *, opaque_film=False):
                                   'MaterialX surface. Keep the volume conversion explicit.')
     path = bpy.path.abspath(settings.materialx_file, library=material.library)
     binding = {}
+    if getattr(ctx, 'reconstruct_rgb_spectra', False):
+        binding['reconstruct_rgb_spectra'] = True
     if settings.materialx_geometry or settings.materialx_look:
         binding = {'geometry': settings.materialx_geometry or None,
                    'look': settings.materialx_look or None}
@@ -76,6 +78,7 @@ def convert_materialx(ctx, material, *, opaque_film=False):
         luminance_scale=settings.luminance_scale or None,
         **binding,
     )
+    ctx.materialx_converted = True
     surface = result['bsdf']
     eta = surface.get('specular_ior', 1.5)
     weight = surface.get('specular_weight', 1.)

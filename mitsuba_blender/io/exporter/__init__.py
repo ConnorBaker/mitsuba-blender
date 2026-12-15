@@ -83,7 +83,9 @@ class SceneConverter:
 
         reconstruct_rgb_spectra marks paired RGB material and light graphs
         for spectral reconstruction in the renderer. It leaves measured
-        spectra and the working RGB scene dictionary untouched.
+        spectra and the working RGB scene dictionary untouched. For
+        MaterialX set this before scene_to_dict. Only the MaterialX reader
+        can distinguish Color3 inputs from native spectral expressions.
 
         final_meshes accepts a mapping of original session IDs to object-space
         triangles, or a callback that validates the graph and returns that mapping.
@@ -148,6 +150,8 @@ class SceneConverter:
         """
         ctx = self.export_ctx
         ctx.begin_conversion(depsgraph, render_engine is not None, self.fail_on_scene_loss)
+        ctx.reconstruct_rgb_spectra = self.reconstruct_rgb_spectra
+        ctx.materialx_converted = False
         ctx.bindings = Bindings()
         ctx.uses_ambient_occlusion = False
         # A zero-area crop cannot describe any valid film.
@@ -440,6 +444,10 @@ class SceneConverter:
         self.export_ctx.finalize_packed()
         self.export_ctx.finalize_lights()
         data = self.export_ctx.scene_data
+        if (getattr(self.export_ctx, 'materialx_converted', False) and
+                self.export_ctx.reconstruct_rgb_spectra != self.reconstruct_rgb_spectra):
+            raise ValueError('Set reconstruct_rgb_spectra before scene_to_dict for MaterialX '
+                             'and convert again after changing it.')
         if self.reconstruct_rgb_spectra:
             from .spectral import reconstruct_rgb_graphs
             return reconstruct_rgb_graphs(data)

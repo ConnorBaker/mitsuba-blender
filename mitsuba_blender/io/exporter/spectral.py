@@ -13,6 +13,7 @@ _REFLECTANCE = {
     'blender_principled': ('base_color', 'spec_tint', 'sheen_tint',
                            'clearcoat_tint', 'thin_subsurface_color'),
     'blender_glass': ('color',),
+    'blender_layered_emission': ('clearcoat_tint', 'sheen_tint'),
     'blender_thin_glass': ('color', 'spec_tint'),
     'blender_refraction': ('color',),
     'blender_glossy': ('color',),
@@ -35,17 +36,18 @@ def reconstruct_rgb_graphs(data):
             return memo[id(node)]
         output = node
         plugin = node.get('type')
-        emitter = plugin in ('area', 'blender_lamp')
-        sockets = ('radiance',) if emitter else _REFLECTANCE.get(plugin, ())
+        emitter = plugin in ('area', 'blender_lamp', 'blender_layered_emission')
+        sockets = _REFLECTANCE.get(plugin, ())
         for key, value in node.items():
             if not isinstance(value, dict):
                 continue
             updated = visit(value)
             field = updated.get('type')
-            if key in sockets and field in _RGB_GRAPHS:
+            radiance = emitter and key == 'radiance'
+            if (radiance or key in sockets) and field in _RGB_GRAPHS:
                 # The renderer already has spectral bitmap reflectance.
-                if emitter or field != 'bitmap':
-                    role = 'blender_rgb_radiance' if emitter else 'blender_rgb_reflectance'
+                if radiance or field != 'bitmap':
+                    role = 'blender_rgb_radiance' if radiance else 'blender_rgb_reflectance'
                     updated = {'type': role, 'color': updated}
             if updated is not value:
                 if output is node:

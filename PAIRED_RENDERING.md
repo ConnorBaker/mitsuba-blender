@@ -20,8 +20,11 @@ For spectral research, source callers can pass
 renderer’s `blender_rgb_reflectance` and `blender_rgb_radiance` fields.
 Run the exporter with a JIT RGB variant and load the output XML with a
 spectral variant. This covers Principled, Glossy, Glass, thin-wall glass
-and Refraction color graphs, area emitters and paired lamps. Material IORs
-remain scalar. Standalone Metallic and the Cycles RGB thin-film model
+and Refraction color graphs, area emitters, paired lamps and unpolarized
+OpenPBR surfaces. Set the option before `scene_to_dict` for MaterialX.
+The adapter identifies Color3 graphs while their socket types are known.
+Emission below Cycles coats and sheen or OpenPBR fuzz is reconstructed
+before angular attenuation. Material IORs remain scalar. Standalone Metallic and the Cycles RGB thin-film model
 require separate spectral formulations.
 The XML and in-memory paths evaluate Blender color graphs in RGB, then
 reconstruct reflectance or D65-modulated emission. Native spectral data
@@ -64,7 +67,7 @@ Clear that variable before a strict run. Unsupported effects include mesh
 deformation, transparent glass compositing and spectral dispersion.
 
 **MaterialX File** replaces the selected material's exported surface.
-Use native MaterialX 1.39.4 or 1.39.5 with its standard definitions. In multi-material
+Use native MaterialX 1.39.4–1.39.6 with its standard definitions. In multi-material
 files choose a material by name or specify a MaterialX geometry path and
 look. Named looks apply inherited assignments first and the last matching
 assignment wins. Look groups use their active or default member. Leave the
@@ -81,6 +84,9 @@ meter coordinates or 100 for centimeters. Zero disables the option.
 Use closed static meshes without displacement or a Blender Volume link.
 Untagged distances use centimeters. Enable the view layer's Volumes switch
 and allow enough volume and transmission bounces for the light to exit.
+The spectral route supports pure absorption using the reconstructed
+transmittance at the specified physical depth. Bulk scattering and
+subsurface radii remain RGB-only MaterialX options.
 **Use OpenPBR Subsurface** selects the van de Hulst albedo approximation
 for uncoated dielectrics with full subsurface weight and a uniform medium.
 Principled **Thin Wall** and uncoated OpenPBR sheets split subsurface
