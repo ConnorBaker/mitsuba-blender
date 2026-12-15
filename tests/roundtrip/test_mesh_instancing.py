@@ -172,3 +172,56 @@ def test_shared_emissive_mesh_avoids_shapegroup(fresh_scene, exporter,
     centers = {round(0.5 * (s.bbox().min.x + s.bbox().max.x), 3)
                for s in scene.shapes()}
     assert len(centers) == 2
+
+
+@pytest.mark.parametrize('keep', ['both', 'FONT', 'MESH'])
+def test_text_component_once(fresh_scene, exporter, mi_addon, monkeypatch,
+                             tmp_path, keep):
+    # Some graphs contain only the text object. Simulate either record
+    # being filtered out before the geometry counting pass.
+    remove_default_light()
+    bpy.data.objects.remove(bpy.data.objects['Cube'], do_unlink=True)
+    curve = bpy.data.curves.new('Caption', type='FONT')
+    curve.body = 'AB'
+    text = bpy.data.objects.new('Caption', curve)
+    bpy.context.collection.objects.link(text)
+    if keep != 'both':
+        converter = sys.modules[mi_addon].io.exporter.SceneConverter
+        skip = converter._skip_instance
+
+        def filtered(self, instance, *args, **kwargs):
+            obj = instance.object
+            if obj.original == text and obj.type != keep:
+                return True
+            return skip(self, instance, *args, **kwargs)
+
+        monkeypatch.setattr(converter, '_skip_instance', filtered)
+
+    result = exporter(tmp_path)
+    assert count_types(result, 'packed') == 1
+    assert count_types(result, 'instance') == 0
+    assert result.export_ctx.packed_count == 1
+
+
+def test_text_collection_preserves_coincident_placements(fresh_scene, exporter,
+                                                         tmp_path):
+    remove_default_light()
+    bpy.data.objects.remove(bpy.data.objects['Cube'], do_unlink=True)
+    proto = bpy.data.collections.new('Text prototype')
+    curve = bpy.data.curves.new('Caption', type='FONT')
+    curve.body = 'AB'
+    proto.objects.link(bpy.data.objects.new('Caption', curve))
+    for i in range(3):
+        empty = bpy.data.objects.new('Placement', None)
+        empty.instance_type = 'COLLECTION'
+        empty.instance_collection = proto
+        empty.location.x = 4 if i == 2 else 0
+        bpy.context.collection.objects.link(empty)
+
+    result = exporter(tmp_path)
+    assert count_types(result, 'shapegroup') == 1
+    assert result.export_ctx.packed_count == 1
+    offsets = sorted(float(item['to_world'].translation()[0])
+                     for item in result.export_ctx.scene_data.values()
+                     if isinstance(item, dict) and item.get('type') == 'instance')
+    assert offsets == [0, 0, 4]

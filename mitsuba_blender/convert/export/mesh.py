@@ -296,6 +296,8 @@ class GeometryExporter:
         self.occurrences = {}
         self.group_ids = {}
         self.fallback_counts = {}
+        self._font_meshes = set()
+        self._pending_fonts = {}
 
     def materials(self, b_object):
         # A layer override applies to the full surface, including faces
@@ -333,14 +335,50 @@ class GeometryExporter:
         return not deg_instance.is_instance and b_object.parent is not None \
             and b_object.parent.original.is_instancer
 
+    @staticmethod
+    def _font_placement(instance):
+        # Blender prefixes the instance path with the geometry component
+        # index and pads the remainder with INT_MAX. A direct FONT has no
+        # path. Only keep scalar values beyond the current iteration step.
+        obj = instance.object
+        source = obj.original
+        owner = instance.parent.original if instance.is_instance else source
+        path = ()
+        if instance.is_instance:
+            path = tuple(i for i in instance.persistent_id if i != 0x7fffffff)
+        if obj.type == 'MESH':
+            path = path[1:]
+        return (source.as_pointer(), owner.as_pointer(), path,
+                tuple(v for row in instance.matrix_world for v in row))
+
     def count_instance(self, deg_instance):
         key = self.instance_key(deg_instance)
-        count = self.occurrences.get(key, 0)
-        if not self.is_prototype(deg_instance):
-            count += 1
-        self.occurrences[key] = count
+        self.occurrences.setdefault(key, 0)
+        if self.is_prototype(deg_instance):
+            return
+
+        # A FONT's to_mesh() copies its evaluated mesh. Blender can also
+        # yield that mesh as component zero of the same placement. Prefer
+        # the component if both pass the export filters, in either order.
+        obj = deg_instance.object
+        if obj.type == 'FONT':
+            placement = self._font_placement(deg_instance)
+            if placement in self._font_meshes:
+                return
+            self._pending_fonts[placement] = key
+        elif (obj.type == 'MESH' and deg_instance.is_instance and obj.original.type == 'FONT'
+              and deg_instance.persistent_id[0] == 0 and len(obj.data.polygons)):
+            placement = self._font_placement(deg_instance)
+            self._font_meshes.add(placement)
+            fallback = self._pending_fonts.pop(placement, None)
+            if fallback is not None:
+                self.occurrences[fallback] -= 1
+        self.occurrences[key] += 1
 
     def export_instance(self, deg_instance):
+        if (deg_instance.object.type == 'FONT'
+                and self._font_placement(deg_instance) in self._font_meshes):
+            return
         count = self.occurrences[self.instance_key(deg_instance)]
         if self.final_meshes is not None:
             self.final_meshes.check_instance(deg_instance, count)
