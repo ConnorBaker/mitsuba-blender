@@ -52,7 +52,7 @@ class MeshData:
     index per primitive, and a material slot selects those primitives.
     '''
 
-    def __init__(self, export_ctx, b_mesh, name, final=None):
+    def __init__(self, export_ctx, b_mesh, name, final=None, *, slots=()):
         self.sharp_triangles = None
         if final is not None:
             self.prim_mats = final['prim_mats']
@@ -98,6 +98,11 @@ class MeshData:
         materials = read_attribute(b_mesh, 'material_index', 'value',
                                    np.int32, face_count)
         if materials is not None:
+            measured = getattr(export_ctx, 'measured_mesh_emissions', None)
+            if measured and slots and ((measured.measures(slots[0]) and materials.min() < 0)
+                                       or (measured.measures(slots[-1]) and materials.max() >= len(slots))):
+                from .. import ConversionError
+                raise ConversionError(f'{name}: cannot clamp face assignments onto a measured emitter.')
             # Out-of-range indices (deleted slots, imported data) would match
             # no material slot and silently drop the faces; Blender clamps
             # them when rendering, so do the same
@@ -194,6 +199,24 @@ class MeshData:
         corners = np.arange(offsets[-1], dtype=np.int32) \
             + np.repeat(starts - offsets[:-1], counts)
         return corners, offsets
+
+
+def _check_emitting_area(data, mask, matrix, name):
+    """Require finite sampleable surface area after the float32 placement."""
+    from .. import ConversionError
+    corners, offsets = data.topology(mask)
+    if offsets is not None:
+        raise ConversionError(f'{name}: measured emitters require Blender triangulation.')
+    transform = np.asarray(matrix, dtype=np.float32)
+    triangles = corners.reshape(-1, 3)
+    for start in range(0, len(triangles), 65536):
+        points = data.positions[data.loop_vert[triangles[start:start + 65536]]]
+        with np.errstate(over='ignore', invalid='ignore', under='ignore'):
+            p = points @ transform[:3, :3].T + transform[:3, 3]
+            area = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+            area2 = np.sum(np.square(area), axis=1)
+        if not np.isfinite(area2).all() or not np.all(area2 >= np.finfo(np.float32).tiny):
+            raise ConversionError(f'{name}: measured mesh emission requires finite nondegenerate triangles.')
 
 
 def make_mesh(mesh_data, name, prim_mask, props=None):
@@ -565,7 +588,7 @@ class GeometryExporter:
         slots = self.materials(b_object)
         final = (self.final_meshes.take(b_object, matrix, slots)
                  if self.final_meshes is not None else None)
-        mesh_data = MeshData(export_ctx, b_mesh, name_clean, final)
+        mesh_data = MeshData(export_ctx, b_mesh, name_clean, final, slots=slots)
         if mesh_data.prim_count == 0:
             return []
 
@@ -661,6 +684,11 @@ class GeometryExporter:
                 if part_visibility is None:
                     continue
 
+                emissions = getattr(export_ctx, 'measured_mesh_emissions', None)
+                if emissions is not None and emissions.measures(material):
+                    emitter = emissions.placement(material, emitter, b_object, matrix,
+                                                 export_ctx.bindings.obj['Moving'])
+                    _check_emitting_area(mesh_data, prim_mask, export_ctx.axis_mat @ matrix, name)
                 parts.append((name, bsdf_id, emitter, part_visibility,
                               prim_mask))
                 # Each slot is displaced on its own, like the parts are
