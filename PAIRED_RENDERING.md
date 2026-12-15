@@ -32,6 +32,13 @@ retain their original representation. Reconstruction assumes linear sRGB
 primaries and cannot recover a measured emission or reflectance spectrum.
 The default leaves RGB export unchanged.
 
+For standalone isotropic Glossy and Metallic with no normal or bump
+wrapper, the paired exporter forwards Cycles' material setting for bump
+correction to renderers that support it. This keeps reflections above
+the geometric horizon on smooth meshes. Mixed materials share one setting
+in Blender. Importing conflicting explicit flags emits a warning and
+disables correction.
+
 To supply calibrated spectra, set `scene_units_per_meter` and pass
 `measured_sources={original_object: table}` before conversion. Each table
 contains `wavelengths_nm`, `values` and an explicit `quantity`. The spectral

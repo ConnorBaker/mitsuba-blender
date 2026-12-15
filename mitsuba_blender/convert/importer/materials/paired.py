@@ -75,6 +75,8 @@ def convert_microfacet(builder, props):
                 check_working_space(props)
                 builder.set_float(node.inputs['Thin Film Thickness'], props, 'thin_film_thickness')
                 builder.set_float(node.inputs['Thin Film IOR'], props, 'thin_film_ior', default=1.33)
+    if not glass:
+        builder.set_bump_correction(props)
     return node.outputs['BSDF']
 
 
@@ -151,7 +153,5 @@ def convert_principled(builder, props):
                     source, parameter = child, 'normal'
             builder.set_color(normal.inputs['Color'], source, parameter, default=(.5, .5, 1.))
             builder.link(normal.outputs['Normal'], node.inputs[name])
-    cycles = getattr(builder.bl_mat, 'cycles', None)
-    if hasattr(cycles, 'use_bump_map_correction'):
-        cycles.use_bump_map_correction = props.get('bump_map_correction', True)
+    builder.set_bump_correction(props)
     return node.outputs['BSDF']

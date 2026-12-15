@@ -104,3 +104,35 @@ def test_thin_subsurface_is_principled(hsr_cuda_scene, mi_addon):
     assert shader.inputs['Subsurface Weight'].default_value == pytest.approx(.7)
     assert shader.inputs['Subsurface Anisotropy'].default_value == pytest.approx(-.35)
     assert shader.inputs['Transmission Weight'].default_value == 0.
+
+
+@pytest.mark.parametrize('kind', ['glossy', 'metallic'])
+@pytest.mark.parametrize('enabled', [True, False])
+def test_reflection_correction(hsr_cuda_scene, mi_addon, kind, enabled):
+    import mitsuba as mi
+    props = mi.Properties('blender_' + kind)
+    props['bump_map_correction'] = enabled
+    mat, _ = _import(mi_addon, props)
+    assert mat.cycles.use_bump_map_correction is enabled
+
+
+@pytest.mark.parametrize('first,second', [(True, False), (False, True), (False, None)])
+def test_mixed_correction(hsr_cuda_scene, mi_addon, first, second):
+    import mitsuba as mi
+    converter = importlib.import_module(f'{mi_addon}.convert.importer.materials')
+    props = mi.Properties('blendbsdf')
+    nodes, warnings = [], []
+    for i, (plugin, flag) in enumerate([('blender_glossy', first), ('blender_principled', second)]):
+        child = mi.Properties(plugin)
+        if flag is not None:
+            child['bump_map_correction'] = flag
+        nodes.append(SimpleNamespace(type=mi.ObjectType.BSDF, props=child))
+        props[f'bsdf_{i}'] = mi.Properties.ResolvedReference(i)
+    context = SimpleNamespace(mi_state=SimpleNamespace(nodes=nodes),
+                              log=lambda msg, level: warnings.append(msg))
+    mat = converter.convert_material(context, props)
+    assert not mat.cycles.use_bump_map_correction
+    if second is None:
+        assert not warnings
+    else:
+        assert len(warnings) == 1 and 'Conflicting bump corrections' in warnings[0]
