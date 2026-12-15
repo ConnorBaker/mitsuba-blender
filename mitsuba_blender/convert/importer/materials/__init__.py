@@ -52,6 +52,21 @@ class MaterialBuilder:
         self.mi_context = mi_context
         self.bl_mat = bl_mat
         self.tree = bl_mat.node_tree
+        self._bump_flags = set()
+
+    def set_bump_correction(self, props):
+        # Blender has one setting for the entire material. Paired exports
+        # agree across closures. Resolve inconsistent XML independently of
+        # the traversal order and preserve any explicit false.
+        cycles = getattr(self.bl_mat, 'cycles', None)
+        if not hasattr(cycles, 'use_bump_map_correction') or 'bump_map_correction' not in props:
+            return
+        flag = props['bump_map_correction']
+        if self._bump_flags and flag not in self._bump_flags:
+            self.mi_context.log('Conflicting bump corrections in one material. '
+                                'Disabling correction for this material.', 'WARN')
+        self._bump_flags.add(flag)
+        cycles.use_bump_map_correction = all(self._bump_flags)
 
     def node(self, bl_idname):
         return self.tree.nodes.new(bl_idname)

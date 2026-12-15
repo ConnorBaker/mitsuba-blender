@@ -81,6 +81,7 @@ def test_glossy_signed_axes(hsr_cuda_scene, tmp_path, model):
     params = converter.export_ctx.data_get('mat-Surface')
     assert params['type'] == 'blender_glossy'
     assert params['distribution'] == model.lower()
+    assert 'bump_map_correction' not in params
     assert params['anisotropy'] == pytest.approx(-.55)
     assert isinstance(params['rotation'], dict)
     loaded = converter.dict_to_scene()
@@ -235,3 +236,19 @@ def test_principled_thin_subsurface(hsr_cuda_scene, tmp_path, glass, g):
     for sign, weight in [(1., 1. - forward), (-1., forward)]:
         value = si.bsdf().eval(mi.BSDFContext(), si, sign * si.wi)
         dr.assert_allclose(value, (1. - glass) * color * weight * dr.inv_pi, atol=2.e-6)
+
+
+@pytest.mark.parametrize('kind', ['ShaderNodeBsdfMetallic', 'ShaderNodeBsdfAnisotropic'])
+@pytest.mark.parametrize('enabled', [True, False])
+def test_smooth_reflection_setting(hsr_cuda_scene, tmp_path, kind, enabled):
+    from mitsuba.python.ad.bsdfs.blender_reflection import BlenderReflection
+    if not getattr(BlenderReflection, 'supports_isotropic_bump_correction', False):
+        pytest.skip('Requires paired reflection correction')
+    exporter, scene = hsr_cuda_scene
+    mat, node = _surface(scene, kind)
+    node.inputs['Anisotropy'].default_value = 0.
+    mat.cycles.use_bump_map_correction = enabled
+    converter = _export(exporter, tmp_path)
+    params = converter.export_ctx.data_get('mat-Surface')
+    assert params['bump_map_correction'] is enabled
+    converter.dict_to_scene()

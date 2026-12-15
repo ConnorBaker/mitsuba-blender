@@ -70,7 +70,14 @@ def microfacet_closure(ctx, ref, kind):
         params['color'] = color('Color')
         if kind == 'glass':
             params['ior'] = scalar('IOR')
-    return convert_normal_input(ctx, node.inputs['Normal'], params, stack=ref.stack)
+    result = convert_normal_input(ctx, node.inputs['Normal'], params, stack=ref.stack)
+    # Generic normal/bump wrappers have their own hemisphere policy. Keep this
+    # correction restricted to the standalone isotropic lobe on a smooth mesh.
+    if kind != 'glass' and result is params and not isinstance(a, dict) and a == 0.:
+        from mitsuba.python.ad.bsdfs.blender_reflection import BlenderReflection
+        if getattr(BlenderReflection, 'supports_isotropic_bump_correction', False):
+            params['bump_map_correction'] = ctx.bump_map_correction
+    return result
 
 
 @node_converter('BSDF_METALLIC')
