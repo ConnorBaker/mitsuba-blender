@@ -9,6 +9,13 @@ integrators take precedence. Set border, crop, transparency, motion and view
 layer overrides in Blender. F12 places the render region. Direct and XML
 outputs use `pad_crop` only for a full canvas.
 
+With both Cycles path settings and paired surfaces enabled, constant
+worlds illuminate through scattering rays. As in Cycles 5.3, a manual
+map size alone leaves a uniform world out of direct light sampling.
+Exported portals enable sampling again. The world’s None setting uses
+only visible portals, falling back to uniform directions if none face
+the shading point. Environment textures keep their existing sampling.
+
 F12, source and XML exports use Blender’s corner triangles by default.
 Triangle-only meshes avoid the split. For a timing or geometry comparison,
 set `converter.export_ctx.blender_triangulation = False` before export or

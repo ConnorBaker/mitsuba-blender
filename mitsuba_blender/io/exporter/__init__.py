@@ -274,12 +274,22 @@ class SceneConverter:
 
         world_override = getattr(layer, 'world_override', None)
         background = world_override or b_scene.world
+        constant_world = None
+        has_portal = False
         if background is not None:
             evaluated_world = background.evaluated_get(depsgraph)
             media.world(ctx, evaluated_world)
             if layer.use_sky:
                 emitter = world.export_world(ctx, evaluated_world,
                                              ignore_background and world_override is None)
+                if (ctx.use_cycles_path and ctx.use_cycles_surface and
+                        emitter is not None and emitter['type'] == 'constant'):
+                    constant_world = emitter
+                    # A viewport graph may keep the previous Cycles
+                    # setting after an RNA edit. Rendering evaluates it.
+                    settings_world = (evaluated_world if depsgraph.mode == 'RENDER'
+                                      else evaluated_world.original)
+                    sampling = settings_world.cycles.sampling_method
                 if ctx.measured_sources is not None:
                     ctx.measured_sources.bind(evaluated_world, emitter)
 
@@ -350,6 +360,8 @@ class SceneConverter:
                     camera_exported = True
             elif object_type == 'LIGHT':
                 emitter = lights.export_light(ctx, object_instance)
+                if emitter is not None and emitter['type'] == 'portal':
+                    has_portal = True
                 if ctx.measured_sources is not None:
                     ctx.measured_sources.bind(evaluated_obj, emitter, object_instance)
             elif object_type == 'VOLUME':
@@ -357,6 +369,18 @@ class SceneConverter:
                 pass
             else:
                 self.export_ctx.log("Object: %s of type '%s' is not supported!" % (evaluated_obj.name_full, object_type), 'WARN')
+
+        if constant_world is not None:
+            # Cycles 5.3 LightManager::test_enabled_lights skips spatially
+            # constant worlds, even with a manual map size, unless there is
+            # a portal. Count only lights that survived the export filters.
+            if not has_portal:
+                # Keep radiance visible. The scene PMF also removes the
+                # competing light PDF when a BSDF ray hits the background.
+                constant_world['sampling_weight'] = 0.
+            elif sampling == 'NONE':
+                # Without a map, use portals exclusively where possible.
+                ctx.scene_data['portal_weight'] = 1.
 
         if ctx.render and not camera_exported and (ctx.blender_result or ctx.fail_on_scene_loss):
             raise ValueError(f'Active render camera {camera_name!r} is missing from '
