@@ -122,3 +122,56 @@ def test_materialx_boundary_requirements(fog, tmp_path, case, reason):
         mesh.free()
     with pytest.raises(Exception, match=reason):
         _export(fog, tmp_path, cycles=True)
+
+
+def test_spectral_slab_xml(fog, tmp_path):
+    """Write in the Blender RGB variant. Trace the resulting XML at four wavelengths."""
+    import drjit as dr
+    import mitsuba as mi
+
+    exporter, scene, _, _ = fog
+    _solid(fog, tmp_path)
+    scene.render.engine = 'MITSUBA'
+    scene.mitsuba.use_cycles_path = False
+    scene.mitsuba.active_integrator = 'volpath'
+    converter = exporter.SceneConverter(render=True, fail_on_scene_loss=True,
+                                        reconstruct_rgb_spectra=True)
+    xml = tmp_path / 'spectral.xml'
+    converter.set_path(str(xml))
+    bpy.context.view_layer.update()
+    converter.scene_to_dict(bpy.context.evaluated_depsgraph_get())
+    assert _one(converter, 'open_pbr_surface')['transmission_color'] == 1.
+    assert _one(converter, 'homogeneous')['sigma_t']['type'] == 'constvolume'
+    converter.dict_to_xml(str(xml))
+    original = mi.variant()
+    try:
+        mi.set_variant('cuda_ad_spectral')
+        assert dr.backend_v(mi.Float) == dr.JitBackend.CUDA
+        loaded = mi.load_file(str(xml))
+        sensor, = loaded.sensors()
+        count = 1 << 16
+        axis = dr.full(mi.Float, .5, count)
+        ray, _ = sensor.sample_ray(0., .5, mi.Point2f(axis, .5), [.5, .5])
+        ray.wavelengths = mi.Spectrum(433., 511., 559., 630.)
+        assert dr.all(loaded.ray_test(ray))
+
+        def measure(origin):
+            view = mi.Ray3f(ray)
+            view.o = origin
+            sampler = mi.load_dict({'type': 'independent'})
+            sampler.seed(781, count)
+            value, _ = loaded.integrator().sample(loaded, sampler, view)
+            assert dr.all(dr.isfinite(value), axis=None)
+            return np.array(dr.mean(value, axis=1)).reshape(-1)
+
+        behind = measure(ray.o + 10. * ray.d)
+        assert np.all(behind > 0.)
+        ratio = measure(ray.o) / behind
+        # Two scene units at 100 units/m match the authored 2 cm depth.
+        si = dr.zeros(mi.SurfaceInteraction3f)
+        si.wavelengths = ray.wavelengths
+        tint = mi.load_dict({'type': 'srgb', 'color': mi.ScalarColor3f(.25, .5, .8)})
+        expected = np.array(dr.clip(tint.eval(si), .001, 1.)).reshape(-1)
+        np.testing.assert_allclose(ratio, expected, rtol=0., atol=.009)
+    finally:
+        mi.set_variant(original)
