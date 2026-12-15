@@ -71,7 +71,8 @@ class SceneConverter:
     def __init__(self, render=False, *, fail_on_scene_loss=False, use_cycles_surface=None,
                  final_meshes=None, use_cycles_ribbons=None, use_nested_absorption=False,
                  use_pointcloud_spheres=False, use_cycles_rgb_phase_mean=False,
-                 reconstruct_rgb_spectra=False):
+                 reconstruct_rgb_spectra=False, measured_media=None,
+                 scene_units_per_meter=None):
         """Report known scene differences, optionally refusing them before conversion.
 
         Source-only callers can select the paired surface shader without
@@ -100,8 +101,16 @@ class SceneConverter:
 
         use_cycles_rgb_phase_mean enables the Cycles scalar phase preference
         for a homogeneous Rayleigh plus HG scatter material in RGB.
+
+        measured_media maps original Blender Material datablocks to uniform
+        coefficient tables with wavelengths_nm, sigma_s, sigma_t and optional g.
+        Coefficients are inverse metres. Supply scene_units_per_meter
+        for the geometry scale and select volpathmis with spectral MIS enabled.
+        Measured media use the existing opt-in spectral export workflow.
         """
         self.reconstruct_rgb_spectra = reconstruct_rgb_spectra
+        self.measured_media = measured_media
+        self.scene_units_per_meter = scene_units_per_meter
         self.use_nested_absorption = use_nested_absorption
         self.use_cycles_rgb_phase_mean = use_cycles_rgb_phase_mean
         self.use_pointcloud_spheres = use_pointcloud_spheres
@@ -203,7 +212,11 @@ class SceneConverter:
             ctx.material_override = override.evaluated_get(depsgraph)
         integrator = convert_integrator(ctx, b_scene)
         media.begin(ctx, integrator, b_scene, layer, nested_absorption=self.use_nested_absorption,
-                    cycles_rgb_phase_mean=self.use_cycles_rgb_phase_mean)
+                    cycles_rgb_phase_mean=self.use_cycles_rgb_phase_mean,
+                    measured_media=self.measured_media,
+                    scene_units_per_meter=self.scene_units_per_meter,
+                    spectral_output=self.reconstruct_rgb_spectra)
+        ctx.measurement_settings = self._measurement_settings()
         ctx.data_add(integrator)
 
         # HSR (ports 9e5bd4a): `hide_render` on the OBJECT is only HALF of
@@ -440,7 +453,20 @@ class SceneConverter:
             for i, v in enumerate(d):
                 self._check_dict(v, f"{path}[{i}]")
 
+    def _measurement_settings(self):
+        """Freeze the scene-level overrides when the dependency graph is converted."""
+        if not self.measured_media:
+            return None
+        tables = {
+            owner.session_uid: (tuple(values['wavelengths_nm']), tuple(values['sigma_s']),
+                                tuple(values['sigma_t']), values.get('g', 0.))
+            for owner, values in self.measured_media.items()
+        }
+        return self.reconstruct_rgb_spectra, self.scene_units_per_meter, tables
+
     def _output_data(self):
+        if getattr(self.export_ctx, 'measurement_settings', None) != self._measurement_settings():
+            raise ValueError('Repeat scene_to_dict after changing measured media or the spectral export settings.')
         self.export_ctx.finalize_packed()
         self.export_ctx.finalize_lights()
         data = self.export_ctx.scene_data
@@ -484,6 +510,8 @@ class SceneConverter:
 
     def dict_to_scene(self):
         import mitsuba as mi
+        if getattr(self.export_ctx, 'measured_media', None) and mi.variant() != 'cuda_ad_spectral':
+            raise ValueError('Loading a measured medium requires the cuda_ad_spectral variant.')
         return mi.load_dict(self.scene_dict())
 
     @contextmanager

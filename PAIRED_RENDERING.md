@@ -32,6 +32,18 @@ retain their original representation. Reconstruction assumes linear sRGB
 primaries and cannot recover a measured emission or reflectance spectrum.
 The default leaves RGB export unchanged.
 
+For measured homogeneous media, select `volpathmis` with spectral MIS enabled.
+Pass `reconstruct_rgb_spectra=True`, the geometry scale `scene_units_per_meter`
+and `measured_media={material: table}` to `SceneConverter` before conversion.
+Use the original Blender material datablock as the key. Supply a table of
+`wavelengths_nm`, scattering `sigma_s` and total extinction `sigma_t` in
+inverse metres, with optional scalar anisotropy `g`. The grid should cover
+the detector. Both coefficients vanish outside its support. A measured table
+replaces the constant coefficients of a directly connected Henyey–Greenstein
+Volume Coefficients node. Boundaries must be disjoint. World volumes,
+emitting media and view-layer material overrides are unsupported in this mode.
+Load the resulting dictionary or XML in `cuda_ad_spectral`.
+
 Paired Principled evaluates linked IOR and Specular IOR Level independently.
 The native model uses one IOR for transmission and reflection. Strict export
 reports `principled_specular_transmission` if those controls conflict.
