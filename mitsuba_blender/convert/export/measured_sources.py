@@ -2,12 +2,12 @@
 
 import math
 from collections.abc import Mapping
-from ctypes import c_float
 
 import bpy
 
 from .. import ConversionError
 from ...compat import uses_nodes
+from .spectral_samples import FLOAT_MAX, irregular_spectrum, spectral_samples
 
 # Plugin, spectrum socket, and the required SI radiometric quantity.
 _ROLES = {
@@ -17,24 +17,12 @@ _ROLES = {
     'SUN': ('directional', 'irradiance', 'irradiance'),
     'WORLD': ('constant', 'radiance', 'radiance'),
 }
-_FLOAT_MAX = 3.40282346e38
 
 
 def _table(data):
     if not isinstance(data, Mapping) or data.keys() != {'wavelengths_nm', 'values', 'quantity'}:
         raise ConversionError('Measured sources require wavelengths_nm, values, and quantity.')
-    try:
-        if any(isinstance(data[key], (str, bytes)) for key in ('wavelengths_nm', 'values')):
-            raise ValueError
-        # Irregular spectra on CUDA require distinct knots after float32 conversion.
-        wavelengths = tuple(c_float(float(w)).value for w in data['wavelengths_nm'])
-        values = tuple(map(float, data['values']))
-    except (TypeError, ValueError, OverflowError) as error:
-        raise ConversionError('Measured source wavelengths and values must be numeric sequences.') from error
-    if (len(wavelengths) < 2 or len(wavelengths) != len(values)
-            or not all(math.isfinite(w) and w > 0. for w in wavelengths)
-            or any(a >= b for a, b in zip(wavelengths, wavelengths[1:]))):
-        raise ConversionError('Measured sources require matching, strictly increasing positive wavelength knots.')
+    wavelengths, values = spectral_samples(data, 'Measured sources')
     if not all(math.isfinite(v) and v >= 0. for v in values) or not any(values):
         raise ConversionError('Measured sources require a finite nonnegative spectrum with positive power.')
     return wavelengths, values
@@ -59,7 +47,7 @@ class MeasuredSources:
         if not spectral_export or mi.variant() not in {'cuda_ad_rgb', 'cuda_ad_spectral'}:
             raise ConversionError('Measured sources require opt-in spectral export with a CUDA RGB or spectral variant.')
         if (not isinstance(units_per_meter, (int, float))
-                or not math.isfinite(units_per_meter) or not 0. < units_per_meter <= math.sqrt(_FLOAT_MAX)):
+                or not math.isfinite(units_per_meter) or not 0. < units_per_meter <= math.sqrt(FLOAT_MAX)):
             raise ConversionError('Measured sources require finite positive scene_units_per_meter.')
         self.units_per_meter = units_per_meter
         self.pending = {}
@@ -116,13 +104,7 @@ class MeasuredSources:
             # Directional samples uniformly over its cone. Convert its
             # cosine-independent weight to known normal-plane irradiance.
             scale /= (1. + math.cos(math.radians(params.get('angle', 0.)) / 2.)) / 2.
-        scaled = tuple(c_float(v * scale).value for v in values)
-        integral = sum((a + b) * .5 * (xb - xa)
-                       for a, b, xa, xb in zip(scaled, scaled[1:], wavelengths, wavelengths[1:]))
-        if not 1.17549435e-38 <= integral <= _FLOAT_MAX or max(scaled) > _FLOAT_MAX:
-            raise ConversionError(f'{name}: scaled spectrum is outside the finite float32 sampling range.')
-        spectrum = {'type': 'irregular', 'wavelengths': ' '.join(map(str, wavelengths)),
-                    'values': ' '.join(map(str, scaled))}
+        spectrum = irregular_spectrum(wavelengths, (v * scale for v in values), f'{name}: scaled')
         self.bound[key] = name, params, field, spectrum
         del self.pending[key]
 
