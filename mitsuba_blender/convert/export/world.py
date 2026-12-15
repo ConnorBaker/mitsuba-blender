@@ -196,3 +196,4 @@ def export_world(export_ctx, b_world, ignore_background=True):
         export_ctx.data_add(params, 'World')
     else:
         export_ctx.data_add(params)
+    return params

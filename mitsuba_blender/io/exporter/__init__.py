@@ -72,7 +72,7 @@ class SceneConverter:
                  final_meshes=None, use_cycles_ribbons=None, use_nested_absorption=False,
                  use_pointcloud_spheres=False, use_cycles_rgb_phase_mean=False,
                  reconstruct_rgb_spectra=False, measured_media=None,
-                 scene_units_per_meter=None):
+                 scene_units_per_meter=None, measured_sources=None):
         """Report known scene differences, optionally refusing them before conversion.
 
         Source-only callers can select the paired surface shader without
@@ -107,9 +107,19 @@ class SceneConverter:
         Coefficients are inverse metres. Supply scene_units_per_meter
         for the geometry scale and select volpathmis with spectral MIS enabled.
         Measured media use the existing opt-in spectral export workflow.
+
+        measured_sources maps exact original local light Objects or the World
+        to absolute wavelength tables with wavelengths_nm, values and quantity.
+        Use radiant_intensity (W/sr/nm) for delta lights, radiance (W/m²/sr/nm)
+        for Lambertian Area and uniform World, and irradiance (W/m²/nm) for Sun.
+        Supply on-axis intensity for Spot and normal-plane irradiance for Sun.
+        Supply scene_units_per_meter and opt into reconstruct_rgb_spectra.
+        The working RGB scene remains the preview. Missing, hidden or
+        instanced measured placements are rejected.
         """
         self.reconstruct_rgb_spectra = reconstruct_rgb_spectra
         self.measured_media = measured_media
+        self.measured_sources = measured_sources
         self.scene_units_per_meter = scene_units_per_meter
         self.use_nested_absorption = use_nested_absorption
         self.use_cycles_rgb_phase_mean = use_cycles_rgb_phase_mean
@@ -161,6 +171,11 @@ class SceneConverter:
         ctx.begin_conversion(depsgraph, render_engine is not None, self.fail_on_scene_loss)
         ctx.reconstruct_rgb_spectra = self.reconstruct_rgb_spectra
         ctx.materialx_converted = False
+        ctx.measured_sources = None
+        if self.measured_sources:
+            from ...convert.export.measured_sources import MeasuredSources
+            ctx.measured_sources = MeasuredSources(
+                self.measured_sources, self.scene_units_per_meter, self.reconstruct_rgb_spectra)
         ctx.bindings = Bindings()
         ctx.uses_ambient_occlusion = False
         # A zero-area crop cannot describe any valid film.
@@ -192,6 +207,8 @@ class SceneConverter:
                 self._convert_scene(depsgraph, window_manager, use_selection,
                                     ignore_background, camera_name)
                 ctx.finalize_lights()
+                if ctx.measured_sources is not None:
+                    ctx.measured_sources.apply(ctx.scene_data)
         finally:
             ctx.finalize_packed()
             ctx.material_override = None
@@ -245,8 +262,10 @@ class SceneConverter:
             evaluated_world = background.evaluated_get(depsgraph)
             media.world(ctx, evaluated_world)
             if layer.use_sky:
-                world.export_world(ctx, evaluated_world,
-                                   ignore_background and world_override is None)
+                emitter = world.export_world(ctx, evaluated_world,
+                                             ignore_background and world_override is None)
+                if ctx.measured_sources is not None:
+                    ctx.measured_sources.bind(evaluated_world, emitter)
 
         from ...convert.export.final_mesh import FinalMeshes
         final = FinalMeshes(self.final_meshes, depsgraph)
@@ -314,7 +333,9 @@ class SceneConverter:
                     camera.export_camera(ctx, object_instance, b_scene)
                     camera_exported = True
             elif object_type == 'LIGHT':
-                lights.export_light(self.export_ctx, object_instance)
+                emitter = lights.export_light(ctx, object_instance)
+                if ctx.measured_sources is not None:
+                    ctx.measured_sources.bind(evaluated_obj, emitter, object_instance)
             elif object_type == 'VOLUME':
                 # Camera endpoints are known in the second pass.
                 pass
@@ -455,18 +476,23 @@ class SceneConverter:
 
     def _measurement_settings(self):
         """Freeze the scene-level overrides when the dependency graph is converted."""
-        if not self.measured_media:
+        if not (self.measured_media or self.measured_sources):
             return None
-        tables = {
+        media_tables = {
             owner.session_uid: (tuple(values['wavelengths_nm']), tuple(values['sigma_s']),
                                 tuple(values['sigma_t']), values.get('g', 0.))
-            for owner, values in self.measured_media.items()
+            for owner, values in (self.measured_media or {}).items()
         }
-        return self.reconstruct_rgb_spectra, self.scene_units_per_meter, tables
+        source_tables = {
+            owner.session_uid: (tuple(values['wavelengths_nm']), tuple(values['values']),
+                                values['quantity'])
+            for owner, values in (self.measured_sources or {}).items()
+        }
+        return self.reconstruct_rgb_spectra, self.scene_units_per_meter, media_tables, source_tables
 
     def _output_data(self):
         if getattr(self.export_ctx, 'measurement_settings', None) != self._measurement_settings():
-            raise ValueError('Repeat scene_to_dict after changing measured media or the spectral export settings.')
+            raise ValueError('Repeat scene_to_dict after changing measured overrides or the spectral export settings.')
         self.export_ctx.finalize_packed()
         self.export_ctx.finalize_lights()
         data = self.export_ctx.scene_data
@@ -474,6 +500,9 @@ class SceneConverter:
                 self.export_ctx.reconstruct_rgb_spectra != self.reconstruct_rgb_spectra):
             raise ValueError('Set reconstruct_rgb_spectra before scene_to_dict for MaterialX '
                              'and convert again after changing it.')
+        sources = getattr(self.export_ctx, 'measured_sources', None)
+        if sources is not None:
+            data = sources.apply(data)
         if self.reconstruct_rgb_spectra:
             from .spectral import reconstruct_rgb_graphs
             return reconstruct_rgb_graphs(data)
@@ -510,8 +539,11 @@ class SceneConverter:
 
     def dict_to_scene(self):
         import mitsuba as mi
-        if getattr(self.export_ctx, 'measured_media', None) and mi.variant() != 'cuda_ad_spectral':
-            raise ValueError('Loading a measured medium requires the cuda_ad_spectral variant.')
+        if mi.variant() != 'cuda_ad_spectral':
+            if getattr(self.export_ctx, 'measured_media', None):
+                raise ValueError('Loading a measured medium requires the cuda_ad_spectral variant.')
+            if getattr(self.export_ctx, 'measured_sources', None):
+                raise ValueError('Loading measured sources requires the cuda_ad_spectral variant.')
         return mi.load_dict(self.scene_dict())
 
     @contextmanager
