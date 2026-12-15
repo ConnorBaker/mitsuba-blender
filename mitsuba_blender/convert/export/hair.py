@@ -94,11 +94,11 @@ def particle_material(export_ctx, b_object, settings):
     '''
     from .mesh import default_bsdf_id, material_refs
     if export_ctx.material_override is not None:
-        return material_refs(export_ctx, export_ctx.material_override)
+        return material_refs(export_ctx, export_ctx.material_override, has_uvs=False)
     slots = b_object.material_slots
     index = settings.material - 1
     if 0 <= index < len(slots) and slots[index].material is not None:
-        return material_refs(export_ctx, slots[index].material)
+        return material_refs(export_ctx, slots[index].material, has_uvs=False)
     return default_bsdf_id(export_ctx), None
 
 

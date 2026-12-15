@@ -119,7 +119,10 @@ class SceneConverter:
 
         measured_reflectances maps exact original local Materials to
         wavelengths_nm and dimensionless reflectance values in [0, 1].
-        Assign a direct constant Lambertian Diffuse BSDF in Blender.
+        Assign a direct constant Lambertian Diffuse BSDF in Blender. For
+        a two-material map, use {"mix": (first_table, second_table)} with
+        a direct Mix Shader, two Lambertian inputs in socket order, and
+        an 8-bit RGBA Image Texture Alpha mask using the mesh's render UVs.
         The calibrated spectrum is used only in the opt-in spectral output.
         """
         self.reconstruct_rgb_spectra = reconstruct_rgb_spectra
@@ -501,10 +504,8 @@ class SceneConverter:
                                 values['quantity'])
             for owner, values in (self.measured_sources or {}).items()
         }
-        reflectance_tables = {
-            owner.session_uid: (tuple(values['wavelengths_nm']), tuple(values['values']))
-            for owner, values in (self.measured_reflectances or {}).items()
-        }
+        from ...convert.export.measured_reflectances import reflectance_signatures
+        reflectance_tables = reflectance_signatures(self.measured_reflectances or {})
         return (self.reconstruct_rgb_spectra, self.scene_units_per_meter, media_tables,
                 source_tables, reflectance_tables)
 

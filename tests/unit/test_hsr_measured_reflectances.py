@@ -182,3 +182,162 @@ def test_all_placements_share_one_measured_material(scene_case, tmp_path):
     stage = _convert(scene_case, tmp_path / 'repeated.xml', {material: _settings(REFLECTANCES[0])})
     assert len(_diffuse_spectra(stage.scene_dict())) == 1
     assert _diffuse_spectra(stage.scene_dict())[0]['type'] == 'irregular'
+
+
+def _texture_mix(scene, path, interpolation):
+    import mitsuba as mi
+
+    obj, material, first = _surface(scene, 'Measured coverage', 0., 1.)
+    tree = material.node_tree
+    output = tree.get_output_node('CYCLES')
+    second = tree.nodes.new('ShaderNodeBsdfDiffuse')
+    second.inputs['Roughness'].default_value = 0.
+    second.inputs['Color'].default_value = first.inputs['Color'].default_value
+    mix = tree.nodes.new('ShaderNodeMixShader')
+    tree.links.new(first.outputs[0], mix.inputs[1])
+    tree.links.new(second.outputs[0], mix.inputs[2])
+    tree.links.new(mix.outputs[0], output.inputs['Surface'])
+
+    # Deliberately unrelated RGB and asymmetric alpha. PNG row zero is
+    # the top row and the Blender UV origin is at the bottom left.
+    pixels = np.zeros((2, 2, 4), dtype=np.uint8)
+    pixels[:, :, :3] = [200, 25, 150]
+    pixels[:, :, 3] = [[0, 64], [192, 255]]
+    mi.Bitmap(pixels).write(str(path))
+    image = bpy.data.images.load(str(path))
+    image.alpha_mode = 'STRAIGHT'
+    texture = tree.nodes.new('ShaderNodeTexImage')
+    texture.image = image
+    texture.interpolation = interpolation
+    texture.extension = 'EXTEND'
+    tree.links.new(texture.outputs['Alpha'], mix.inputs['Fac'])
+    return obj, material, first, mix, texture
+
+
+def _mix_profile():
+    a = _settings(REFLECTANCES[0])
+    b = _settings(REFLECTANCES[1])
+    b['wavelengths_nm'] = [405., 515., 635., 760.]
+    return {'mix': [a, b]}
+
+
+def _find_blend(data):
+    blend, = (node for node in data.values()
+              if isinstance(node, dict) and node.get('type') == 'blendbsdf')
+    return blend
+
+
+@pytest.mark.parametrize('interpolation,packed', [('Closest', False), ('Linear', False), ('Linear', True)])
+def test_measured_texture_xml_and_dict(scene_case, tmp_path, interpolation, packed):
+    import mitsuba as mi
+
+    _, scene = scene_case
+    _, material, _, _, texture = _texture_mix(scene, tmp_path / 'mask.png', interpolation)
+    if packed:
+        texture.image.alpha_mode = 'CHANNEL_PACKED'
+        texture.image.pack()
+        (tmp_path / 'mask.png').unlink()
+    data = bpy.data.lights.new('Calibrated illuminant', 'SUN')
+    data.angle = 0.
+    light = bpy.data.objects.new('Calibrated illuminant', data)
+    light.visible_camera = False
+    scene.collection.objects.link(light)
+
+    xml = tmp_path / 'spectral' / 'masked.xml'
+    profile = _mix_profile()
+    stage = _convert(scene_case, xml, {material: profile}, scene_units_per_meter=1.,
+                     measured_sources={light: {**_settings(LIGHT), 'quantity': 'irradiance'}})
+    preview = _find_blend(stage.export_ctx.scene_data)
+    assert preview['bsdf1'] == preview['bsdf2']
+    original = _convert(scene_case, tmp_path / 'rgb' / 'masked.xml', None,
+                        reconstruct_rgb_spectra=False)
+    assert preview == _find_blend(original.scene_dict())
+    calibrated = _find_blend(stage.scene_dict())
+    assert calibrated['weight'] == preview['weight']
+    assert [calibrated[a]['bsdf']['reflectance']['type'] for a in ('bsdf1', 'bsdf2')] == ['irregular'] * 2
+    stage.dict_to_xml(str(xml))
+    knots = [430., 500., 645., 750.]
+    rho_a, rho_b = [np.interp(knots, arm['wavelengths_nm'], arm['values'])
+                    for arm in profile['mix']]
+    irradiance = np.interp(knots, WAVELENGTHS, LIGHT)
+    positions = [(-.175, .175, 0.), (.175, .175, 64.),
+                 (-.175, -.175, 192.), (.175, -.175, 255.)]
+    if interpolation == 'Linear':
+        positions.append((0., 0., (0. + 64. + 192. + 255.) / 4.))
+    mi.set_variant('cuda_ad_spectral')
+    try:
+        runs = []
+        for source, target in [('XML', mi.load_file(str(xml))), ('dict', stage.dict_to_scene())]:
+            measured = []
+            for x, y, alpha8 in positions:
+                ray = mi.Ray3f(mi.Point3f(x, y, .5), mi.Vector3f(0., 0., -1.))
+                ray.wavelengths = mi.Spectrum(*knots)
+                sampler = mi.load_dict({'type': 'independent'})
+                sampler.seed(42, 1)
+                value, valid = target.integrator().sample(target, sampler, ray)[:2]
+                assert bool(valid[0])
+                actual = np.array(value).reshape(-1)
+                alpha = alpha8 / 255.
+                reflectance = (1. - alpha) * rho_a + alpha * rho_b
+                expected = reflectance * irradiance / math.pi
+                path_kind = 'packed' if packed else 'external'
+                print(interpolation, path_kind, source, x, y, 'alpha', alpha, 'Lo', actual.tolist(),
+                      'max error', abs(actual - expected).max())
+                np.testing.assert_allclose(actual, expected, rtol=3e-5, atol=5e-7)
+                measured.append(actual)
+                si = target.ray_intersect(ray)
+                for choose in (0., .99):
+                    bs, throughput = si.bsdf().sample(mi.BSDFContext(), si, choose, [.27, .61])
+                    np.testing.assert_allclose(np.array(throughput).reshape(-1), reflectance,
+                                               rtol=3e-5, atol=5e-7)
+                    np.testing.assert_allclose(float(bs.pdf[0]), float(bs.wo.z[0]) / math.pi,
+                                               rtol=3e-5, atol=5e-7)
+            runs.append(measured)
+        np.testing.assert_array_equal(*runs)
+    finally:
+        mi.set_variant('cuda_ad_rgb')
+    profile['mix'][1]['values'][0] = .1
+    with pytest.raises(ValueError, match='Repeat scene_to_dict'):
+        stage.scene_dict()
+
+
+@pytest.mark.parametrize('case,error', [
+    ('missing_uv', 'render UVs'), ('missing_image', 'Image Texture Alpha'),
+    ('lost_file', 'Image Texture Alpha'),
+    ('color_socket', 'Image Texture Alpha'), ('projection', 'Image Texture Alpha'),
+    ('alpha_ignored', 'Image Texture Alpha'), ('no_alpha', 'Image Texture Alpha'),
+    ('nonlambert', 'two constant'),
+    ('bad_arity', 'two tables'), ('bad_spectrum', 'within'),
+])
+def test_refuse_unsupported_measured_texture(scene_case, tmp_path, case, error):
+    from bl_ext.user_default.mitsuba_blender.convert import ConversionError
+
+    _, scene = scene_case
+    obj, material, shader, mix, texture = _texture_mix(scene, tmp_path / 'mask.png', 'Linear')
+    profile = _mix_profile()
+    if case == 'missing_uv':
+        obj.data.uv_layers.remove(obj.data.uv_layers[0])
+    elif case == 'missing_image':
+        texture.image = None
+    elif case == 'lost_file':
+        assert texture.image.channels == 4
+        (tmp_path / 'mask.png').unlink()
+    elif case == 'color_socket':
+        material.node_tree.links.new(texture.outputs['Color'], mix.inputs['Fac'])
+    elif case == 'projection':
+        texture.projection = 'BOX'
+    elif case == 'alpha_ignored':
+        texture.image.alpha_mode = 'NONE'
+    elif case == 'no_alpha':
+        import mitsuba as mi
+        path = tmp_path / 'opaque.png'
+        mi.Bitmap(np.zeros((2, 2, 3), dtype=np.uint8)).write(str(path))
+        texture.image = bpy.data.images.load(str(path))
+    elif case == 'nonlambert':
+        shader.inputs['Roughness'].default_value = .1
+    elif case == 'bad_arity':
+        profile['mix'].pop()
+    elif case == 'bad_spectrum':
+        profile['mix'][1]['values'][0] = 1.1
+    with pytest.raises(ConversionError, match=error):
+        _convert(scene_case, tmp_path / 'masked.xml', {material: profile})
