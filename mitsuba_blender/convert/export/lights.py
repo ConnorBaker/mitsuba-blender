@@ -591,9 +591,10 @@ def export_light(export_ctx, light_instance):
         check_emitter_camera_visibility(export_ctx, light_instance)
     if params['type'] == 'cycles_lights':
         export_ctx.add_cycles_light(params)
-        return
+        return params
     if export_ctx.export_ids:
         prefix = 'portal' if params['type'] == 'portal' else 'emit'
         export_ctx.data_add(params, name=f'{prefix}-{b_light.name_full}')
     else:
         export_ctx.data_add(params)
+    return params

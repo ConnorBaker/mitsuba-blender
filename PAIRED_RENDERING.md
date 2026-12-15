@@ -32,6 +32,25 @@ retain their original representation. Reconstruction assumes linear sRGB
 primaries and cannot recover a measured emission or reflectance spectrum.
 The default leaves RGB export unchanged.
 
+To supply calibrated spectra, set `scene_units_per_meter` and pass
+`measured_sources={original_object: table}` before conversion. Each table
+contains `wavelengths_nm`, `values` and an explicit `quantity`. The spectral
+output uses the measured values directly. The Blender RGB preview retains
+its original power and color. Unmeasured lights can still contribute
+uncalibrated illumination.
+
+| Blender source | Quantity | Units per nm |
+|---|---|---|
+| Point or Spot with zero radius | `radiant_intensity` on axis | W/sr |
+| Lambertian Area or uniform World | `radiance` | W/(m² sr) |
+| Sun | `irradiance` normal to the central direction | W/m² |
+
+Use exact original local light objects or the World datablock. The unit
+conversion accounts for squared distance on Point and Spot and the mean
+cosine of a finite Sun. An increasing table should cover the sensor range.
+Use a visible nonzero preview and a single placement. Linked instances,
+IES, angular area spread and textured backgrounds require separate models.
+
 For measured homogeneous media, select `volpathmis` with spectral MIS enabled.
 Pass `reconstruct_rgb_spectra=True`, the geometry scale `scene_units_per_meter`
 and `measured_media={material: table}` to `SceneConverter` before conversion.
