@@ -70,7 +70,8 @@ class SceneConverter:
     '''
     def __init__(self, render=False, *, fail_on_scene_loss=False, use_cycles_surface=None,
                  final_meshes=None, use_cycles_ribbons=None, use_nested_absorption=False,
-                 use_pointcloud_spheres=False, use_cycles_rgb_phase_mean=False):
+                 use_pointcloud_spheres=False, use_cycles_rgb_phase_mean=False,
+                 reconstruct_rgb_spectra=False):
         """Report known scene differences, optionally refusing them before conversion.
 
         Source-only callers can select the paired surface shader without
@@ -79,6 +80,10 @@ class SceneConverter:
 
         use_cycles_ribbons selects static particle strips independently of
         the material model. None keeps the surface-dependent default.
+
+        reconstruct_rgb_spectra marks paired RGB material and light graphs
+        for spectral reconstruction in the renderer. It leaves measured
+        spectra and the working RGB scene dictionary untouched.
 
         final_meshes accepts a mapping of original session IDs to object-space
         triangles, or a callback that validates the graph and returns that mapping.
@@ -94,6 +99,7 @@ class SceneConverter:
         use_cycles_rgb_phase_mean enables the Cycles scalar phase preference
         for a homogeneous Rayleigh plus HG scatter material in RGB.
         """
+        self.reconstruct_rgb_spectra = reconstruct_rgb_spectra
         self.use_nested_absorption = use_nested_absorption
         self.use_cycles_rgb_phase_mean = use_cycles_rgb_phase_mean
         self.use_pointcloud_spheres = use_pointcloud_spheres
@@ -430,6 +436,15 @@ class SceneConverter:
             for i, v in enumerate(d):
                 self._check_dict(v, f"{path}[{i}]")
 
+    def _output_data(self):
+        self.export_ctx.finalize_packed()
+        self.export_ctx.finalize_lights()
+        data = self.export_ctx.scene_data
+        if self.reconstruct_rgb_spectra:
+            from .spectral import reconstruct_rgb_graphs
+            return reconstruct_rgb_graphs(data)
+        return data
+
     def dict_to_xml(self, filename):
         import os
         if os.environ.get("MITSUBA_BLENDER_DEBUG"):
@@ -437,10 +452,9 @@ class SceneConverter:
         import mitsuba as mi
         # The shapes reference entries of the shared container, which is
         # only readable once its dictionary is in place
-        self.export_ctx.finalize_packed()
-        self.export_ctx.finalize_lights()
+        data = self._output_data()
         config = mi.parser.ParserConfig(mi.variant())
-        state = mi.parser.parse_dict(config, self.export_ctx.scene_data)
+        state = mi.parser.parse_dict(config, data)
         # The scene ships the Python plugins it uses and imports them
         plugin_bundle.bundle_plugins(state, self.export_ctx.directory or os.path.dirname(filename))
         # Reorder the plugins so they are written in a legible order
@@ -452,14 +466,12 @@ class SceneConverter:
     def scene_dict(self):
         """Return finalized, location-independent resources for mi.load_dict."""
         import os
-        self.export_ctx.finalize_packed()
-        self.export_ctx.finalize_lights()
         # A resources entry resolves the relative file references against
         # the export directory; it must precede the entries that use them
         data = {'type': 'scene',
                 'resources': {'type': 'resources',
                               'path': os.path.abspath(self.export_ctx.directory)}}
-        data.update(self.export_ctx.scene_data)
+        data.update(self._output_data())
         return data
 
     def dict_to_scene(self):

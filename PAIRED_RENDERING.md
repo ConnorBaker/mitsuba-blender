@@ -15,6 +15,15 @@ set `converter.export_ctx.blender_triangulation = False` before export or
 disable **Triangulate non-triangular faces in Blender**. That faster fan can
 fill openings in concave faces. Both surface models support either split.
 
+For spectral research, source callers can pass
+`reconstruct_rgb_spectra=True` to `SceneConverter`. This requires the paired
+renderer’s `blender_rgb_reflectance` and `blender_rgb_radiance` fields.
+The XML and in-memory paths evaluate Blender color graphs in RGB, then
+reconstruct reflectance or D65-modulated emission. Native spectral data
+retain their original representation. Reconstruction assumes linear sRGB
+primaries and cannot recover a measured emission or reflectance spectrum.
+The default leaves RGB export unchanged.
+
 Paired Principled evaluates linked IOR and Specular IOR Level independently.
 The native model uses one IOR for transmission and reflection. Strict export
 reports `principled_specular_transmission` if those controls conflict.
