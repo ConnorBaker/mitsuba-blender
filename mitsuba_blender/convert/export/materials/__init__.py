@@ -307,7 +307,12 @@ def export_material(export_ctx, b_mat, *, opaque_film_geometry=False):
     if export_ctx.data_get(mat_id) is not None \
             or mat_id in export_ctx.exported_mats:
         return
+    reflectances = getattr(export_ctx, 'measured_reflectances', None)
+    if reflectances is not None:
+        reflectances.check_material(b_mat)
     result = convert_material(export_ctx, b_mat, opaque_film_geometry=opaque_film_geometry)
+    if reflectances is not None:
+        reflectances.bind(b_mat, export_ctx.sanitize(mat_id), result)
     if 'ray_visibility' in result:
         export_ctx.material_ray_visibility[mat_id] = result['ray_visibility']
     add_material_to_dict(export_ctx, mat_id, result['bsdf'],

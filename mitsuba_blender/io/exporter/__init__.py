@@ -72,7 +72,7 @@ class SceneConverter:
                  final_meshes=None, use_cycles_ribbons=None, use_nested_absorption=False,
                  use_pointcloud_spheres=False, use_cycles_rgb_phase_mean=False,
                  reconstruct_rgb_spectra=False, measured_media=None,
-                 scene_units_per_meter=None, measured_sources=None):
+                 scene_units_per_meter=None, measured_sources=None, measured_reflectances=None):
         """Report known scene differences, optionally refusing them before conversion.
 
         Source-only callers can select the paired surface shader without
@@ -116,10 +116,16 @@ class SceneConverter:
         Supply scene_units_per_meter and opt into reconstruct_rgb_spectra.
         The working RGB scene remains the preview. Missing, hidden or
         instanced measured placements are rejected.
+
+        measured_reflectances maps exact original local Materials to
+        wavelengths_nm and dimensionless reflectance values in [0, 1].
+        Assign a direct constant Lambertian Diffuse BSDF in Blender.
+        The calibrated spectrum is used only in the opt-in spectral output.
         """
         self.reconstruct_rgb_spectra = reconstruct_rgb_spectra
         self.measured_media = measured_media
         self.measured_sources = measured_sources
+        self.measured_reflectances = measured_reflectances
         self.scene_units_per_meter = scene_units_per_meter
         self.use_nested_absorption = use_nested_absorption
         self.use_cycles_rgb_phase_mean = use_cycles_rgb_phase_mean
@@ -209,6 +215,8 @@ class SceneConverter:
                 ctx.finalize_lights()
                 if ctx.measured_sources is not None:
                     ctx.measured_sources.apply(ctx.scene_data)
+                if ctx.measured_reflectances is not None:
+                    ctx.measured_reflectances.apply(ctx.scene_data)
         finally:
             ctx.finalize_packed()
             ctx.material_override = None
@@ -227,6 +235,11 @@ class SceneConverter:
         override = layer.material_override
         if override is not None:
             ctx.material_override = override.evaluated_get(depsgraph)
+        ctx.measured_reflectances = None
+        if self.measured_reflectances:
+            from ...convert.export.measured_reflectances import MeasuredReflectances
+            ctx.measured_reflectances = MeasuredReflectances(
+                self.measured_reflectances, self.reconstruct_rgb_spectra, override)
         integrator = convert_integrator(ctx, b_scene)
         media.begin(ctx, integrator, b_scene, layer, nested_absorption=self.use_nested_absorption,
                     cycles_rgb_phase_mean=self.use_cycles_rgb_phase_mean,
@@ -476,7 +489,7 @@ class SceneConverter:
 
     def _measurement_settings(self):
         """Freeze the scene-level overrides when the dependency graph is converted."""
-        if not (self.measured_media or self.measured_sources):
+        if not (self.measured_media or self.measured_sources or self.measured_reflectances):
             return None
         media_tables = {
             owner.session_uid: (tuple(values['wavelengths_nm']), tuple(values['sigma_s']),
@@ -488,7 +501,12 @@ class SceneConverter:
                                 values['quantity'])
             for owner, values in (self.measured_sources or {}).items()
         }
-        return self.reconstruct_rgb_spectra, self.scene_units_per_meter, media_tables, source_tables
+        reflectance_tables = {
+            owner.session_uid: (tuple(values['wavelengths_nm']), tuple(values['values']))
+            for owner, values in (self.measured_reflectances or {}).items()
+        }
+        return (self.reconstruct_rgb_spectra, self.scene_units_per_meter, media_tables,
+                source_tables, reflectance_tables)
 
     def _output_data(self):
         if getattr(self.export_ctx, 'measurement_settings', None) != self._measurement_settings():
@@ -503,6 +521,9 @@ class SceneConverter:
         sources = getattr(self.export_ctx, 'measured_sources', None)
         if sources is not None:
             data = sources.apply(data)
+        reflectances = getattr(self.export_ctx, 'measured_reflectances', None)
+        if reflectances is not None:
+            data = reflectances.apply(data)
         if self.reconstruct_rgb_spectra:
             from .spectral import reconstruct_rgb_graphs
             return reconstruct_rgb_graphs(data)
@@ -544,6 +565,8 @@ class SceneConverter:
                 raise ValueError('Loading a measured medium requires the cuda_ad_spectral variant.')
             if getattr(self.export_ctx, 'measured_sources', None):
                 raise ValueError('Loading measured sources requires the cuda_ad_spectral variant.')
+            if getattr(self.export_ctx, 'measured_reflectances', None):
+                raise ValueError('Loading measured reflectances requires the cuda_ad_spectral variant.')
         return mi.load_dict(self.scene_dict())
 
     @contextmanager
