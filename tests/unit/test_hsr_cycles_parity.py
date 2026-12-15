@@ -178,3 +178,84 @@ def test_non_portal_area_light_is_exported(mi_addon, fresh_scene, tmp_path):
     data = _export(mi_addon, tmp_path)
     dumped = repr(data)
     assert 'area' in dumped, dumped[:400]
+
+
+def _constant_world(case, path, method, *, paired=True, converter=None):
+    exporter, scene = case
+    scene.world.cycles.sampling_method = method
+    if converter is None:
+        converter = exporter.SceneConverter(render=True, use_cycles_surface=paired,
+                                             fail_on_scene_loss=True)
+    converter.set_path(str(path))
+    bpy.context.view_layer.update()
+    converter.scene_to_dict(bpy.context.evaluated_depsgraph_get(), ignore_background=False)
+    return converter
+
+
+@pytest.mark.parametrize('method', ['AUTOMATIC', 'MANUAL', 'NONE'])
+@pytest.mark.parametrize('other_light', [False, True])
+def test_constant_world_sampling(hsr_cuda_scene, tmp_path, method, other_light):
+    """A zero scene proposal must leave the world visible to BSDF rays."""
+    import drjit as dr
+    import mitsuba as mi
+
+    lamp = bpy.data.objects['Light']
+    lamp.hide_render = not other_light
+    lamp.data.shadow_soft_size = 0.
+    xml = tmp_path / 'scene.xml'
+    converter = _constant_world(hsr_cuda_scene, xml, method)
+    converter.dict_to_xml(str(xml))
+    for target in (converter.dict_to_scene(), mi.load_file(str(xml))):
+        env = target.environment()
+        assert env.sampling_weight() == 0.
+        it = dr.zeros(mi.Interaction3f)
+        it.p = mi.Point3f(0., 0., 0.)
+        # Emitter-local sampling still works, but contributes no scene PDF.
+        hit, _ = env.sample_direction(it, [.3, .6])
+        assert dr.all(hit.pdf > 0.)
+        dr.assert_allclose(target.pdf_emitter_direction(it, hit), 0.)
+        assert dr.all(env.eval(dr.zeros(mi.SurfaceInteraction3f)) > 0., axis=None)
+        ds, value = target.sample_emitter_direction(it, [.25, .5], False)
+        if other_light:
+            assert dr.all(ds.pdf > 0.)
+            assert dr.all(ds.delta)
+            assert dr.all(value > 0., axis=None)
+        else:
+            dr.assert_allclose(ds.pdf, 0.)
+            dr.assert_allclose(value, 0.)
+
+
+@pytest.mark.parametrize('method', ['AUTOMATIC', 'MANUAL', 'NONE'])
+def test_constant_world_portal(hsr_cuda_scene, tmp_path, method):
+    import drjit as dr
+    import mitsuba as mi
+
+    bpy.data.objects['Light'].hide_render = True
+    bpy.ops.object.light_add(type='AREA', location=(0., 0., 5.))
+    portal = bpy.context.object
+    portal.data.cycles.is_portal = True
+    path = tmp_path / 'portal.xml'
+    converter = _constant_world(hsr_cuda_scene, path, method)
+    data = converter.export_ctx.scene_data
+    assert data.get('portal_weight', .5) == (1. if method == 'NONE' else .5)
+    converter.dict_to_xml(str(path))
+    for target in (converter.dict_to_scene(), mi.load_file(str(path))):
+        assert len(target.portals()) == 1
+        assert target.environment().sampling_weight() == 1.
+        it = dr.zeros(mi.Interaction3f)
+        it.p = mi.Point3f(0., 0., 0.)
+        ds, _ = target.sample_emitter_direction(it, [.3, .6], False)
+        assert dr.all(ds.pdf > 0.)
+        dr.assert_allclose(target.pdf_emitter_direction(it, ds), ds.pdf)
+
+    # Reuse must discard the previous portal and any explicit scene weight.
+    portal.hide_render = True
+    _constant_world(hsr_cuda_scene, path, method, converter=converter)
+    assert 'portal_weight' not in converter.export_ctx.scene_data
+    assert converter.dict_to_scene().environment().sampling_weight() == 0.
+
+
+def test_unpaired_world_unchanged(hsr_cuda_scene, tmp_path):
+    converter = _constant_world(hsr_cuda_scene, tmp_path / 'scene.xml', 'AUTOMATIC',
+                                paired=False)
+    assert converter.dict_to_scene().environment().sampling_weight() == 1.

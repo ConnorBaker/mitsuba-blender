@@ -39,6 +39,7 @@ def _paths(integrator):
 def convert_integrator(ctx, scene):
     render = scene.render
     cycles = getattr(scene, 'cycles', None)
+    ctx.use_cycles_path = False
     if render.engine == 'MITSUBA':
         settings = scene.mitsuba
         integrator = settings.integrator_to_dict()
@@ -47,9 +48,11 @@ def convert_integrator(ctx, scene):
             if not paths or cycles is None:
                 raise ValueError('Cycles path settings require an enabled Cycles '
                                  'add-on and a path integrator.')
+            ctx.use_cycles_path = True
             for path in paths:
                 path.update(_cycles_path(cycles))
     elif render.engine == 'CYCLES' and cycles is not None:
+        ctx.use_cycles_path = True
         integrator = _cycles_path(cycles)
     else:
         # Preserve the non-Cycles fallback without opting into emulation.
