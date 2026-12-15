@@ -7,6 +7,7 @@ converter cannot represent it.
 
 import json
 import math
+from collections.abc import Mapping
 import os
 from pathlib import Path
 import shutil
@@ -433,7 +434,71 @@ def homogeneous_parameters(ctx, absorption, scattering, phase, emission, *, infi
     return params
 
 
-def begin(ctx, integrator, scene, layer, *, nested_absorption=False, cycles_rgb_phase_mean=False):
+def _prepare_measured_media(ctx, layer, materials, units_per_meter, spectral_output):
+    if materials is None:
+        return {}
+    if not isinstance(materials, Mapping):
+        raise ConversionError('Measured media require a mapping keyed by exact original Material datablocks.')
+    if not materials:
+        return {}
+    import bpy
+    import mitsuba as mi
+
+    if not spectral_output or mi.variant() not in {'cuda_ad_rgb', 'cuda_ad_spectral'}:
+        raise ConversionError('Measured media require opt-in spectral export with a CUDA RGB or spectral variant.')
+    if not ctx.use_volumes or ctx.nested_absorption is not None:
+        raise ConversionError('Measured media require View Layer volumes and disjoint boundaries.')
+    if layer.material_override is not None:
+        raise ConversionError('A View Layer material override makes measured material selection ambiguous.')
+    integrator = ctx.medium_integrator
+    if integrator.get('type') != 'volpathmis' or not integrator.get('use_spectral_mis', True):
+        raise ConversionError('Measured media require volpathmis with spectral MIS enabled.')
+    if (not isinstance(units_per_meter, (int, float))
+            or not math.isfinite(units_per_meter) or units_per_meter <= 0.):
+        raise ConversionError('Measured media require a finite positive number of scene units per metre.')
+    try:
+        from mitsuba.python.spectral_volume import measured_scattering_medium
+    except ImportError as error:
+        raise ConversionError('Measured media require the paired spectral renderer.') from error
+
+    result = {}
+    for owner, values in materials.items():
+        if not isinstance(owner, bpy.types.Material) or owner.is_evaluated:
+            raise ConversionError('Measured media require exact original Material datablock keys.')
+        uid = owner.session_uid
+        if uid in result:
+            raise ConversionError(f'{owner.name_full}: ambiguous measured material identity.')
+        socket = volume_socket(owner)
+        settings = getattr(owner, 'mitsuba', None)
+        if (socket is None or len(socket.links) != 1 or
+                (settings and (settings.materialx_file or settings.use_materialx_opaque_film))):
+            raise ConversionError(f'{owner.name_full}: measured media require a native Volume Coefficients shader.')
+        node = socket.links[0].from_node
+        if (node.bl_idname != 'ShaderNodeVolumeCoefficients' or node.phase != 'HENYEY_GREENSTEIN'
+                or any(port.is_linked for port in node.inputs)
+                or any(socket.node.inputs[name].is_linked for name in ('Surface', 'Displacement'))
+                or any(node.inputs['Emission Coefficients'].default_value)):
+            raise ConversionError(f'{owner.name_full}: measured media require a direct constant '
+                                  'volume-only HG Volume Coefficients shader without emission.')
+        required = {'wavelengths_nm', 'sigma_s', 'sigma_t'}
+        if (not isinstance(values, Mapping) or not required <= values.keys()
+                or values.keys() - (required | {'g'})):
+            raise ConversionError(f'{owner.name_full}: measured media require wavelengths_nm, '
+                                  'sigma_s, sigma_t and optional g.')
+        try:
+            params = measured_scattering_medium(
+                values['wavelengths_nm'],
+                np.asarray(values['sigma_s'], dtype=float) / units_per_meter,
+                np.asarray(values['sigma_t'], dtype=float) / units_per_meter,
+                values.get('g', 0.))
+        except (TypeError, ValueError) as error:
+            raise ConversionError(f'{owner.name_full}: invalid measured coefficients: {error}') from error
+        result[uid] = owner.name_full, params
+    return result
+
+
+def begin(ctx, integrator, scene, layer, *, nested_absorption=False, cycles_rgb_phase_mean=False,
+          measured_media=None, scene_units_per_meter=None, spectral_output=False):
     """Keep per-scene state out of node conversion and reset it on reuse."""
     ctx.medium_integrator = integrator
     ctx.volume_materials = {}
@@ -464,9 +529,15 @@ def begin(ctx, integrator, scene, layer, *, nested_absorption=False, cycles_rgb_
         if scene.cycles.pixel_filter_type != 'BOX' or getattr(scene.cycles, 'volume_biased', False):
             raise ConversionError('Nested absorption requires a box camera filter and unbiased volume transport.')
         ctx.nested_absorption = NestedAbsorption()
+    ctx.measured_media = _prepare_measured_media(
+        ctx, layer, measured_media, scene_units_per_meter, spectral_output)
+    ctx.unbound_measured_media = set(ctx.measured_media)
 
 
 def finish(ctx):
+    if getattr(ctx, 'unbound_measured_media', None):
+        names = sorted(ctx.measured_media[uid][0] for uid in ctx.unbound_measured_media)
+        raise ConversionError(f'Measured materials were not exported: {", ".join(names)}.')
     if ctx.nested_absorption is not None and ctx.nested_absorption.boundaries:
         def store_absorption(absorption):
             zeros = np.zeros(3)
@@ -510,6 +581,8 @@ def _store(ctx, medium):
 def world(ctx, owner):
     socket = volume_socket(owner)
     if socket is not None and ctx.use_volumes:
+        if getattr(ctx, 'measured_media', None):
+            raise ConversionError('A world volume cannot be combined with measured media.')
         if ctx.nested_absorption is None:
             params = homogeneous(ctx, socket, infinite=True)
         else:
@@ -528,6 +601,13 @@ def material(ctx, owner):
     key = material_id(owner, ctx)
     if key in ctx.volume_materials:
         return
+    if getattr(ctx, 'measured_media', None):
+        uid = owner.original.session_uid
+        if uid in ctx.measured_media:
+            _, params = ctx.measured_media[uid]
+            ctx.volume_materials[key] = _store(ctx, params) if params is not None else None
+            ctx.unbound_measured_media.discard(uid)
+            return
     params = None
     if ctx.use_volumes:
         with material_scope(ctx, owner):
