@@ -622,6 +622,8 @@ class GeometryExporter:
         from .materials.displacement import (check_displacements,
                                              material_displacement)
         parts = []
+        calibrated = {}
+        emissions = getattr(export_ctx, 'measured_mesh_emissions', None)
         displacements = {}
         if len(slots) == 0:
             if visibility[False] is None:
@@ -684,11 +686,8 @@ class GeometryExporter:
                 if part_visibility is None:
                     continue
 
-                emissions = getattr(export_ctx, 'measured_mesh_emissions', None)
                 if emissions is not None and emissions.measures(material):
-                    emitter = emissions.placement(material, emitter, b_object, matrix,
-                                                 export_ctx.bindings.obj['Moving'])
-                    _check_emitting_area(mesh_data, prim_mask, export_ctx.axis_mat @ matrix, name)
+                    calibrated[len(parts)] = material
                 parts.append((name, bsdf_id, emitter, part_visibility,
                               prim_mask))
                 # Each slot is displaced on its own, like the parts are
@@ -725,6 +724,15 @@ class GeometryExporter:
         from .materials.coordinates import attach_coordinates
         parts = attach_coordinates(export_ctx, b_mesh, mesh_data, parts,
                                    displaced=any(d is not None for d in displacements.values()))
+        # Mesh-specific fields can copy the cached emitter dictionary.
+        # Assign the measured slot token only after those copies.
+        for i, material in calibrated.items():
+            name, bsdf_id, emitter, part_visibility, prim_mask = parts[i]
+            emitter = emissions.placement(
+                material, emitter, b_object, matrix, export_ctx.bindings.obj['Moving'],
+                images=getattr(export_ctx, 'exported_images', None), uvs=mesh_data.uvs)
+            _check_emitting_area(mesh_data, prim_mask, export_ctx.axis_mat @ matrix, name)
+            parts[i] = name, bsdf_id, emitter, part_visibility, prim_mask
         mesh_props = None
         if opaque_film_geometry:
             import mitsuba as mi

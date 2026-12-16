@@ -315,3 +315,259 @@ def test_mesh_radiance_geometry(hsr_cuda_scene, tmp_path, mi_addon, case):
     mesh.update()
     with pytest.raises(import_module(mi_addon + '.convert').ConversionError, match=error):
         _convert(exporter, material, tmp_path / 'led.xml')
+
+
+def _primary_image(scene, addon, folder):
+    import mitsuba as mi
+
+    material, shader = _principled_mesh(scene, addon)
+    tree = material.node_tree
+    mesh = bpy.data.meshes['Repeated slots']
+    uv = mesh.uv_layers.new(name='Render')
+    for corner in uv.uv:
+        corner.vector = (.5, .5)
+    path = folder / 'rgba.png'
+    rgba = np.array([[[255, 128, 64, 128], [0, 255, 0, 0]]], np.uint8)
+    mi.Bitmap(rgba).write(str(path))
+    tex = tree.nodes.new('ShaderNodeTexImage')
+    tex.image = bpy.data.images.load(str(path))
+    tex.image.alpha_mode = 'STRAIGHT'
+    tex.extension = 'CLIP'
+    tex.interpolation = 'Linear'
+    tree.links.new(tex.outputs['Color'], shader.inputs['Emission Color'])
+    tree.links.new(tex.outputs['Alpha'], shader.inputs['Alpha'])
+    table = {'quantity': 'radiance', 'reference_strength': .1, 'wavelengths_nm': _WAVELENGTHS,
+             'primaries': {'r': [2., 0., 0., .1], 'g': [0., 3., 0., .4], 'b': [0., 0., 4., .9]}}
+    return material, shader, mesh, tex, table
+
+
+def _primary_export(exporter, material, table, xml):
+    converter = exporter.SceneConverter(
+        render=True, fail_on_scene_loss=True, reconstruct_rgb_spectra=True,
+        use_cycles_surface=True, scene_units_per_meter=1.,
+        measured_mesh_emissions={material: table})
+    converter.set_path(str(xml))
+    bpy.context.view_layer.update()
+    converter.scene_to_dict(bpy.context.evaluated_depsgraph_get())
+    return converter
+
+
+def test_measured_primary_image(hsr_cuda_scene, tmp_path, mi_addon):
+    import drjit as dr
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    material, _, _, tex, table = _primary_image(scene, mi_addon, tmp_path)
+    xml = tmp_path / 'mesh.xml'
+    converter = _primary_export(exporter, material, table, xml)
+    assert converter.export_ctx.measured_mesh_emissions.placement_counts() == {material.name: 4}
+    converter.dict_to_xml(str(xml))
+    # Bilinear filtering of the associated bytes followed by unassociation
+    # gives encoded [1, .5, .25]. The transparent green contributes zero.
+    color = ((np.array([1., .5, .25]) + .055) / 1.055) ** 2.4
+    drive = color * 2. * (64. / 255.)
+    expected = drive @ np.array(list(table['primaries'].values()))
+    mi.set_variant('cuda_ad_spectral')
+    try:
+        for loaded in (mi.load_file(str(xml)), converter.dict_to_scene()):
+            assert len(loaded.emitters()) == 4
+            for e in loaded.emitters():
+                for side in (1., -1.):
+                    it = dr.zeros(mi.Interaction3f)
+                    it.p = mi.Point3f(0., 0., side * 2.)
+                    it.wavelengths = mi.Spectrum(*_WAVELENGTHS)
+                    ds, weight = e.sample_direction(it, [.32, .47])
+                    dr.assert_allclose(ds.uv, [.5, .5])
+                    assert dr.all(ds.pdf > 0.)
+                    for observed in (weight * ds.pdf, e.eval_direction(it, ds)):
+                        np.testing.assert_allclose(np.array(observed).reshape(-1), expected, rtol=3e-5)
+    finally:
+        mi.set_variant('cuda_ad_rgb')
+    table['primaries']['r'][1] = .1
+    with pytest.raises(ValueError, match='Repeat scene_to_dict'):
+        converter.scene_dict()
+    table['primaries']['r'][1] = 0.
+    tex.extension = 'REPEAT'
+    with pytest.raises(ValueError, match='Repeat scene_to_dict'):
+        converter.scene_dict()
+
+
+@pytest.mark.parametrize('case', [
+    'no_uv', 'other_alpha', 'no_alpha', 'wrong_space', 'channel_packed',
+    'mapped', 'sheen', 'incomplete', 'mixed', 'temperature', 'negative',
+    'nonfinite', 'black', 'bad_length', 'overflow', 'underflow', 'changed_graph',
+])
+def test_measured_primary_guards(hsr_cuda_scene, tmp_path, mi_addon, case):
+    exporter, scene = hsr_cuda_scene
+    error = import_module(mi_addon + '.convert').ConversionError
+    material, shader, mesh, tex, table = _primary_image(scene, mi_addon, tmp_path)
+    tree = material.node_tree
+    if case == 'no_uv':
+        mesh.uv_layers.remove(mesh.uv_layers[0])
+    elif case == 'other_alpha':
+        other = tree.nodes.new('ShaderNodeTexImage')
+        other.image = tex.image
+        tree.links.new(other.outputs['Alpha'], shader.inputs['Alpha'])
+    elif case == 'no_alpha':
+        tree.links.remove(shader.inputs['Alpha'].links[0])
+    elif case == 'wrong_space':
+        tex.image.colorspace_settings.is_data = True
+    elif case == 'channel_packed':
+        tex.image.alpha_mode = 'CHANNEL_PACKED'
+    elif case == 'mapped':
+        vector = tree.nodes.new('ShaderNodeTexCoord')
+        tree.links.new(vector.outputs['UV'], tex.inputs['Vector'])
+    elif case == 'sheen':
+        shader.inputs['Sheen Weight'].default_value = .5
+    elif case == 'incomplete':
+        del table['primaries']['g']
+    elif case == 'mixed':
+        table['values'] = _VALUES
+    elif case == 'temperature':
+        table['reference_temperature_K'] = 3000.
+    elif case == 'negative':
+        table['primaries']['g'][0] = -.5
+    elif case == 'nonfinite':
+        table['primaries']['b'][2] = float('nan')
+    elif case == 'black':
+        table['primaries']['r'] = [0.] * 4
+    elif case == 'bad_length':
+        table['primaries']['r'].pop()
+    elif case == 'overflow':
+        table['primaries']['r'][1] = 3.e38
+    elif case == 'underflow':
+        table['reference_strength'] = 1.
+        table['primaries']['r'][0] = 1.2e-38
+    else:
+        c = _primary_export(exporter, material, table, tmp_path / 'mesh.xml')
+        slot = next(v for v in c.export_ctx.scene_data.values()
+                    if isinstance(v, dict) and 'emitter' in v)
+        slot['emitter']['radiance']['in0']['in0']['filename'] = 'wrong.png'
+        with pytest.raises(error, match='preview changed'):
+            c.scene_dict()
+        return
+    with pytest.raises(error):
+        _primary_export(exporter, material, table, tmp_path / 'mesh.xml')
+
+
+def _mix_mesh(scene, addon, arm):
+    owner, emission, mesh = _mesh(scene, addon)
+    for p in mesh.polygons:
+        p.use_smooth = True
+    mesh.normals_split_custom_set_from_vertices([(.6, 0., .8)] * len(mesh.vertices))
+    tree = owner.node_tree
+    mix = tree.nodes.new('ShaderNodeMixShader')
+    mask = tree.nodes.new('ShaderNodeLayerWeight')
+    mask.inputs['Blend'].default_value = .75
+    other = tree.nodes.new('ShaderNodeBsdfTranslucent')
+    tree.links.new(mask.outputs['Facing'], mix.inputs[0])
+    tree.links.new(emission.outputs[0], mix.inputs[arm])
+    tree.links.new(other.outputs[0], mix.inputs[3 - arm])
+    tree.links.new(mix.outputs[0], tree.get_output_node('CYCLES').inputs['Surface'])
+    return owner, emission, mask, mix
+
+
+@pytest.mark.parametrize('arm', [1, 2])
+def test_measured_facing_mask(hsr_cuda_scene, tmp_path, mi_addon, arm):
+    import drjit as dr
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    owner, _, mask, _ = _mix_mesh(scene, mi_addon, arm)
+    xml = tmp_path / 'lamp.xml'
+    converter = _convert(exporter, owner, xml, paired=True, mix_input=arm)
+    converter.dict_to_xml(str(xml))
+    mi.set_variant('cuda_ad_spectral')
+    try:
+        exported = mi.load_file(str(xml))
+        assert len(exported.emitters()) == 4
+        for e in exported.emitters():
+            it = dr.zeros(mi.Interaction3f)
+            it.p = mi.Point3f(3., 2.5, [-3., 3.])
+            it.wavelengths = mi.Spectrum(*_WAVELENGTHS)
+            ds, weight = e.sample_direction(it, [.32, .47])
+            # Object scale is (2, 3, 1). A geometric frame would have
+            # normal (0, 0, 1), losing the intentional per-corner tilt.
+            normal = dr.normalize(mi.Vector3f(.3, 0., .8))
+            mu2 = dr.square(dr.dot(normal, ds.d))
+            expected = mi.Spectrum(*_VALUES) * 2. * (mu2 if arm == 1 else 1. - mu2)
+            si = exported.ray_intersect(mi.Ray3f(ds.p + .01 * ds.n, -ds.n))
+            assert dr.all(si.is_valid())
+            si.wi = si.to_local(-ds.d)
+            si.wavelengths = it.wavelengths
+            for value in (e.eval(si), weight * ds.pdf, e.eval_direction(it, ds)):
+                dr.assert_allclose(value, expected, atol=5.e-4)
+    finally:
+        mi.set_variant('cuda_ad_rgb')
+    mask.inputs['Blend'].default_value = .7
+    with pytest.raises(ValueError, match='Repeat scene_to_dict'):
+        converter.scene_dict()
+
+
+@pytest.mark.parametrize('case', ['missing', 'wrong', 'extra', 'fresnel', 'linked', 'boolean'])
+def test_measured_facing_guards(hsr_cuda_scene, tmp_path, mi_addon, case):
+    exporter, scene = hsr_cuda_scene
+    owner, emission, layer, mix = _mix_mesh(scene, mi_addon, 1)
+    tree = owner.node_tree
+    kw = {'mix_input': 1}
+    if case == 'missing':
+        kw.clear()
+    elif case == 'wrong':
+        kw['mix_input'] = 2
+    elif case == 'extra':
+        tree.links.new(emission.outputs[0], mix.inputs[2])
+    elif case == 'fresnel':
+        tree.links.new(layer.outputs['Fresnel'], mix.inputs[0])
+    elif case == 'linked':
+        value = tree.nodes.new('ShaderNodeValue')
+        tree.links.new(value.outputs[0], layer.inputs['Blend'])
+    else:
+        kw['mix_input'] = True
+    with pytest.raises(import_module(mi_addon + '.convert').ConversionError):
+        _convert(exporter, owner, tmp_path / 'lamp.xml', paired=True, **kw)
+
+
+@pytest.mark.parametrize('width', [1, 4])
+@pytest.mark.parametrize('source', ['image', 1, 2])
+def test_measured_forward_rays(hsr_cuda_scene, tmp_path, mi_addon, source, width):
+    """Area, side, wavelength proposal and local direction must all agree."""
+    import drjit as dr
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    xml = tmp_path / 'emitted.xml'
+    if source == 'image':
+        owner, _, _, _, table = _primary_image(scene, mi_addon, tmp_path)
+        converter = _primary_export(exporter, owner, table, xml)
+        rgb = ((np.array([1., .5, .25]) + .055) / 1.055) ** 2.4
+        values = (rgb * 2. * (64. / 255.)) @ np.array(list(table['primaries'].values()))
+    else:
+        owner, *_ = _mix_mesh(scene, mi_addon, source)
+        converter = _convert(exporter, owner, xml, paired=True, mix_input=source)
+        integral = np.trapezoid(2. * np.array(_VALUES), _WAVELENGTHS)
+    converter.dict_to_xml(str(xml))
+    mi.set_variant('cuda_ad_spectral_1' if width == 1 else 'cuda_ad_spectral')
+    try:
+        assert dr.backend_v(mi.Float) == dr.JitBackend.CUDA
+        loaded = mi.load_file(str(xml))
+        assert len(loaded.emitters()) == 4
+        for e in loaded.emitters():
+            ps, area = e.sample_position(0., [.32, .47])
+            dr.assert_allclose(area, 3., rtol=1.e-5)
+            dr.assert_allclose(ps.pdf * area, 1.)
+            for side in (.2, .7):
+                u = mi.Float([.01, .16, .21, .39, .62, .85, .98])
+                ray, weight = e.sample_ray(0., u, [.32, .47], [side, .37])
+                wavelengths = np.asarray(ray.wavelengths).reshape((width, -1))
+                radiance = np.asarray(weight / (2. * np.pi * area)).reshape((width, -1))
+                if source == 'image':
+                    reference = np.interp(wavelengths, _WAVELENGTHS, values, left=0., right=0.)
+                    expected = reference * (mi.MI_CIE_MAX - mi.MI_CIE_MIN)
+                    np.testing.assert_allclose(radiance, expected, rtol=4.e-5, atol=1.e-5)
+                else:
+                    normal = dr.normalize(mi.Vector3f(.3, 0., .8))
+                    mu2 = float(dr.slice(dr.square(dr.dot(ray.d, normal))))
+                    expected = integral * (mu2 if source == 1 else 1. - mu2)
+                    np.testing.assert_allclose(radiance, expected, rtol=5.e-4)
+    finally:
+        mi.set_variant('cuda_ad_rgb')

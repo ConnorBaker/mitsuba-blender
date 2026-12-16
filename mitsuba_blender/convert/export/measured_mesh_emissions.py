@@ -1,6 +1,7 @@
-"""Per-side spectral radiance for constant Blender mesh emission."""
+"""Per-side spectral radiance for Blender mesh emission."""
 
 import math
+from pathlib import Path
 from collections import Counter
 from collections.abc import Mapping
 from ctypes import c_float
@@ -14,10 +15,14 @@ from .spectral_samples import FLOAT_MAX, irregular_spectrum, spectral_samples
 
 
 def _table(data):
-    keys = {'quantity', 'reference_strength', 'wavelengths_nm', 'values'}
-    if (not isinstance(data, Mapping) or data.keys() - {'reference_temperature_K'} != keys
-            or data['quantity'] != 'radiance'):
+    keys = {'quantity', 'reference_strength', 'wavelengths_nm'}
+    if (not isinstance(data, Mapping) or data.get('quantity') != 'radiance'
+            or data.keys() - keys - {'mix_input'} not in ({'values'}, {'values', 'reference_temperature_K'}, {'primaries'})
+            or not keys <= data.keys()):
         raise ConversionError('Mesh emission requires spectral radiance and its reference_strength.')
+    mix = data.get('mix_input')
+    if 'mix_input' in data and (type(mix) is not int or mix not in (1, 2) or 'primaries' in data):
+        raise ConversionError('Measured mix_input requires Emission on socket 1 or 2.')
     reference = data['reference_strength']
     if (type(reference) not in (float, int)
             or not 1.17549435e-38 <= reference <= FLOAT_MAX):
@@ -26,6 +31,19 @@ def _table(data):
     if ('reference_temperature_K' in data and
             (type(temperature) not in (float, int) or not 1.17549435e-38 <= temperature <= FLOAT_MAX)):
         raise ConversionError('Mesh reference_temperature_K must be positive and normal in float32.')
+    if 'primaries' in data:
+        rgb = data['primaries']
+        if not isinstance(rgb, Mapping) or rgb.keys() != {'r', 'g', 'b'}:
+            raise ConversionError('Mesh primaries require all three linear drive spectra r, g, b.')
+        channels = tuple(rgb[c] for c in 'rgb')
+    else:
+        channels = (data['values'],)
+    curves = tuple(_curve(data['wavelengths_nm'], v) for v in channels)
+    return curves[0][0], tuple(v for _, v in curves), reference, temperature, mix
+
+
+def _curve(wavelengths, values):
+    data = {'wavelengths_nm': wavelengths, 'values': values}
     wavelengths, values = spectral_samples(data, 'Mesh emission')
     if any(isinstance(data[k], Mapping) or
            any(isinstance(v, bool) or not isinstance(v, Real) for v in data[k])
@@ -33,33 +51,89 @@ def _table(data):
         raise ConversionError('Mesh spectral samples must be real numbers.')
     if not all(math.isfinite(v) and v >= 0. for v in values) or not any(values):
         raise ConversionError('Mesh radiance must be nonnegative, finite and nonzero.')
-    return wavelengths, values, reference, temperature
+    return wavelengths, values
 
 
 def _signature(material, data):
     table = _table(data)
     # Revalidate the original graph at serialization. The evaluated RNA
     # wrappers used while walking the dependency graph are no longer valid.
-    return material.name, table, _strength(material, table[-1])
+    return material.name, table, _strength(material, table[3], len(table[1]) == 3, table[4])
 
 
-def _strength(material, temperature=None):
+def _image_drive(inputs, binding, name):
+    from .materials.textures import uses_straight_srgb
+    links = [inputs[k].links for k in ('Emission Color', 'Alpha')]
+    if not all(len(group) == 1 and group[0].is_valid and not group[0].is_muted for group in links):
+        raise ConversionError(f'{name}: primaries require linked image Color and Alpha.')
+    color, alpha = (group[0] for group in links)
+    tex = color.from_node
+    if (tex.bl_idname != 'ShaderNodeTexImage' or tex.mute or alpha.from_node != tex
+            or color.from_socket != tex.outputs['Color'] or alpha.from_socket != tex.outputs['Alpha']
+            or tex.inputs['Vector'].is_linked or tex.projection != 'FLAT'
+            or tex.interpolation not in {'Closest', 'Linear'} or not uses_straight_srgb(tex)):
+        raise ConversionError(f'{name}: expected a direct straight-alpha sRGB RGBA8 PNG on the render UVs.')
+    image = tex.image.original
+    if (image.is_dirty or image.library or image.override_library or getattr(image, 'animation_data', None)
+            or not (image.has_data if image.packed_file
+                    else Path(bpy.path.abspath(image.filepath_raw)).is_file())):
+        raise ConversionError(f'{name}: expected a static local image with its own file or packed data.')
+    strength = inputs['Emission Strength']
+    if (strength.is_linked or not 1.17549435e-38 <= strength.default_value <= FLOAT_MAX
+            or any(inputs[k].is_linked or inputs[k].default_value for k in
+                   ('Coat Weight', 'Sheen Weight', 'Transmission Weight', 'Subsurface Weight'))):
+        raise ConversionError(f'{name}: primaries require positive constant Strength and no overlying layers.')
+    source = image.name_full, tex.extension, tex.interpolation
+    binding += tuple(s.as_pointer() for s in (color, alpha, tex, image))
+    return strength.default_value, source, binding + (image.filepath_raw,)
+
+
+def _mixed(node, mix, name):
+    if node.bl_idname != 'ShaderNodeMixShader' or not all(
+            len(s.links) == 1 and s.links[0].is_valid and not s.links[0].is_muted
+            and not s.links[0].from_node.mute for s in node.inputs[:3]):
+        raise ConversionError(f'{name}: expected a linked Facing Mix Shader.')
+    emission = node.inputs[mix].links[0].from_node
+    other = node.inputs[3 - mix].links[0].from_node
+    control = node.inputs[0].links[0]
+    layer = control.from_node
+    if (emission.bl_idname != 'ShaderNodeEmission'
+            or other.type not in {'BSDF_DIFFUSE', 'BSDF_TRANSLUCENT', 'BSDF_GLOSSY'}
+            or layer.bl_idname != 'ShaderNodeLayerWeight' or control.from_socket != layer.outputs['Facing']
+            or any(s.is_linked for s in layer.inputs)
+            or not 0. <= layer.inputs['Blend'].default_value <= 1.):
+        raise ConversionError(f'{name}: expected one Emission and an unmapped Layer Weight Facing mask.')
+    weight = dict(type='layer_weight', weight_type='FACING', blend=layer.inputs['Blend'].default_value)
+    links = tuple(s.links[0].as_pointer() for s in node.inputs[:3])
+    return emission, weight, links + tuple(x.as_pointer() for x in (emission, other, layer))
+
+
+def _strength(material, temperature=None, primaries=False, mix=None):
     tree = material.node_tree if uses_nodes(material) else None
     output = tree.get_output_node('CYCLES') if tree else None
     surface = output.inputs['Surface'] if output else None
     link = surface.links[0] if surface and surface.is_linked else None
     node = link.from_node if link else None
     settings = getattr(material.original, 'mitsuba', None)
-    principled = node and node.bl_idname == 'ShaderNodeBsdfPrincipled'
     if (not link or not link.is_valid or link.is_muted or output.mute or node.mute
-            or (not principled and node.bl_idname != 'ShaderNodeEmission')
             or any(output.inputs[k].is_linked for k in ('Volume', 'Displacement'))
             or (settings and (settings.materialx_file or settings.use_materialx_opaque_film))):
         raise ConversionError(f'{material.name}: expected direct constant Emission without volume or displacement.')
     if tree.original.animation_data or material.original.animation_data:
         raise ConversionError(f'{material.name}: expected static mesh emission without animation or drivers.')
-    inputs = node.inputs
     binding = tuple(x.as_pointer() for x in (output, link, node))
+    weight = None
+    if mix is not None:
+        node, weight, links = _mixed(node, mix, material.name)
+        binding += links
+    inputs = node.inputs
+    principled = node.bl_idname == 'ShaderNodeBsdfPrincipled'
+    if not principled and node.bl_idname != 'ShaderNodeEmission':
+        raise ConversionError(f'{material.name}: expected direct constant Emission or Principled BSDF.')
+    if primaries:
+        if not principled:
+            raise ConversionError(f'{material.name}: primaries require a direct Principled BSDF.')
+        return (*_image_drive(inputs, binding, material.name), None)
     if principled:
         # Cycles attenuates emission by alpha, sheen and coat before it
         # evaluates the substrate. Keep the exported BSDF intact.
@@ -98,7 +172,40 @@ def _strength(material, temperature=None):
     if (not 1.17549435e-38 <= strength <= FLOAT_MAX or not any(color)
             or not all(0. <= c * strength <= FLOAT_MAX for c in color)):
         raise ConversionError(f'{material.name}: expected positive Emission strength and a nonzero RGB preview.')
-    return strength, [c * strength for c in color], binding
+    return strength, [c * strength for c in color], binding, weight
+
+
+def _spectrum(knots, values, scale, name):
+    scaled = tuple(v * scale for v in values)
+    if any(v and not 1.17549435e-38 <= y <= FLOAT_MAX for v, y in zip(values, scaled)):
+        raise ConversionError(f'{name}: scaled radiance outside the normal float32 range.')
+    return irregular_spectrum(knots, scaled, name)
+
+
+def _drive_graph(source, strength, images, uvs):
+    import numpy as np
+    from .materials.textures import _FLIP, _math, _to_uv_param
+    key, extension, interpolation = source
+    if uvs is None or not np.isfinite(uvs).all() or key not in images:
+        raise ConversionError(f'{key}: calibrated image emission requires a texture and finite render UVs.')
+    path, raw, dirty = images[key]
+    if raw or dirty:
+        raise ConversionError(f'{key}: expected an unmodified sRGB image.')
+    field = dict(type='blender_image', filename=path, raw=False,
+                 extension=extension, interpolation=interpolation, to_uv=_to_uv_param(_FLIP))
+    color = dict(field, output='Color', unassociate_srgb=True)
+    alpha = _math('clip(in[0], 0, 1)', dict(field, output='Alpha'))
+    if strength != 1.:
+        color = _math('in[0] * in[1]', color, strength)
+    return _math('in[0] * in[1]', color, alpha)
+
+
+def _copy_field(data):
+    if isinstance(data, dict):
+        return {k: _copy_field(v) for k, v in data.items()}
+    if hasattr(data, 'matrix'):
+        return type(data)(data.matrix)
+    return data
 
 
 class MeasuredMeshEmissions:
@@ -125,25 +232,39 @@ class MeasuredMeshEmissions:
     def measures(self, material):
         return material is not None and material.original.session_uid in self.tables
 
-    def placement(self, material, emitter, obj, matrix, moving):
+    def placement(self, material, emitter, obj, matrix, moving, *, images=None, uvs=None):
         """Bind only after visibility and the nonempty primitive selection are known."""
-        name, (knots, values, reference, temperature) = self.tables[material.original.session_uid]
+        name, (knots, curves, reference, temperature, mix) = self.tables[material.original.session_uid]
         if (obj.type != 'MESH' or obj.original.type != 'MESH' or moving or matrix is None
                 or not all(math.isfinite(v) for row in matrix for v in row)
                 or not 0. < abs(matrix.to_3x3().determinant()) <= FLOAT_MAX):
             raise ConversionError(f'{name}: mesh emission needs a static nonsingular mesh placement.')
-        strength, preview, _ = _strength(material, temperature)
+        primary = len(curves) == 3
+        strength, source, _, weight = _strength(material, temperature, primary, mix)
+        reference = c_float(reference).value
+        if primary:
+            # The converted RGB graph already includes Strength and coverage.
+            # Each supplied curve is per unit drive at reference_strength.
+            preview = _drive_graph(source, strength, images or {}, uvs)
+            spectra = {'primary_' + key: _spectrum(knots, values, 1. / reference, name)
+                       for key, values in zip('rgb', curves)}
+            import mitsuba as mi
+            width = mi.MI_CIE_MAX - mi.MI_CIE_MIN
+            if any(v and v * strength / reference < 1.17549435e-38 for curve in curves for v in curve):
+                raise ConversionError(f'{name}: primary radiance underflows at unit drive.')
+            if sum(map(max, curves)) * strength / reference * width > FLOAT_MAX:
+                raise ConversionError(f'{name}: primary emission exceeds float32 spectral sample range.')
+            spectrum = dict(type='blender_rgb_radiance', color=preview, **spectra)
+        else:
+            preview = {'type': 'rgb', 'value': source}
+            spectrum = _spectrum(knots, curves[0], strength / reference, name)
+            if weight is not None:
+                from .materials.layered_emission import facing_mask
+                preview = facing_mask(preview, weight, mix == 2, bound=True)
+                spectrum = facing_mask(spectrum, weight, mix == 2, bound=True)
         if (not emitter or emitter.get('type') != 'area' or emitter.get('twosided') is not True
-                or emitter.get('radiance') != {'type': 'rgb', 'value': preview}):
-            raise ConversionError(f'{name}: expected a two-sided constant area emitter.')
-        # Match Blender's stored float32 strength exactly, even for JSON 0.1.
-        # Radiance already includes the color at this setting, per unit area
-        # and per side. No area, RGB, pi, or two-sided multiplier belongs here.
-        scale = strength / c_float(reference).value
-        scaled = tuple(v * scale for v in values)
-        if any(v and not 1.17549435e-38 <= y <= FLOAT_MAX for v, y in zip(values, scaled)):
-            raise ConversionError(f'{name}: scaled radiance outside the normal float32 range.')
-        spectrum = irregular_spectrum(knots, scaled, name)
+                or emitter.get('radiance') != preview):
+            raise ConversionError(f'{name}: expected the authored two-sided area emitter.')
         # The material cache shares one emitter across all slots. Give each
         # exported placement its own identity without changing the RGB preview.
         token = emitter.copy()
@@ -170,12 +291,12 @@ class MeasuredMeshEmissions:
                     or emitter.get('type') != 'area' or emitter.get('twosided') is not True):
                 raise ConversionError('Expected one packed shape per measured two-sided mesh emitter.')
             name, _, spectrum, preview = pending.pop(ident)
-            if emitter.get('radiance') != {'type': 'rgb', 'value': preview}:
+            if emitter.get('radiance') != preview:
                 raise ConversionError(f'{name}: measured mesh emission preview changed after conversion.')
             counts[name] += 1
             transform = tuple(map(tuple, shape['to_world'].matrix))
             shapes[ident] = (key, id(shape), mesh, transform, shape.get('visibility'), shape['bsdf']['id'])
-            output[key] = {**shape, 'emitter': {**emitter, 'radiance': spectrum.copy()}}
+            output[key] = {**shape, 'emitter': {**emitter, 'radiance': _copy_field(spectrum)}}
         missing = {name for name, _ in self.tables.values()} - counts.keys()
         if missing or pending or (self.shapes is not None and self.shapes != shapes):
             raise ConversionError(f'Measured mesh emission lost an exact placement. Missing materials: {sorted(missing)}.')

@@ -130,6 +130,15 @@ class SceneConverter:
         come directly from a static Blackbody matching that float32 setting.
         This field checks the preview only. It never supplies a spectrum.
 
+        For additive RGB emitters, replace values with primaries mapping r,
+        g and b to per-side spectra at unit linear drive and reference_strength.
+        Link the same unmodified straight sRGB RGBA8 PNG to Emission Color
+        and Alpha on an unlayered Principled BSDF using the mesh render UVs.
+        The RGB graph supplies channel drive, Strength and alpha coverage.
+        For a Mix Shader with static Layer Weight Facing, set mix_input to
+        the Emission socket (1 or 2) and supply the unmasked emitter's
+        values at reference_strength. The other socket must be nonemissive.
+
         measured_reflectances maps exact original local Materials to
         wavelengths_nm and dimensionless reflectance values in [0, 1].
         Assign a direct constant Lambertian Diffuse BSDF in Blender. For
