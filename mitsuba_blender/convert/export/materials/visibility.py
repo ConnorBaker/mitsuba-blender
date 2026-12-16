@@ -16,6 +16,16 @@ _OUTPUTS = {
 }
 
 
+def _path_events(integrator):
+    kind = integrator.get('type')
+    if kind in ('path', 'volpath'):
+        return True
+    if kind in ('aov', 'moment', 'stokes'):
+        children = [v for v in integrator.values() if isinstance(v, dict)]
+        return bool(children) and all(_path_events(child) for child in children)
+    return False
+
+
 def event_field(ctx, name):
     """Only path and volpath supply the previous scattering and shadow bits."""
     from .fields import available
@@ -23,19 +33,18 @@ def event_field(ctx, name):
         return None
     if not getattr(ctx, 'current_material_name', None) or not available('blender_light_path'):
         return None
-
-    def supported(integrator):
-        kind = integrator.get('type')
-        if kind in ('path', 'volpath'):
-            return True
-        if kind in ('aov', 'moment', 'stokes'):
-            children = [v for v in integrator.values() if isinstance(v, dict)]
-            return bool(children) and all(supported(child) for child in children)
-        return False
-
-    if not supported(getattr(ctx, 'shader_integrator', {})):
+    if not _path_events(getattr(ctx, 'shader_integrator', {})):
         return None
     return {'type': 'blender_light_path', 'channel': name}
+
+
+def native_object_shadow_visibility(ctx):
+    """Check the paired shape property and the integrator's shadow event."""
+    import mitsuba as mi
+    return (hasattr(getattr(mi, 'RayMask', None), 'Shadow')
+            and hasattr(mi.Shape, 'visibility_mask')
+            and hasattr(mi.SurfaceInteraction3f, 'ray_mask')
+            and _path_events(getattr(ctx, 'shader_integrator', {})))
 
 
 def _has_event(value):
@@ -96,10 +105,11 @@ def record_fallback(ctx, result, material, visibility):
     return result
 
 
-def apply_visibility(ctx, entry, mat_id):
-    """Look through a material variant attached by object visibility."""
-    if not ctx.material_ray_visibility:
-        return
-    for variants in (ctx.shadowless_materials, ctx.primary_materials):
-        mat_id = next((k for k, v in variants.items() if v == mat_id), mat_id)
-    entry.update(ctx.material_ray_visibility.get(mat_id, {}))
+def apply_visibility(ctx, entry, mat_id, *, exclude_shadow=False):
+    """Combine material visibility proxies with an object shadow exclusion."""
+    if ctx.material_ray_visibility:
+        for variants in (ctx.shadowless_materials, ctx.primary_materials):
+            mat_id = next((k for k, v in variants.items() if v == mat_id), mat_id)
+        entry.update(ctx.material_ray_visibility.get(mat_id, {}))
+    if exclude_shadow:
+        entry['visible_shadow'] = False

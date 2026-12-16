@@ -22,7 +22,7 @@ def visibility_class(primary, secondary):
     return None
 
 
-def ray_visibility(b_object, emissive):
+def ray_visibility(b_object, emissive, *, visible_shadow=None):
     '''Mitsuba ``visibility`` value of a Blender object, derived from its
     Cycles ray visibility flags. Returns None when no supported ray type
     sees the object, in which case it can be left out of the scene.
@@ -31,12 +31,9 @@ def ray_visibility(b_object, emissive):
     cover Cycles' diffuse, glossy, transmission and shadow rays at once. An
     object is secondary when any of those ray types sees it, except that
     shadow rays alone do not make an emissive object secondary, since they
-    never reach a light source. The shadow flag has no class of its own:
-    an object that bounce rays see but shadow rays ignore keeps its bounce
-    visibility and the mesh exporter wraps its material so that shadow
-    rays pass through it (see ``materials.shadowless``), unless its
-    material refracts, in which case the object becomes camera-only (see
-    ``materials.primary``). ``emissive`` should be False for Blender
+    never reach a light source. The mesh exporter handles shadow exclusions
+    separately and supplies the effective ``visible_shadow`` for instances
+    with inherited visibility. ``emissive`` should be False for Blender
     lights only when they emit nothing.
 
     When refractive caustics are off, Cycles drops transmission closures
@@ -52,7 +49,8 @@ def ray_visibility(b_object, emissive):
     secondary = b_object.visible_diffuse or b_object.visible_glossy \
         or transmission
     if not emissive:
-        secondary = secondary or b_object.visible_shadow
+        secondary = secondary or (b_object.visible_shadow if visible_shadow is None
+                                  else visible_shadow)
     return visibility_class(b_object.visible_camera, secondary)
 
 

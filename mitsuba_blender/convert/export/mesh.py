@@ -310,8 +310,11 @@ class GeometryExporter:
     BUMP_FALLBACK = object()
 
     def __init__(self, export_ctx, final_meshes=None):
+        from .materials.visibility import native_object_shadow_visibility
+
         self.export_ctx = export_ctx
         self.final_meshes = final_meshes
+        self.native_shadow_visibility = native_object_shadow_visibility(export_ctx)
         self.occurrences = {}
         self.group_ids = {}
         self.fallback_counts = {}
@@ -327,14 +330,27 @@ class GeometryExporter:
             return (override,)
         return tuple(slot.material for slot in b_object.material_slots)
 
+    def _uses_shape_shadow_visibility(self, obj):
+        return self.native_shadow_visibility and obj.type == 'MESH'
+
+    def _placement_shadow_visibility(self, instance):
+        obj = instance.object
+        if self._uses_shape_shadow_visibility(obj) and instance.is_instance:
+            parent = instance.parent
+            if parent is not None:
+                return obj.visible_shadow and parent.visible_shadow
+        return obj.visible_shadow
+
     def instance_key(self, deg_instance):
         b_object = deg_instance.object
         materials = tuple(material_id(mat, self.export_ctx) if mat else None
                           for mat in self.materials(b_object))
         # The visibility class ends up on the shapes of the group, so
         # objects with different flags cannot share one
-        visibility = (ray_visibility(b_object, False),
-                      ray_visibility(b_object, True), b_object.visible_shadow)
+        visible_shadow = self._placement_shadow_visibility(deg_instance)
+        visibility = (ray_visibility(b_object, False, visible_shadow=visible_shadow),
+                      ray_visibility(b_object, True, visible_shadow=visible_shadow),
+                      visible_shadow)
         # Only share unmodified linked data between objects. Modifiers
         # may change their evaluated geometry independently.
         prototype = b_object.original.session_uid if b_object.modifiers else None
@@ -415,7 +431,9 @@ class GeometryExporter:
             if self.is_prototype(deg_instance):
                 return
             if ctx.use_volumes:
-                media.check_visibility(deg_instance.object)
+                media.check_visibility(
+                    deg_instance.object,
+                    visible_shadow=self._placement_shadow_visibility(deg_instance))
                 if animation is not None:
                     raise ValueError('Moving medium boundaries are unsupported.')
             # Each occurrence owns a separate world-space boundary, including
@@ -466,7 +484,11 @@ class GeometryExporter:
         object-to-world transform.'''
         export_ctx = self.export_ctx
         to_world = export_ctx.transform_matrix(deg_instance.matrix_world)
-        converted = self.convert_parts(deg_instance.object, name_clean, deg_instance.matrix_world,
+        b_object = deg_instance.object
+        visible_shadow = self._placement_shadow_visibility(deg_instance)
+        exclude_shadow = not visible_shadow and self._uses_shape_shadow_visibility(b_object)
+        converted = self.convert_parts(b_object, name_clean, deg_instance.matrix_world,
+                                       visible_shadow=visible_shadow,
                                        opaque_film_geometry=opaque_film_geometry)
         if any(emitter is not None and visibility in {'all', 'primary'}
                for _, _, emitter, visibility, _, _ in converted):
@@ -483,7 +505,8 @@ class GeometryExporter:
                     raise ConversionError(
                         f'Final mesh "{name_clean}" needs local shading and cannot be an emitter.')
                 group[export_ctx.sanitize(name)] = self.make_entry(
-                    name, bsdf_id, None, visibility, mi_mesh, disp, final_placement=to_world)
+                    name, bsdf_id, None, visibility, mi_mesh, disp, final_placement=to_world,
+                    exclude_shadow=exclude_shadow)
             if len(group) > 1:
                 group_id = f'mesh-{name_clean}'
                 export_ctx.data_add(group, name=group_id)
@@ -493,7 +516,8 @@ class GeometryExporter:
         for name, bsdf_id, emitter, visibility, mi_mesh, disp in converted:
             entry = self.make_entry(name, bsdf_id, emitter, visibility,
                                     mi_mesh, disp, to_world,
-                                    final_placement=to_world if final else None)
+                                    final_placement=to_world if final else None,
+                                    exclude_shadow=exclude_shadow)
             if export_ctx.export_ids:
                 export_ctx.data_add(entry, name=f'mesh-{name}')
             else:
@@ -528,13 +552,15 @@ class GeometryExporter:
                 # give every placement the same projected slope.
                 self.group_ids[key] = self.BUMP_FALLBACK
             else:
-                converted = self.convert_parts(b_object, name_clean)
+                visible_shadow = self._placement_shadow_visibility(deg_instance)
+                exclude_shadow = not visible_shadow and self._uses_shape_shadow_visibility(b_object)
+                converted = self.convert_parts(b_object, name_clean, visible_shadow=visible_shadow)
                 group = {'type': 'shapegroup'}
                 for name, bsdf_id, emitter, visibility, mi_mesh, disp \
                         in converted:
                     group[export_ctx.sanitize(name)] = \
                         self.make_entry(name, bsdf_id, emitter, visibility,
-                                        mi_mesh, disp)
+                                        mi_mesh, disp, exclude_shadow=exclude_shadow)
                 if len(group) > 1:
                     object_id = f'mesh-{name_clean}'
                     export_ctx.data_add(group, name=object_id)
@@ -563,7 +589,8 @@ class GeometryExporter:
                     export_ctx.transform_matrix(deg_instance.matrix_world)
             })
 
-    def convert_parts(self, b_object, name_clean, matrix=None, *, opaque_film_geometry=False):
+    def convert_parts(self, b_object, name_clean, matrix=None, *, opaque_film_geometry=False,
+                      visible_shadow=None):
         '''Convert the object into one (name, bsdf_id, emitter, visibility,
         mesh) tuple per non-empty material slot. Parts that no ray type can
         see are left out.'''
@@ -572,14 +599,18 @@ class GeometryExporter:
         else: # Metaballs, text, surfaces
             b_mesh = b_object.to_mesh()
 
+        if visible_shadow is None:
+            visible_shadow = b_object.visible_shadow
         try:
             return self._convert_mesh(b_object, b_mesh, name_clean, matrix,
+                                      visible_shadow=visible_shadow,
                                       opaque_film_geometry=opaque_film_geometry)
         finally:
             if b_object.type != 'MESH':
                 b_object.to_mesh_clear()
 
-    def _convert_mesh(self, b_object, b_mesh, name_clean, matrix=None, *, opaque_film_geometry=False):
+    def _convert_mesh(self, b_object, b_mesh, name_clean, matrix=None, *, visible_shadow,
+                      opaque_film_geometry=False):
         export_ctx = self.export_ctx
         slots = self.materials(b_object)
         final = (self.final_meshes.take(b_object, matrix, slots)
@@ -609,9 +640,10 @@ class GeometryExporter:
         # Mitsuba applies the visibility per shape, and an emissive part is
         # judged by different flags than a plain one
         visibility = {
-            False: ray_visibility(b_object, False),
-            True: ray_visibility(b_object, True),
+            False: ray_visibility(b_object, False, visible_shadow=visible_shadow),
+            True: ray_visibility(b_object, True, visible_shadow=visible_shadow),
         }
+        wrap_shadowless = not visible_shadow and not self._uses_shape_shadow_visibility(b_object)
 
         # One entry per material slot: (name, bsdf_id, emitter_dict,
         # visibility, prim_mask), and the displacement of each part by name
@@ -666,13 +698,10 @@ class GeometryExporter:
                     has_uvs=mesh_data.uvs is not None)
                 part_visibility = visibility[emitter is not None]
                 from .materials.shadowless import is_shadowless
-                if not b_object.visible_shadow or \
-                        is_shadowless(export_ctx, bsdf_id):
-                    # Glass that shadow rays ignore becomes a camera-only
-                    # shape, so that light passes and bounce rays skip it.
-                    # This rule comes before the shadowless wrapper below,
-                    # which would make bounce rays refract at the pane and
-                    # count the light behind it twice
+                camera_only = not visible_shadow and part_visibility == 'primary'
+                if camera_only or wrap_shadowless or is_shadowless(export_ctx, bsdf_id):
+                    # Keep the camera class through smooth glass on camera-only
+                    # parts and on the older shadowless approximation.
                     from .materials.primary import (primary_material,
                                                     refractive)
                     if refractive(export_ctx, bsdf_id):
@@ -692,10 +721,8 @@ class GeometryExporter:
                 if final is None:
                     displacements[name] = material_displacement(export_ctx, material)
 
-        if not b_object.visible_shadow:
-            # Shadow rays pass through the remaining parts while camera and
-            # bounce rays hit them (see materials.shadowless). Camera-only
-            # parts are already out of reach of shadow rays
+        if wrap_shadowless:
+            # Keep the fallback on renderers or shapes without native masking.
             from .materials.shadowless import shadowless_material
             parts = [(name, bsdf_id if part_visibility == 'primary'
                       else shadowless_material(export_ctx, bsdf_id),
@@ -747,7 +774,8 @@ class GeometryExporter:
         return converted
 
     def make_entry(self, name, bsdf_id, emitter, visibility, mi_mesh,
-                   displacement, to_world=None, *, final_placement=None):
+                   displacement, to_world=None, *, final_placement=None,
+                   exclude_shadow=False):
         '''Return the scene dict entry of a converted mesh part.'''
         export_ctx = self.export_ctx
         # Every mesh goes into one shared .packed container, addressed by
@@ -774,7 +802,8 @@ class GeometryExporter:
             from .materials.coordinates import emitter_coordinates
             entry['emitter'] = emitter_coordinates(emitter, to_world)
         from .materials.visibility import apply_visibility
-        apply_visibility(export_ctx, entry, bsdf_id)
+        apply_visibility(export_ctx, entry, bsdf_id,
+                         exclude_shadow=exclude_shadow and visibility != 'primary')
         if visibility != 'all':
             entry['visibility'] = visibility
         return entry

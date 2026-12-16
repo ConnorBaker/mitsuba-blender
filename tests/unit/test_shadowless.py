@@ -2,6 +2,7 @@
 hit) and the exporter rule that wraps the materials of objects whose
 Cycles shadow visibility is off."""
 
+from importlib import import_module
 import sys
 
 import bpy
@@ -215,6 +216,13 @@ def exporter(mi_addon, jit_variant):
     return _export
 
 
+@pytest.fixture
+def legacy_exporter(mi_addon, monkeypatch, exporter):
+    visibility = import_module(f'{mi_addon}.convert.export.materials.visibility')
+    monkeypatch.setattr(visibility, 'native_object_shadow_visibility', lambda ctx: False)
+    return exporter
+
+
 def shapes_of(converter):
     # Identical geometry and visibility can be instanced. Count occurrences
     # and resolve each one to its material, including on a shared prototype.
@@ -258,13 +266,13 @@ def add_cube_copy(name, source, location):
     return other
 
 
-def test_shadowless_object_wraps_its_material(fresh_scene, exporter,
+def test_shadowless_object_wraps_its_material(fresh_scene, legacy_exporter,
                                               tmp_path):
     # The default light would add a cycles_lights shape with a null BSDF
     bpy.data.objects.remove(bpy.data.objects['Light'])
     cube = bpy.data.objects['Cube']
     cube.visible_shadow = False
-    converter = exporter(tmp_path)
+    converter = legacy_exporter(tmp_path)
     ctx = converter.export_ctx
     shape, = shapes_of(converter)
     assert 'visibility' not in shape
@@ -276,10 +284,10 @@ def test_shadowless_object_wraps_its_material(fresh_scene, exporter,
     assert mesh_of(scene).has_null()
 
 
-def test_shadowless_object_survives_the_xml(fresh_scene, exporter, tmp_path):
+def test_shadowless_object_survives_the_xml(fresh_scene, legacy_exporter, tmp_path):
     cube = bpy.data.objects['Cube']
     cube.visible_shadow = False
-    converter = exporter(tmp_path)
+    converter = legacy_exporter(tmp_path)
     xml = str(tmp_path / 'scene.xml')
     converter.dict_to_xml(xml)
     import mitsuba as mi
@@ -288,23 +296,23 @@ def test_shadowless_object_survives_the_xml(fresh_scene, exporter, tmp_path):
     assert bpy.ops.import_scene.mitsuba(filepath=xml) == {'FINISHED'}
 
 
-def test_shared_material_keeps_both_variants(fresh_scene, exporter, tmp_path):
+def test_shared_material_keeps_both_variants(fresh_scene, legacy_exporter, tmp_path):
     cube = bpy.data.objects['Cube']
     other = add_cube_copy('Other', cube, (4.0, 0.0, 0.0))
     other.visible_shadow = False
-    converter = exporter(tmp_path)
+    converter = legacy_exporter(tmp_path)
     refs = sorted(s['bsdf']['id'] for s in shapes_of(converter))
     assert refs == ['mat-Material', 'mat-Material-shadowless']
     assert converter.dict_to_scene() is not None
 
 
-def test_shadowless_objects_share_one_wrapper(fresh_scene, exporter,
+def test_shadowless_objects_share_one_wrapper(fresh_scene, legacy_exporter,
                                               tmp_path):
     cube = bpy.data.objects['Cube']
     cube.visible_shadow = False
     other = add_cube_copy('Other', cube, (4.0, 0.0, 0.0))
     other.visible_shadow = False
-    converter = exporter(tmp_path)
+    converter = legacy_exporter(tmp_path)
     refs = [s['bsdf']['id'] for s in shapes_of(converter)]
     assert refs == ['mat-Material-shadowless'] * 2
     wrappers = [k for k in converter.export_ctx.scene_data
@@ -312,14 +320,14 @@ def test_shadowless_objects_share_one_wrapper(fresh_scene, exporter,
     assert wrappers == ['mat-Material-shadowless']
 
 
-def test_emissive_shadowless_object_keeps_emitting(fresh_scene, exporter,
+def test_emissive_shadowless_object_keeps_emitting(fresh_scene, legacy_exporter,
                                                    tmp_path):
     bpy.data.objects.remove(bpy.data.objects['Light'])
     cube = bpy.data.objects['Cube']
     cube.data.materials.clear()
     cube.data.materials.append(make_emissive_material())
     cube.visible_shadow = False
-    converter = exporter(tmp_path)
+    converter = legacy_exporter(tmp_path)
     shape, = shapes_of(converter)
     assert shape['bsdf'] == converter.export_ctx.create_ref(
         'mat-Glow-shadowless')
@@ -328,12 +336,12 @@ def test_emissive_shadowless_object_keeps_emitting(fresh_scene, exporter,
     assert len(scene.emitters()) == 1
 
 
-def test_object_without_material_is_wrapped_too(fresh_scene, exporter,
+def test_object_without_material_is_wrapped_too(fresh_scene, legacy_exporter,
                                                 tmp_path):
     cube = bpy.data.objects['Cube']
     cube.data.materials.clear()
     cube.visible_shadow = False
-    converter = exporter(tmp_path)
+    converter = legacy_exporter(tmp_path)
     shape, = shapes_of(converter)
     assert shape['bsdf'] == converter.export_ctx.create_ref(
         'default-bsdf-shadowless')

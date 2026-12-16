@@ -642,9 +642,11 @@ def materialx_interior(ctx, owner, params):
         ctx.volume_materials[key] = None
 
 
-def check_visibility(obj):
-    flags = ('camera', 'diffuse', 'glossy', 'transmission', 'volume_scatter', 'shadow')
-    if not all(getattr(obj, 'visible_' + flag, True) for flag in flags):
+def check_visibility(obj, *, visible_shadow=None):
+    flags = ('camera', 'diffuse', 'glossy', 'transmission', 'volume_scatter')
+    if visible_shadow is None:
+        visible_shadow = getattr(obj, 'visible_shadow', True)
+    if not visible_shadow or not all(getattr(obj, 'visible_' + flag, True) for flag in flags):
         raise ConversionError(f'{obj.name}: selective volume boundary visibility is unsupported.')
 
 

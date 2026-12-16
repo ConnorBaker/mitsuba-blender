@@ -2,6 +2,7 @@
 shadow rays ignore: the shape becomes camera-only, and a smooth principled
 glass becomes a dielectric so that the camera ray keeps its class."""
 
+from importlib import import_module
 import sys
 
 import bpy
@@ -138,10 +139,11 @@ def test_shared_material_keeps_both_variants(fresh_scene, exporter, tmp_path):
 
 
 @pytest.mark.parametrize('refracts', [True, False])
-def test_shadowless_object(fresh_scene, exporter, tmp_path, refracts):
-    """A pane that bounce rays see but shadow rays ignore is exported like
-    camera-only glass, which takes precedence over the shadowless wrapper
-    that an opaque object without a shadow gets (test_shadowless.py)."""
+def test_legacy_shadowless_object(fresh_scene, exporter, tmp_path, refracts,
+                                  mi_addon, monkeypatch):
+    """Legacy glass promotion takes precedence over the opaque wrapper."""
+    visibility = import_module(f'{mi_addon}.convert.export.materials.visibility')
+    monkeypatch.setattr(visibility, 'native_object_shadow_visibility', lambda ctx: False)
     cube = bpy.data.objects['Cube']
     if refracts:
         assign(make_glass_material('Pane', ior=1.5), cube)
