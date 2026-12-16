@@ -111,12 +111,14 @@ def test_emission_translucent_mix(hsr_cuda_scene, tmp_path, index):
     assert params['type'] == 'blendbsdf'
     assert params[f'bsdf{3-index}']['type'] == 'translucent'
     assert params['weight']['type'] == 'layer_weight'
-    shape, = _nodes(converter, 'packed')
-    si = dr.zeros(mi.SurfaceInteraction3f)
-    si.wi = mi.Vector3f(0, .8, .6)
-    emitted = mi.load_dict(shape['emitter']['radiance']).eval_3(si, True)
-    assert dr.allclose(emitted, 6. if index == 1 else 4., atol=1e-6)
-    image = np.array(mi.render(converter.dict_to_scene(), spp=2))
+    loaded = converter.dict_to_scene()
+    # The emitter reads the selected triangle's interpolated corner normal.
+    # An empty interaction has no shape or primitive to evaluate.
+    si = _hit(loaded)
+    si.wi = mi.Vector3f(0., .8, .6)
+    emitted = si.emitter(loaded).eval(si)
+    dr.assert_allclose(emitted, 6. if index == 1 else 4., atol=1.e-6)
+    image = np.array(mi.render(loaded, spp=2))
     assert np.isfinite(image).all() and image.max() > 0
 
 

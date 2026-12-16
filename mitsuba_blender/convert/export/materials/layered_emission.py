@@ -9,6 +9,15 @@ _FIELD = 'blender_layered_emission'
 _NORMAL = 'hsr_emit_normal'
 
 
+def facing_mask(radiance, weight, second, *, bound=False):
+    from .textures import _math
+    coverage = weight if second else _math('1 - in[0]', weight)
+    mask = {'type': _FIELD, 'coverage': coverage, 'radiance': radiance}
+    if bound:
+        mask['mesh_normal'] = {'type': 'mesh_attribute', 'name': 'vertex_' + _NORMAL}
+    return mask
+
+
 def attenuate(ctx, node, radiance, surface):
     from .fields import available
 

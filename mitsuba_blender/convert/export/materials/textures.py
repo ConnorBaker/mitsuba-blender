@@ -504,6 +504,14 @@ def convert_image_texture(export_ctx, ref, out_socket):
         return export_ctx.spectrum(_MISSING_IMAGE)
 
 
+def uses_straight_srgb(node):
+    image = node.image
+    return (image is not None and node.outputs['Alpha'].is_linked
+            and image.source == 'FILE' and image.file_format == 'PNG'
+            and image.alpha_mode == 'STRAIGHT' and image_colorspace(image) == 'sRGB'
+            and not image.is_float and image.depth == 32 and image.channels == 4)
+
+
 def _convert_image_texture(export_ctx, ref, out_socket):
     from . import fields
     node = ref.node
@@ -517,7 +525,11 @@ def _convert_image_texture(export_ctx, ref, out_socket):
         export_ctx.scene_loss('image_source', f'Image "{image.name}" uses '
                               f'{image.source}, which needs per-tile or per-frame export.')
     if fields.available('blender_image'):
-        if node.interpolation == 'Cubic' or node.extension == 'CLIP' or out_socket.name == 'Alpha':
+        # Cycles interpolates premultiplied sRGB bytes, then divides by
+        # the filtered alpha when both image outputs drive the shader.
+        unassociate = out_socket.name == 'Color' and uses_straight_srgb(node)
+        if (unassociate or node.interpolation == 'Cubic' or node.extension == 'CLIP'
+                or out_socket.name == 'Alpha'):
             if node.interpolation not in ('Closest', 'Linear', 'Cubic'):
                 raise ConversionError(f'Unknown interpolation {node.interpolation!r}.')
             filename, raw = export_image(export_ctx, image)
@@ -529,6 +541,7 @@ def _convert_image_texture(export_ctx, ref, out_socket):
                 'filename': filename,
                 'raw': raw or colorspace in _DATA_COLORSPACES,
                 'output': out_socket.name,
+                **({'unassociate_srgb': True} if unassociate else {}),
                 'extension': node.extension,
                 'interpolation': node.interpolation,
             })
