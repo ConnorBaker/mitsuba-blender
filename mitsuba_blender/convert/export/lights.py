@@ -164,13 +164,27 @@ def _falloff_distance(export_ctx, b_light, matrix_world):
     return None
 
 
-def _socket_value(export_ctx, b_light, matrix_world, socket, ies=None):
+def _constant_falloff_input(socket):
+    while socket.is_linked:
+        link = socket.links[0]
+        node = link.from_node
+        if link.is_muted or node.mute:
+            return False
+        if node.bl_idname != 'NodeReroute':
+            return node.bl_idname in ('ShaderNodeValue', 'ShaderNodeRGB')
+        socket = node.inputs[0]
+    return True
+
+
+def _socket_value(export_ctx, b_light, matrix_world, socket, ies=None, falloff=None):
     '''Value of an input socket of a light node tree as an (r, g, b) tuple.
     ``ies`` is a list that receives the profile of an IES texture node
     when the light can evaluate one per direction, in which case the node
     only contributes its strength here. Without the list, or for further
     IES nodes, the node contributes the profile's value along the light
-    axis.'''
+    axis. A non-None falloff list collects one distance factor from a
+    top-level Emission input, possibly through a reroute.'''
+
     default = _rgb(getattr(socket, 'default_value', 1.0))
     if not socket.is_linked:
         return default
@@ -186,7 +200,7 @@ def _socket_value(export_ctx, b_light, matrix_world, socket, ies=None):
         pass
     elif kind == 'NodeReroute':
         return _socket_value(export_ctx, b_light, matrix_world,
-                             node.inputs[0], ies)
+                             node.inputs[0], ies, falloff)
     elif kind in ('ShaderNodeValue', 'ShaderNodeRGB'):
         return _rgb(output.default_value)
     elif kind == 'ShaderNodeBlackbody':
@@ -213,18 +227,25 @@ def _socket_value(export_ctx, b_light, matrix_world, socket, ies=None):
         if (b_light.data.type == 'SUN' or
                 (output.identifier == 'Quadratic' and smooth <= 0.0)):
             return _rgb(strength)
+        exponent = {'Quadratic': 0, 'Linear': 1, 'Constant': 2}[output.identifier]
+        if (falloff is not None and not falloff
+                and all(_constant_falloff_input(node.inputs[key])
+                        for key in ('Strength', 'Smooth'))):
+            if not math.isfinite(smooth):
+                raise ConversionError('nonfinite Light Falloff smoothing')
+            falloff.append((exponent, max(0.0, smooth)))
+            return _rgb(strength)
         distance = _falloff_distance(export_ctx, b_light, matrix_world)
         if distance is None:
             export_ctx.scene_loss('light_falloff', f'Light "{b_light.name_full}": '
                                   'no surface found along the light axis. '
                                   'Ignoring the falloff.')
             return _rgb(strength)
-        # Mitsuba's emitters cannot vary with the distance to the shaded
-        # point, so the node is evaluated at the distance to the lit surface
+        # Keep the existing opt-in approximation for other emitters or
+        # for graphs where the distance dependency cannot be factored out.
         export_ctx.scene_loss('light_falloff', f'Light "{b_light.name_full}": '
                               'evaluating its Light Falloff node at a '
                               f'distance of {distance:.3g}.')
-        exponent = {'Quadratic': 0, 'Linear': 1, 'Constant': 2}[output.identifier]
         strength *= distance ** exponent
         if smooth > 0.0:
             strength *= distance * distance / (smooth + distance * distance)
@@ -239,7 +260,7 @@ def _socket_value(export_ctx, b_light, matrix_world, socket, ies=None):
     return default
 
 
-def light_node_factor(export_ctx, b_light, matrix_world, ies=None):
+def light_node_factor(export_ctx, b_light, matrix_world, ies=None, falloff=None):
     '''Color factor that the Cycles node tree of a light applies to its power,
     i.e. the color times the strength of its Emission shader. ``ies`` is
     a list that receives the profile of an IES texture node in the tree,
@@ -256,9 +277,9 @@ def light_node_factor(export_ctx, b_light, matrix_world, ies=None):
                               'node trees. Ignoring the node tree.')
         return (1.0, 1.0, 1.0)
     color = _socket_value(export_ctx, b_light, matrix_world,
-                          shader.inputs['Color'], ies)
+                          shader.inputs['Color'], ies, falloff)
     strength = _gray(_socket_value(export_ctx, b_light, matrix_world,
-                                   shader.inputs['Strength'], ies))
+                                   shader.inputs['Strength'], ies, falloff))
     return tuple(c * strength for c in color)
 
 
@@ -528,9 +549,15 @@ def convert_light(export_ctx, b_light, matrix_world=None):
                        'ray type. Skipping it.', 'INFO')
         return None
     # Only the cycles_lights shape evaluates IES profiles per direction
-    ies = [] if b_light.data.type in ('POINT', 'SPOT') else None
     data = b_light.data
-    factor = light_node_factor(export_ctx, b_light, matrix_world, ies)
+    ies = [] if data.type in ('POINT', 'SPOT') else None
+    # Soft Falloff uses a finite facing disk. Its emitter knows the distance
+    # to each sampled point or intersection, in unchanged scene units.
+    disk_point_or_spot = (ies is not None and data.shadow_soft_size > 0.0
+                          and getattr(data, 'use_soft_falloff', True))
+    lambertian_area = data.type == 'AREA' and data.spread >= math.pi - 1e-6
+    falloff = [] if disk_point_or_spot or lambertian_area else None
+    factor = light_node_factor(export_ctx, b_light, matrix_world, ies, falloff)
     # Cycles applies both the light properties and its emission node tree.
     gain = 2.0 ** float(getattr(data, 'exposure', 0.0))
     if not getattr(data, 'normalize', True):
@@ -544,9 +571,6 @@ def convert_light(export_ctx, b_light, matrix_world=None):
     temperature = (data.temperature_color if getattr(data, 'use_temperature', False)
                    else (1.0, 1.0, 1.0))
     color = [gain * c * f * t for c, f, t in zip(data.color, factor, temperature)]
-    if not getattr(data, 'use_shadow', True):
-        export_ctx.scene_loss('light_shadow', f'Light "{data.name}" has shadows '
-                              'disabled. Mitsuba will cast shadows.')
     if data.energy < 0.0 or any(c < 0 or not math.isfinite(c) for c in color):
         raise ConversionError('negative or nonfinite light emission is unsupported')
     if max(color) <= 0.0:
@@ -557,6 +581,15 @@ def convert_light(export_ctx, b_light, matrix_world=None):
         emitter = converter(export_ctx, b_light, matrix_world, color, ies[0])
     else:
         emitter = converter(export_ctx, b_light, matrix_world, color)
+
+    if falloff:
+        endpoint = emitter['emitter'] if lambertian_area else emitter
+        endpoint['distance_exponent'], endpoint['distance_smooth'] = falloff[0]
+    if not getattr(data, 'use_shadow', True):
+        area_emitter = emitter.get('emitter') if data.type == 'AREA' else None
+        cycles = getattr(data, 'cycles', None)
+        nee_only = not getattr(cycles, 'use_multiple_importance_sampling', True)
+        export_ctx.apply_light_shadow_setting(area_emitter, data.name, nee_only)
 
     if emitter['type'] in _delta_emitters:
         if visibility == 'primary':
