@@ -80,6 +80,7 @@ class ExportContext:
         # Blender lights with a radius, keyed by visibility class; each
         # class becomes one cycles_lights shape (see finalize_lights)
         self.cycles_lights = OrderedDict()
+        self.shadowless_lights = []  # (area emitter, light name) to recheck after media export
         # Parsed IES profiles by source file or text block, None for
         # profiles that failed to load (see convert.export.lights)
         self.ies_profiles = {}
@@ -117,6 +118,7 @@ class ExportContext:
             self.uses_displacement_bump = False
             self.bump_templates.clear()
             self.cycles_lights.clear()
+            self.shadowless_lights.clear()
             self.ies_profiles.clear()
             self.__dict__.pop('exported_images', None)
             self.material_override = None
@@ -187,10 +189,35 @@ class ExportContext:
         visibility = params.get('visibility', 'all')
         self.cycles_lights.setdefault(visibility, []).append(params)
 
+    def apply_light_shadow_setting(self, emitter, name, nee_only):
+        import mitsuba as mi
+        integrator = getattr(self, 'shader_integrator', {}).get('type')
+        flags = getattr(mi, 'EmitterFlags', None)
+        if (emitter is None or not hasattr(flags, 'NoShadow') or
+                (nee_only and not hasattr(flags, 'NoBsdfSampling')) or
+                integrator not in ('path', 'direct')):
+            self.scene_loss('light_shadow',
+                            f'Light "{name}" disables shadows. Only compatible Area emitters '
+                            'with the native path or direct integrator support this setting.')
+            return
+        emitter['cast_shadow'] = False
+        if nee_only:
+            emitter['nee_only'] = True
+        self.shadowless_lights.append((emitter, name))
+
     def finalize_lights(self):
         '''Add the queued lights to the scene dict as one cycles_lights
         shape per visibility class, numbering their properties. Lights of
         a shape that use the same IES table share one profile entry.'''
+        # Volume export may upgrade the original path integrator in place.
+        integrator = getattr(self, 'shader_integrator', {}).get('type')
+        if integrator not in ('path', 'direct'):
+            for emitter, name in self.shadowless_lights:
+                self.scene_loss('light_shadow', f'Light "{name}" disables shadows, but '
+                                f'the final integrator {integrator!r} cannot preserve the setting.')
+                emitter.pop('cast_shadow')
+                emitter.pop('nee_only', None)
+        self.shadowless_lights.clear()
         for visibility, lights in self.cycles_lights.items():
             shape = {'type': 'cycles_lights'}
             if visibility != 'all':
@@ -198,7 +225,7 @@ class ExportContext:
             profiles = OrderedDict()
             for i, light in enumerate(lights):
                 for key in ('p', 'r', 'power', 'dir', 'angle', 'blend',
-                            'frame'):
+                            'frame', 'distance_exponent', 'distance_smooth'):
                     if key in light:
                         shape[f'{key}{i}'] = light[key]
                 if 'ies' in light:

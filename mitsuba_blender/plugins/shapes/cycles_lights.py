@@ -306,22 +306,32 @@ def register(mi, dr):
 
     class CyclesLights(mi.Shape):
         def __init__(self, props):
-            records, frames = [], []
+            records, frames, distance_terms = [], [], []
             i = 0
             while f'p{i}' in props:
                 records.append(read_light(props, i))
                 frames.append(read_frame(props, i))
+                exponent = float(props.get(f'distance_exponent{i}', 0))
+                smooth = float(props.get(f'distance_smooth{i}', 0.0))
+                if exponent not in (0, 1, 2) or not math.isfinite(smooth) or smooth < 0.0:
+                    raise ValueError(f'cycles_lights: invalid distance falloff for light {i}')
+                distance_terms.append((exponent, smooth))
                 i += 1
             if i == 0:
                 raise RuntimeError('cycles_lights: no light given (the '
                                    'properties p0, r0, .. are missing)')
 
+            use_distance_terms = any(exponent or smooth for exponent, smooth in distance_terms)
             if 'emitter' not in props:
                 # The scene picks emitters by their sampling weight, so the
                 # shape should be picked as often as its lights would be
                 # as individual emitters
-                props['emitter'] = mi.load_dict(
-                    {'type': 'cycles_lights_emitter', 'sampling_weight': i})
+                props['emitter'] = mi.load_dict({
+                    'type': 'cycles_lights_emitter', 'sampling_weight': i,
+                    'distance_falloff': use_distance_terms,
+                })
+            elif use_distance_terms:
+                raise ValueError('cycles_lights: distance falloff requires the default emitter')
             if 'bsdf' not in props:
                 props['bsdf'] = mi.load_dict({'type': 'null'})
             mi.Shape.__init__(self, props)
@@ -343,6 +353,10 @@ def register(mi, dr):
             order, nodes = build_tree(data, leaf_size)
             data = data[order]
             frames = np.array(frames, dtype=np.float32)[order]
+            self.distance_terms = None
+            if use_distance_terms:
+                terms = np.array(distance_terms, dtype=np.float32)[order].ravel()
+                self.distance_terms = terms if scalar else mi.Float(terms)
             clusters = int(props.get('cluster_count', 0))
             if clusters > 0:
                 depth = round(math.log2(clusters))
@@ -487,7 +501,21 @@ def register(mi, dr):
             return dr.select(rec[7] > 0.5, smoothstep((z - rec[11]) * rec[12]),
                              1.0)
 
-        def emission(self, index, w, active=True, wavelengths=None):
+        def _distance_falloff(self, index, distance, active):
+            if scalar:
+                base = 2 * min(int(index), self.n - 1)
+                exponent, smooth = map(float, self.distance_terms[base:base + 2])
+            else:
+                exponent, smooth = dr.gather(mi.ArrayXf, self.distance_terms,
+                                             index, active, shape=(2, self.n))
+            distance = dr.select(active, distance, 0.0)
+            squared = dr.square(distance)
+            factor = dr.select(exponent == 1, distance,
+                               dr.select(exponent == 2, squared, 1.0))
+            den = squared + dr.select(smooth > 0.0, smooth, 1.0)
+            return factor * dr.select(smooth > 0.0, squared / den, 1.0)
+
+        def emission(self, index, w, distance, active=True, wavelengths=None):
             '''Radiance of light ``index`` towards the direction ``w``
             (from the light to the receiver)'''
             rec = self._load(index, active)
@@ -504,6 +532,8 @@ def register(mi, dr):
             else:
                 value = mi.Color3f(rec[4], rec[5], rec[6])
             value *= self._falloff(rec, w)
+            if self.distance_terms is not None:
+                value *= self._distance_falloff(index, distance, active)
             if self.use_profiles:
                 value *= self._ies_factor(index, rec, w, active)
             if mi.is_polarized:
@@ -734,19 +764,21 @@ def register(mi, dr):
         spot falloff, sampled through the shape'''
         def __init__(self, props):
             mi.Emitter.__init__(self, props)
-            self.m_flags = mi.EmitterFlags.Surface
+            self.m_flags = int(mi.EmitterFlags.Surface)
+            if props.get('distance_falloff', False):
+                self.m_flags |= int(mi.EmitterFlags.DistanceFalloff)
 
         def eval(self, si, active=True):
             # The direction from the light to the receiver is the one the
             # ray came from
             return self.get_shape().emission(
-                si.prim_index, si.to_world(si.wi), active, si.wavelengths)
+                si.prim_index, si.to_world(si.wi), si.t, active, si.wavelengths)
 
         def sample_direction(self, it, sample, active=True):
             shape = self.get_shape()
             ds = shape.sample_direction(it, sample, active)
             active = active & (ds.pdf > 0.0)
-            spec = shape.emission(mi.UInt32(ds.uv.x), -ds.d, active,
+            spec = shape.emission(mi.UInt32(ds.uv.x), -ds.d, ds.dist, active,
                                   it.wavelengths)
             ds.emitter = emitter_ptr(self)
             return ds, dr.select(active, spec / ds.pdf, 0.0)
@@ -756,7 +788,7 @@ def register(mi, dr):
 
         def eval_direction(self, it, ds, active=True):
             return self.get_shape().emission(
-                mi.UInt32(ds.uv.x), -ds.d, active, it.wavelengths)
+                mi.UInt32(ds.uv.x), -ds.d, ds.dist, active, it.wavelengths)
 
         def sample_wavelengths(self, si, sample, active=True):
             if mi.is_spectral:
