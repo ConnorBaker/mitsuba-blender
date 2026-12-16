@@ -766,6 +766,11 @@ class GeometryExporter:
                         for _, _, emitter, visibility, _ in parts)):
                 skin.unsupported(f'Skin owner "{name_clean}" requires a complete opaque '
                                   'closed mesh with one Skin material slot.')
+            for part, bsdf_id, _, _, _ in parts:
+                if (bsdf_id not in export_ctx.skin_materials
+                        and not skin.opaque_boundary(export_ctx, export_ctx.data_get(bsdf_id))):
+                    skin.unsupported(f'Skin owner "{name_clean}" needs an opaque adjacent '
+                                     f'material slot at "{part}".')
             skin.check_geometry(export_ctx, mesh_data, matrix, name_clean)
 
         from .materials.layered_emission import bind_emission_normals

@@ -31,3 +31,23 @@ def test_skin_triangle_topology(mi_addon):
     mesh.topology = lambda _: (flipped, None)
     with pytest.raises(ExportLoss, match='closed, consistently oriented'):
         skin.check_geometry(ctx, mesh, Matrix.Identity(4), 'flipped tetrahedron')
+
+
+def test_skin_adjacent_slot_opacity(mi_addon):
+    from bl_ext.user_default.mitsuba_blender.convert.export.materials import skin
+
+    ordinary = {'type': 'blender_principled', 'base_color': .4}
+    ctx = SimpleNamespace(data_get={'ordinary': ordinary}.get)
+    wrapped = {'type': 'normalmap', 'bsdf': {'type': 'ref', 'id': 'ordinary'}}
+    assert skin.opaque_boundary(ctx, wrapped)
+    ordinary['alpha'] = .5
+    assert not skin.opaque_boundary(ctx, wrapped)
+    ordinary.update(alpha=1., transmission=.5)
+    assert not skin.opaque_boundary(ctx, wrapped)
+
+    diffuse = {'type': 'diffuse'}
+    sheet = {'type': 'mask', 'opacity': .5, 'bsdf': diffuse}
+    assert skin.opaque_boundary(ctx, {'type': 'twosided', 'bsdf': diffuse})
+    assert not skin.opaque_boundary(ctx, {'type': 'twosided', 'front': diffuse, 'back': sheet})
+    assert skin.opaque_boundary(ctx, {'type': 'blendbsdf', 'weight': 0.,
+                                      'bsdf1': diffuse, 'bsdf2': sheet})

@@ -58,6 +58,30 @@ def parameters(ctx, ref, material, visibility):
     return {'radius': mi.ScalarVector3f(*radius), 'scale': scale, 'ior': ior}
 
 
+def opaque_boundary(ctx, bsdf):
+    """Prove a neighboring material slot has no transmissive boundary."""
+    kind = bsdf.get('type') if isinstance(bsdf, dict) else None
+    if kind == 'ref':
+        return opaque_boundary(ctx, ctx.data_get(bsdf['id']))
+    if kind in ('normalmap', 'bumpmap', 'twosided'):
+        if 'bsdf' in bsdf:
+            return opaque_boundary(ctx, bsdf['bsdf'])
+        return all(opaque_boundary(ctx, bsdf.get(side)) for side in ('front', 'back'))
+    if kind == 'mask':
+        return bsdf['opacity'] == 1. and opaque_boundary(ctx, bsdf['bsdf'])
+    if kind == 'blendbsdf':
+        weight = bsdf['weight']
+        return ((weight == 1. or opaque_boundary(ctx, bsdf['bsdf1'])) and
+                (weight == 0. or opaque_boundary(ctx, bsdf['bsdf2'])))
+    if kind == 'blender_principled':
+        return (bsdf.get('alpha', 1.) == 1. and bsdf.get('transmission', 0.) == 0.
+                and bsdf.get('thin_subsurface', 0.) == 0.)
+    if kind == 'principled':
+        return bsdf.get('spec_trans', 0.) == 0.
+    return kind in ('diffuse', 'roughdiffuse', 'conductor', 'roughconductor',
+                    'blender_glossy')
+
+
 def check_geometry(ctx, mesh_data, matrix, name):
     """Reject unmatched or degenerate triangle edges across material splits."""
     corners, offsets = mesh_data.topology(None)
