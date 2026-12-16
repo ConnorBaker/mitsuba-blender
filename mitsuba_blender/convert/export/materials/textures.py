@@ -506,10 +506,87 @@ def convert_image_texture(export_ctx, ref, out_socket):
 
 def uses_straight_srgb(node):
     image = node.image
-    return (image is not None and node.outputs['Alpha'].is_linked
+    return (image is not None
             and image.source == 'FILE' and image.file_format == 'PNG'
             and image.alpha_mode == 'STRAIGHT' and image_colorspace(image) == 'sRGB'
             and not image.is_float and image.depth == 32 and image.channels == 4)
+
+
+def _image_sampler(ref):
+    """Image parameters Cycles uses when merging identical image nodes."""
+    node = ref.node
+    mapping = node.texture_mapping
+    source, socket, stack = trace_source(node.inputs['Vector'], ref.stack)
+    if source is None:
+        if socket == node.inputs['Vector']:
+            coordinate = ('default',)
+        elif socket.type in {'VALUE', 'INT', 'BOOLEAN'}:
+            coordinate = ('constant', socket.type, socket.default_value)
+        elif socket.type in {'VECTOR', 'RGBA'}:
+            coordinate = ('constant', socket.type, tuple(socket.default_value))
+        else:
+            coordinate = (socket, stack)
+    elif source.type == 'TEX_COORD' and socket.name == 'UV':
+        # Even distinct Texture Coordinate nodes compile to the same UV input.
+        coordinate = ('uv', source.from_instancer)
+    else:
+        coordinate = (source, socket, stack)
+    return (node.image.original, node.interpolation, node.extension,
+            node.projection, node.projection_blend,
+            tuple(mapping.translation), tuple(mapping.rotation), tuple(mapping.scale),
+            tuple(mapping.min), tuple(mapping.max), mapping.use_min, mapping.use_max,
+            mapping.vector_type, mapping.mapping_x, mapping.mapping_y, mapping.mapping_z,
+            mapping.mapping, coordinate)
+
+
+def _aov_inputs(tree, stack, active):
+    for node in tree.nodes:
+        if node.mute:
+            continue
+        if node.type == 'OUTPUT_AOV' and node.aov_name in active:
+            yield node.inputs[active[node.aov_name]], stack
+        elif node.type == 'GROUP' and node.node_tree is not None:
+            # Cycles inlines AOVs even when the group's outputs are unused.
+            yield from _aov_inputs(node.node_tree, stack + (node,), active)
+
+
+def _live_inputs(node, stack):
+    if node.type == 'MATH' and node.operation == 'MULTIPLY':
+        # The SVM graph folds x * 0 before compiling the Image Texture.
+        for slot in node.inputs[:2]:
+            source, terminal, _ = trace_source(slot, stack)
+            if source is None and terminal.type == 'VALUE' and terminal.default_value == 0.:
+                return ()
+    return ((slot, stack) for slot in node.inputs if slot.enabled)
+
+
+def _uses_image_alpha(ctx, ref):
+    """Find live Alpha links before the renderer unassociates its Color."""
+    tree = (ref.stack[0] if ref.stack else ref.node).id_data
+    root = tree.get_output_node('CYCLES')
+    layer = getattr(getattr(ctx, 'deg', None), 'view_layer', None)
+    aovs = {a.name: ('Value' if a.type == 'VALUE' else 'Color')
+            for a in getattr(layer, 'aovs', ()) if a.is_valid}
+    pending = list(_aov_inputs(tree, (), aovs)) if aovs else []
+    if root is not None:
+        pending.extend(_live_inputs(root, ()))
+    seen = set()
+    while pending:
+        slot, stack = pending.pop()
+        if not slot.is_linked:
+            continue
+        node, socket, stack = trace_source(slot, stack)
+        if node is None:
+            continue
+        owner = NodeRef(node, stack)
+        if (node.type == 'TEX_IMAGE' and socket.name == 'Alpha'
+                and node.image and node.image.original == ref.node.image.original
+                and (owner == ref or _image_sampler(owner) == _image_sampler(ref))):
+            return True
+        if owner not in seen:
+            seen.add(owner)
+            pending.extend(_live_inputs(node, stack))
+    return False
 
 
 def _convert_image_texture(export_ctx, ref, out_socket):
@@ -527,8 +604,10 @@ def _convert_image_texture(export_ctx, ref, out_socket):
     if fields.available('blender_image'):
         # Cycles interpolates premultiplied sRGB bytes, then divides by
         # the filtered alpha when both image outputs drive the shader.
-        unassociate = out_socket.name == 'Color' and uses_straight_srgb(node)
-        if (unassociate or node.interpolation == 'Cubic' or node.extension == 'CLIP'
+        mode = {}
+        if out_socket.name == 'Color' and uses_straight_srgb(node):
+            mode['unassociate_srgb' if _uses_image_alpha(export_ctx, ref) else 'associate_srgb'] = True
+        if (mode or node.interpolation == 'Cubic' or node.extension == 'CLIP'
                 or out_socket.name == 'Alpha'):
             if node.interpolation not in ('Closest', 'Linear', 'Cubic'):
                 raise ConversionError(f'Unknown interpolation {node.interpolation!r}.')
@@ -541,7 +620,7 @@ def _convert_image_texture(export_ctx, ref, out_socket):
                 'filename': filename,
                 'raw': raw or colorspace in _DATA_COLORSPACES,
                 'output': out_socket.name,
-                **({'unassociate_srgb': True} if unassociate else {}),
+                **mode,
                 'extension': node.extension,
                 'interpolation': node.interpolation,
             })

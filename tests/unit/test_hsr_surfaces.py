@@ -300,3 +300,81 @@ def test_unsupported_mattes(hsr_cuda_scene, tmp_path, flag, key):
     with pytest.raises(exporter.export_context.ExportLoss) as exc:
         _export(exporter, tmp_path)
     assert exc.value.key == key
+
+
+@pytest.mark.parametrize('paired', [False, True])
+@pytest.mark.parametrize('link', ['unused', 'dangling', 'active', 'reroute', 'muted',
+                                       'same', 'same_uv', 'wrapped', 'zero', 'nested'])
+def test_straight_image_color_without_calibration(hsr_cuda_scene, tmp_path, paired, link):
+    import drjit as dr
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    mat, shader = _surface(scene)
+    scene.mitsuba.use_cycles_surface = paired
+    path = tmp_path / 'rgba.png'
+    mi.Bitmap(np.array([[[255, 0, 65, 128], [0, 255, 0, 0]]], np.uint8)).write(str(path))
+    tree = mat.node_tree
+    tex = tree.nodes.new('ShaderNodeTexImage')
+    tex.image = bpy.data.images.load(str(path))
+    tex.extension = 'REPEAT'
+    shader.inputs['Emission Strength'].default_value = 1.
+    tree.links.new(tex.outputs['Color'], shader.inputs['Emission Color'])
+    alpha = tex.outputs['Alpha']
+    if link == 'reroute':
+        route = tree.nodes.new('NodeReroute')
+        tree.links.new(alpha, route.inputs[0])
+        alpha = route.outputs[0]
+    if link in {'active', 'reroute'}:
+        tree.links.new(alpha, shader.inputs['Alpha'])
+    elif link == 'muted':
+        tree.links.new(alpha, shader.inputs['Alpha']).is_muted = True
+    elif link == 'dangling':
+        unused = tree.nodes.new('ShaderNodeMath')
+        tree.links.new(alpha, unused.inputs[0])
+    elif link in {'same', 'same_uv', 'wrapped'}:
+        second = tree.nodes.new('ShaderNodeTexImage')
+        second.image = tex.image
+        second.extension = 'CLIP' if link == 'wrapped' else tex.extension
+        if link == 'same_uv':
+            for image_node in (tex, second):
+                coord = tree.nodes.new('ShaderNodeTexCoord')
+                tree.links.new(coord.outputs['UV'], image_node.inputs['Vector'])
+        tree.links.new(second.outputs['Alpha'], shader.inputs['Alpha'])
+    elif link == 'zero':
+        fold = tree.nodes.new('ShaderNodeMath')
+        fold.operation = 'MULTIPLY'
+        fold.inputs[1].default_value = 0.
+        tree.links.new(alpha, fold.inputs[0])
+        # The AOV depends on the folded value without blocking the emitter.
+        aov = bpy.context.view_layer.aovs.add()
+        aov.name, aov.type = 'AlphaZero', 'VALUE'
+        node = tree.nodes.new('ShaderNodeOutputAOV')
+        node.aov_name = aov.name
+        tree.links.new(fold.outputs[0], node.inputs['Value'])
+    elif link == 'nested':
+        nested = bpy.data.node_groups.new('Measured Alpha AOV', 'ShaderNodeTree')
+        nested.interface.new_socket(name='Alpha', in_out='INPUT', socket_type='NodeSocketFloat')
+        entry = nested.nodes.new('NodeGroupInput')
+        aov = bpy.context.view_layer.aovs.add()
+        aov.name, aov.type = 'AlphaNested', 'VALUE'
+        node = nested.nodes.new('ShaderNodeOutputAOV')
+        node.aov_name = aov.name
+        nested.links.new(entry.outputs[0], node.inputs['Value'])
+        group = tree.nodes.new('ShaderNodeGroup')
+        group.node_tree = nested
+        tree.links.new(alpha, group.inputs['Alpha'])
+    loaded = _export(exporter, tmp_path).dict_to_scene()
+    si = loaded.ray_intersect(mi.Ray3f(mi.Point3f(.25, .4, 3), mi.Vector3f(0, 0, -1)))
+    assert si.is_valid()[0]
+    emitter = si.emitter(loaded)
+    si.uv = mi.Point2f(.5, .5)
+    if link in {'active', 'reroute', 'same', 'same_uv'}:
+        expected = dr.srgb_to_linear(mi.Color3f(1., 0., .25)) * (64. / 255.)
+    elif link == 'nested':
+        expected = dr.srgb_to_linear(mi.Color3f(1., 0., .25))
+    else:
+        expected = dr.srgb_to_linear(mi.Color3f(64., 0., 16.) / 255.)
+        if link == 'wrapped':
+            expected *= 64. / 255.
+    dr.assert_allclose(emitter.eval(si), expected, atol=2.e-6)
