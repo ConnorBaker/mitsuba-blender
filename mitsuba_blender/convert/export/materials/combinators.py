@@ -57,6 +57,14 @@ def _combine_emission(ctx, first, second, weight=None):
     if first is None and second is None:
         return None
     a, b = _radiance(first), _radiance(second)
+    # A smooth mesh presents a geometric frame to an area sample but a
+    # shading frame to a direct hit. Bind the per-corner normals once.
+    if (getattr(ctx, 'use_cycles_surface', False) and (first is None or second is None)
+            and isinstance(weight, dict) and weight.keys() == {'type', 'weight_type', 'blend'}
+            and weight['type'] == 'layer_weight' and weight['weight_type'] == 'FACING'
+            and (first or second)['radiance'].get('type') == 'rgb'):
+        from .layered_emission import facing_mask
+        return _emitter(ctx, facing_mask((first or second)['radiance'], weight, first is None))
     if not any(isinstance(x, dict) for x in (a, b, weight)):
         wa, wb = (1., 1.) if weight is None else (1. - weight, weight)
         radiance = [wa * x + wb * y for x, y in zip(a, b)]
