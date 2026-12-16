@@ -137,6 +137,19 @@ for uncoated dielectrics with full subsurface weight and a uniform medium.
 Principled **Thin Wall** and uncoated OpenPBR sheets split subsurface
 scattering between diffuse reflection and transmission without a volume.
 
+The paired CUDA RGB surface path also accepts **Random Walk Skin** on one
+static, directly placed, closed mesh owner in a vacuum. The Skin slot needs a
+direct Principled surface with full subsurface weight, zero specular IOR level,
+zero anisotropy, and constant radius, scale, and Skin IOR. Linked base color
+and bump fields are supported, and ordinary opaque slots remain separate.
+Mixed specular and Skin closures, layered materials, volumetric scenes,
+instanced or deforming owners, and spectral or polarized Skin exports produce
+strict diagnostics.
+
+On a 224 × 288 authored mixed-material panel at 1,024 samples, median warm
+Mitsuba wall time was about 1.95 s and Cycles OptiX including EXR output about
+0.55 s. This gate verifies transport fidelity and light-bounce controls.
+
 ## Volumes and procedural fields
 
 Volume Scatter and Volume Coefficients accept constant Henyey-Greenstein,
