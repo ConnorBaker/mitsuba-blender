@@ -45,3 +45,9 @@ def image_colorspace(image):
 def set_image_data(image):
     """Use the active OCIO config's data role, even if hidden in the UI."""
     image.colorspace_settings.is_data = True
+
+
+def supports_coincident_cycles_bump_taps(cycles):
+    """Whether the verified Cycles SVM nested-bump behavior applies."""
+    import bpy
+    return bpy.app.version == (5, 3, 1) and getattr(cycles, 'shading_system', None) is False

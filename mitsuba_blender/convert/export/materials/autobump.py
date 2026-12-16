@@ -6,6 +6,7 @@ from urllib.parse import quote
 import numpy as np
 
 from ... import ConversionError
+from ....compat import supports_coincident_cycles_bump_taps
 from ._resolve import NodeRef, eval_float, eval_vector, trace_source
 
 
@@ -74,11 +75,9 @@ def _coincident_inner_bump_taps(inputs, stack):
 
 def _displacement_height(ctx, inputs, stack, both):
     if not both and _coincident_inner_bump_taps(inputs, stack):
-        import bpy
         scene = getattr(getattr(ctx, 'deg', None), 'scene', None)
         cycles = getattr(scene, 'cycles', None)
-        if (bpy.app.version != (5, 3, 1) or
-                getattr(cycles, 'shading_system', None) is not False):
+        if not supports_coincident_cycles_bump_taps(cycles):
             raise ConversionError(
                 'Nested Bump in Displacement Height is only verified for Blender 5.3.1 '
                 'Cycles SVM; the OSL degenerate-differential case can differ.')
