@@ -131,7 +131,8 @@ class SceneConverter:
         This field checks the preview only. It never supplies a spectrum.
 
         For additive RGB emitters, replace values with primaries mapping r,
-        g and b to per-side spectra at unit linear drive and reference_strength.
+        g and b to per-side spectra at unit drive and reference_strength.
+        The additive channels use the scene's linear Rec.709 RGB basis.
         Link the same unmodified straight sRGB RGBA8 PNG to Emission Color
         and Alpha on an unlayered Principled BSDF using the mesh render UVs.
         The RGB graph supplies channel drive, Strength and alpha coverage.

@@ -8,10 +8,20 @@ from ctypes import c_float
 from numbers import Real
 
 import bpy
+from mathutils import Color
 
 from .. import ConversionError
 from ...compat import uses_nodes
 from .spectral_samples import FLOAT_MAX, irregular_spectrum, spectral_samples
+
+
+def _require_linear_rec709(name):
+    # The image fields decode sRGB into linear Rec.709, and the calibration
+    # is keyed to the scene's RGB axes. Blender exposes that matrix on Color.
+    axes = ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.))
+    if (not hasattr(Color, 'from_rec709_linear_to_scene_linear')
+            or any(tuple(Color(axis).from_rec709_linear_to_scene_linear()) != axis for axis in axes)):
+        raise ConversionError(f'{name}: measured RGB drive requires a linear Rec.709 scene space.')
 
 
 def _table(data):
@@ -247,6 +257,8 @@ def _strength(material, temperature=None, primaries=False, mix=None):
     surface = output.inputs['Surface'] if output else None
     link = surface.links[0] if surface and surface.is_linked else None
     node = link.from_node if link else None
+    if primaries:
+        _require_linear_rec709(material.name)
     settings = getattr(material.original, 'mitsuba', None)
     if (not link or not link.is_valid or link.is_muted or output.mute or node.mute
             or any(output.inputs[k].is_linked for k in ('Volume', 'Displacement'))

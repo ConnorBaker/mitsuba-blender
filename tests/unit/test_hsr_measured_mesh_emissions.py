@@ -352,6 +352,19 @@ def _primary_export(exporter, material, table, xml):
     return converter
 
 
+def test_primary_image_requires_linear_rec709(hsr_cuda_scene, tmp_path, mi_addon, monkeypatch):
+    class OtherBasis(tuple):
+        def from_rec709_linear_to_scene_linear(self):
+            return self[1], self[0], self[2]
+
+    exporter, scene = hsr_cuda_scene
+    material, _, _, _, table = _primary_image(scene, mi_addon, tmp_path)
+    measured = import_module(mi_addon + '.convert.export.measured_mesh_emissions')
+    monkeypatch.setattr(measured, 'Color', OtherBasis)
+    with pytest.raises(measured.ConversionError, match='linear Rec.709'):
+        _primary_export(exporter, material, table, tmp_path / 'mesh.xml')
+
+
 def test_measured_primary_image(hsr_cuda_scene, tmp_path, mi_addon):
     import drjit as dr
     import mitsuba as mi
