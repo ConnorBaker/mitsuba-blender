@@ -1,7 +1,7 @@
 from contextlib import contextmanager
 
 from . import export_context, plugin_bundle
-from ...convert.export import camera, hair, lights, media, mesh, placement_holdout, pointcloud, world
+from ...convert.export import camera, hair, lights, media, mesh, native_curves, placement_holdout, pointcloud, world
 from ...convert.export.region import RenderRegion
 from ...convert.export.integrator import convert_integrator
 from ...convert.export.motion import sample_motion
@@ -73,7 +73,7 @@ class SceneConverter:
                  use_pointcloud_spheres=False, use_cycles_rgb_phase_mean=False,
                  reconstruct_rgb_spectra=False, measured_media=None,
                  scene_units_per_meter=None, measured_sources=None, measured_reflectances=None,
-                 measured_mesh_emissions=None):
+                 measured_mesh_emissions=None, use_native_poly_curves=None):
         """Report known scene differences, optionally refusing them before conversion.
 
         Source-only callers can select the paired surface shader without
@@ -96,6 +96,10 @@ class SceneConverter:
 
         use_pointcloud_spheres enables static ordinary points with explicitly
         assigned smooth diffuse material on the paired CUDA renderer.
+
+        use_native_poly_curves controls packed export of static opaque POLY
+        strands with constant radius per strand. None enables this for paired
+        CUDA RGB Cycles exports.
 
         use_nested_absorption enables the experimental static RGB absorbing
         box path for Cycles scenes with box-filtered orthographic sensors.
@@ -161,6 +165,7 @@ class SceneConverter:
         self.use_nested_absorption = use_nested_absorption
         self.use_cycles_rgb_phase_mean = use_cycles_rgb_phase_mean
         self.use_pointcloud_spheres = use_pointcloud_spheres
+        self.use_native_poly_curves = use_native_poly_curves
         self.use_cycles_surface = use_cycles_surface
         self.final_meshes = final_meshes
         self.export_ctx = export_context.ExportContext()
@@ -267,6 +272,10 @@ class SceneConverter:
                                   else self.use_cycles_surface)
         ctx.use_cycles_ribbons = (ctx.use_cycles_surface if self.use_cycles_ribbons is None
                                   else self.use_cycles_ribbons)
+        native_poly_curves = self.use_native_poly_curves
+        if native_poly_curves is None and ctx.use_cycles_surface:
+            import mitsuba as mi
+            native_poly_curves = mi.variant() == 'cuda_ad_rgb' and b_scene.render.engine == 'CYCLES'
         override = layer.material_override
         if override is not None:
             ctx.material_override = override.evaluated_get(depsgraph)
@@ -367,9 +376,18 @@ class SceneConverter:
             if object_type == 'CURVES':
                 if (layer.use_strand and self._visible_geometry(depsgraph, object_instance, use_selection)
                         and self._native_curve_segments(depsgraph, evaluated_obj)):
+                    reason = 'Native POLY strand export is disabled.'
+                    if native_poly_curves:
+                        try:
+                            with ctx.bindings.object_scope(ctx, object_instance):
+                                native_curves.export_native_poly_curves(ctx, object_instance)
+                        except native_curves.UnsupportedNativeCurves as exc:
+                            reason = str(exc)
+                        else:
+                            continue
                     ctx.scene_loss('native_curves_omitted',
-                                   f'Native Curves object "{evaluated_obj.name_full}" is unsupported '
-                                   'and will be omitted.')
+                                   f'Native Curves object "{evaluated_obj.name_full}" will be omitted. '
+                                   f'{reason}')
                 continue
 
             if self._skip_instance(object_instance, use_selection):
