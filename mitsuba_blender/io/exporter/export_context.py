@@ -218,8 +218,15 @@ class ExportContext:
                 emitter.pop('cast_shadow')
                 emitter.pop('nee_only', None)
         self.shadowless_lights.clear()
+        if not self.cycles_lights:
+            return
+        scene = getattr(self.deg, 'scene_eval', None)
+        cycles = getattr(scene, 'cycles', None)
+        use_light_tree = getattr(cycles, 'use_light_tree', True)
         for visibility, lights in self.cycles_lights.items():
             shape = {'type': 'cycles_lights'}
+            if not use_light_tree:
+                shape['light_selection'] = 'uniform'
             if visibility != 'all':
                 shape['visibility'] = visibility
             profiles = OrderedDict()
