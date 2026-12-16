@@ -37,6 +37,61 @@ def _direction(ctx, socket, stack):
     }
 
 
+def _coincident_inner_bump_taps(inputs, stack):
+    """Recognize a pure Height expression over a collapsed scalar-noise Bump."""
+    if stack or any(inputs[key].is_linked for key in ('Normal', 'Midlevel', 'Scale')):
+        return False
+    bump, out, stack = trace_source(inputs['Height'], stack)
+    if not stack and bump is not None and bump.type == 'MATH':
+        if out.identifier != 'Value' or bump.operation != 'MULTIPLY':
+            return False
+        left, right = bump.inputs[:2]
+        if left.is_linked == right.is_linked:
+            return False
+        varying, constant = (left, right) if left.is_linked else (right, left)
+        # A normalized Normal converted to float is bounded. Keep headroom
+        # so the authored Float32 multiplication cannot produce an infinity.
+        if not abs(constant.default_value) <= np.finfo(np.float32).max / 2.:
+            return False
+        bump, out, stack = trace_source(varying, stack)
+    if (stack or bump is None or bump.type != 'BUMP' or out.identifier != 'Normal'
+            or any(socket.is_linked for socket in bump.inputs if socket.name != 'Height')):
+        return False
+    noise, out, stack = trace_source(bump.inputs['Height'], stack)
+    if (stack or noise is None or noise.type != 'TEX_NOISE' or out.identifier != 'Fac'
+            or noise.noise_dimensions != '3D' or noise.noise_type != 'FBM'
+            or any(socket.is_linked for socket in noise.inputs if socket.name != 'Vector')):
+        return False
+    coord, out, stack = trace_source(noise.inputs['Vector'], stack)
+    if not stack and coord is not None and coord.type == 'MAPPING':
+        if (out.identifier != 'Vector'
+                or any(socket.is_linked for socket in coord.inputs if socket.name != 'Vector')):
+            return False
+        coord, out, stack = trace_source(coord.inputs['Vector'], stack)
+    return (not stack and coord is not None and coord.type == 'TEX_COORD'
+            and out.identifier in ('Generated', 'UV'))
+
+
+def _displacement_height(ctx, inputs, stack, both):
+    if not both and _coincident_inner_bump_taps(inputs, stack):
+        import bpy
+        scene = getattr(getattr(ctx, 'deg', None), 'scene', None)
+        cycles = getattr(scene, 'cycles', None)
+        if (bpy.app.version != (5, 3, 1) or
+                getattr(cycles, 'shading_system', None) is not False):
+            raise ConversionError(
+                'Nested Bump in Displacement Height is only verified for Blender 5.3.1 '
+                'Cycles SVM; the OSL degenerate-differential case can differ.')
+        # Cycles refines the inner Bump first. Each outer displacement copy
+        # overwrites all three inner tap offsets, so their noise values match.
+        # The inner Bump then returns the same unoffset Normal in every outer
+        # tap. The optional scalar Math receives the same input in each tap.
+        # Preserve the automatic bump field, whose Height is differentiated,
+        # and leave the separate surface Bump's original taps intact.
+        return 0.
+    return eval_float(ctx, inputs['Height'], stack=stack)
+
+
 def _convert(ctx, socket, both):
     source, _, stack = trace_source(socket)
     if source is None or source.type != 'DISPLACEMENT':
@@ -60,7 +115,7 @@ def _convert(ctx, socket, both):
         raise ConversionError(f'Unsupported displacement space {source.space!r}.')
     result = {
         'type': 'bump', 'filter_width': .1, 'distance': 1., 'strength': 1.,
-        'height': eval_float(ctx, inputs['Height'], stack=stack),
+        'height': _displacement_height(ctx, inputs, stack, both),
         'midlevel': eval_float(ctx, inputs['Midlevel'], stack=stack),
         'displacement_scale': eval_float(ctx, inputs['Scale'], stack=stack),
         'displacement_space': source.space.lower(),
