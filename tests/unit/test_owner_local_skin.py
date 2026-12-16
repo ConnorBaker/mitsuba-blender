@@ -15,14 +15,19 @@ def test_skin_triangle_topology(mi_addon):
     faces = np.array([[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]])
     corners = p[faces].reshape(-1, 3)
     ctx = SimpleNamespace(axis_mat=Matrix.Identity(4))
-    mesh = SimpleNamespace(positions=corners, loop_vert=np.arange(len(corners)), uvs=None)
+    # Export may triangulate polygons by reordering the source corners.
+    order = np.roll(np.arange(len(corners)), 2)
+    tri_loops = np.argsort(order)
+    mesh = SimpleNamespace(positions=corners, loop_vert=order, uvs=None,
+                           topology=lambda _: (tri_loops, None))
     skin.check_geometry(ctx, mesh, Matrix.Identity(4), 'split tetrahedron')
 
-    mesh.loop_vert = np.arange(0, len(corners)-3)
+    mesh.topology = lambda _: (tri_loops[:-3], None)
     with pytest.raises(ExportLoss, match='closed, consistently oriented'):
         skin.check_geometry(ctx, mesh, Matrix.Identity(4), 'open tetrahedron')
 
-    mesh.loop_vert = np.arange(len(corners))
-    mesh.loop_vert[:3] = mesh.loop_vert[:3][::-1]
+    flipped = tri_loops.copy()
+    flipped[:3] = flipped[:3][::-1]
+    mesh.topology = lambda _: (flipped, None)
     with pytest.raises(ExportLoss, match='closed, consistently oriented'):
         skin.check_geometry(ctx, mesh, Matrix.Identity(4), 'flipped tetrahedron')

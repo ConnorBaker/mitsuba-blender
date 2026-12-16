@@ -60,7 +60,11 @@ def parameters(ctx, ref, material, visibility):
 
 def check_geometry(ctx, mesh_data, matrix, name):
     """Reject unmatched or degenerate triangle edges across material splits."""
-    indices = mesh_data.loop_vert.reshape(-1, 3)
+    corners, offsets = mesh_data.topology(None)
+    if offsets is not None:
+        unsupported(f'Skin owner "{name}" requires Blender triangulation.')
+    indices = mesh_data.loop_vert if corners is None else mesh_data.loop_vert[corners]
+    indices = indices.reshape(-1, 3)
     # Use positions rather than corner identities. Split normals, UV seams and
     # material slots may duplicate corners without opening the owner.
     world = np.asarray(ctx.axis_mat @ matrix, dtype=np.float32)
