@@ -30,8 +30,8 @@ def _inverse(matrix):
     return inverse * (np.float32(1.) / _dot(x, row))
 
 
-def cycles_luminance():
-    """Return the three coefficients of the Cycles color-to-float node."""
+def cycles_xyz_to_rgb():
+    """Derive Cycles' D65 XYZ to working RGB transform from active OCIO."""
     import bpy
     import OpenImageIO as oiio
 
@@ -51,8 +51,12 @@ def cycles_luminance():
     to_aces = _inverse(np.array([[.938280, -.004451, .016628],
                                  [.337369, .729522, -.066890],
                                  [.001174, -.003711, 1.091595]], np.float32))
-    xyz_to_rgb = np.array([[_dot(row, col) for col in to_aces.T] for row in to_rgb])
-    y = _inverse(xyz_to_rgb)[1]
+    return np.array([[_dot(row, col) for col in to_aces.T] for row in to_rgb])
+
+
+def cycles_luminance():
+    """Return the three coefficients of the Cycles color-to-float node."""
+    y = _inverse(cycles_xyz_to_rgb())[1]
     if not np.isfinite(y).all() or not (y > 0.).all():
         raise ValueError('Invalid scene-linear luminance coefficients.')
     return tuple(float(v) for v in y)

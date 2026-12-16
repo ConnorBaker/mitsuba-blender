@@ -166,6 +166,21 @@ def _convert_sides(export_ctx, b_mat, ref):
         back = convert_shader_node(export_ctx, ref)
     finally:
         export_ctx.backfacing = None
+    # A white null front and a black emissive back can share the same
+    # geometric Backfacing predicate in their mask and directional radiance.
+    emitter = back['emitter']
+    if (front == {'bsdf': {'type': 'null'}, 'emitter': None} and emitter
+            and emitter.keys() == {'type', 'radiance', 'twosided'} and emitter['type'] == 'area'
+            and emitter['twosided'] and export_ctx.use_cycles_surface):
+        from .combinators import DEFAULT_BSDF, _combine_emission
+        from .fields import geometry
+        if back['bsdf'] == DEFAULT_BSDF:
+            backfacing = geometry(export_ctx, 'Backfacing')
+            return {
+                'bsdf': {'type': 'mask', 'opacity': backfacing, 'bsdf': back['bsdf']},
+                'emitter': _combine_emission(export_ctx, None, emitter, backfacing),
+            }
+
     if front['emitter'] != back['emitter']:
         export_ctx.scene_loss('two_sided_emission',
             f'Material "{b_mat.name}": the emission differs '
