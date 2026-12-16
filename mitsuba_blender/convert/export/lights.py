@@ -585,9 +585,13 @@ def convert_light(export_ctx, b_light, matrix_world=None):
     if falloff:
         endpoint = emitter['emitter'] if lambertian_area else emitter
         endpoint['distance_exponent'], endpoint['distance_smooth'] = falloff[0]
+    cycles = getattr(data, 'cycles', None)
+    max_nee_bounces = getattr(cycles, 'max_bounces', 1024)
+    if max_nee_bounces < 1024:
+        endpoint = emitter.get('emitter', emitter)
+        export_ctx.apply_light_bounce_limit(endpoint, data.name, max_nee_bounces)
     if not getattr(data, 'use_shadow', True):
         area_emitter = emitter.get('emitter') if data.type == 'AREA' else None
-        cycles = getattr(data, 'cycles', None)
         nee_only = not getattr(cycles, 'use_multiple_importance_sampling', True)
         export_ctx.apply_light_shadow_setting(area_emitter, data.name, nee_only)
 

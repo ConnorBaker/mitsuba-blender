@@ -306,7 +306,7 @@ def register(mi, dr):
 
     class CyclesLights(mi.Shape):
         def __init__(self, props):
-            records, frames, distance_terms = [], [], []
+            records, frames, distance_terms, bounce_limits = [], [], [], []
             i = 0
             while f'p{i}' in props:
                 records.append(read_light(props, i))
@@ -316,12 +316,17 @@ def register(mi, dr):
                 if exponent not in (0, 1, 2) or not math.isfinite(smooth) or smooth < 0.0:
                     raise ValueError(f'cycles_lights: invalid distance falloff for light {i}')
                 distance_terms.append((exponent, smooth))
+                limit = props.get(f'max_nee_bounces{i}', -1)
+                if not isinstance(limit, int) or not -1 <= limit <= 0x7fffffff:
+                    raise ValueError(f'cycles_lights: invalid next-event bounce limit for light {i}')
+                bounce_limits.append(limit)
                 i += 1
             if i == 0:
                 raise RuntimeError('cycles_lights: no light given (the '
                                    'properties p0, r0, .. are missing)')
 
             use_distance_terms = any(exponent or smooth for exponent, smooth in distance_terms)
+            use_bounce_limits = any(limit >= 0 for limit in bounce_limits)
             if 'emitter' not in props:
                 # The scene picks emitters by their sampling weight, so the
                 # shape should be picked as often as its lights would be
@@ -329,7 +334,10 @@ def register(mi, dr):
                 props['emitter'] = mi.load_dict({
                     'type': 'cycles_lights_emitter', 'sampling_weight': i,
                     'distance_falloff': use_distance_terms,
+                    'has_nee_bounce_limits': use_bounce_limits,
                 })
+            elif use_bounce_limits:
+                raise ValueError('cycles_lights: next-event bounce limits require the default emitter')
             elif use_distance_terms:
                 raise ValueError('cycles_lights: distance falloff requires the default emitter')
             if 'bsdf' not in props:
@@ -353,6 +361,11 @@ def register(mi, dr):
             order, nodes = build_tree(data, leaf_size)
             data = data[order]
             frames = np.array(frames, dtype=np.float32)[order]
+            self.nee_bounce_limits = None
+            if use_bounce_limits:
+                limits = np.array([limit if limit >= 0 else 0xffffffff
+                                   for limit in bounce_limits], dtype=np.uint32)[order]
+                self.nee_bounce_limits = limits if scalar else mi.UInt32(limits)
             self.distance_terms = None
             if use_distance_terms:
                 terms = np.array(distance_terms, dtype=np.float32)[order].ravel()
@@ -698,10 +711,16 @@ def register(mi, dr):
 
         # Sampling
 
-        def sample_direction(self, it, sample, active=True):
-            # Choose a light, then a point uniformly on the disk of that
-            # light facing the reference point
+        def sample_direction(self, it, sample, active=True, bounce=None):
+            # Keep the original selection probability when a lamp's
+            # next-event budget is exhausted.
             k, pmf, sx = self._select(it.p, sample.x, active)
+            if bounce is not None and self.nee_bounce_limits is not None:
+                if scalar:
+                    if bounce > self.nee_bounce_limits[k]:
+                        return zeros(mi.DirectionSample3f)
+                else:
+                    active &= bounce <= dr.gather(mi.UInt32, self.nee_bounce_limits, k, active)
             rec = self._load(k, active)
             c = self._center(rec)
             r = rec[3]
@@ -767,6 +786,8 @@ def register(mi, dr):
             self.m_flags = int(mi.EmitterFlags.Surface)
             if props.get('distance_falloff', False):
                 self.m_flags |= int(mi.EmitterFlags.DistanceFalloff)
+            if props.get('has_nee_bounce_limits', False):
+                self.m_flags |= int(mi.EmitterFlags.NeeBounceLimit)
 
         def eval(self, si, active=True):
             # The direction from the light to the receiver is the one the
@@ -775,13 +796,19 @@ def register(mi, dr):
                 si.prim_index, si.to_world(si.wi), si.t, active, si.wavelengths)
 
         def sample_direction(self, it, sample, active=True):
+            return self._sample_direction(it, sample, active, None)
+
+        def sample_direction_at_bounce(self, it, sample, bounce, active=True):
+            return self._sample_direction(it, sample, active, bounce)
+
+        def _sample_direction(self, it, sample, active, bounce):
             shape = self.get_shape()
-            ds = shape.sample_direction(it, sample, active)
+            ds = shape.sample_direction(it, sample, active, bounce)
             active = active & (ds.pdf > 0.0)
             spec = shape.emission(mi.UInt32(ds.uv.x), -ds.d, ds.dist, active,
                                   it.wavelengths)
             ds.emitter = emitter_ptr(self)
-            return ds, dr.select(active, spec / ds.pdf, 0.0)
+            return ds, dr.select(active, spec / dr.select(active, ds.pdf, 1.0), 0.0)
 
         def pdf_direction(self, it, ds, active=True):
             return self.get_shape().pdf_direction(it, ds, active)

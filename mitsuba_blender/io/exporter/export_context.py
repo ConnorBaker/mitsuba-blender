@@ -81,6 +81,7 @@ class ExportContext:
         # class becomes one cycles_lights shape (see finalize_lights)
         self.cycles_lights = OrderedDict()
         self.shadowless_lights = []  # (area emitter, light name) to recheck after media export
+        self.bounce_limited_lights = []
         # Parsed IES profiles by source file or text block, None for
         # profiles that failed to load (see convert.export.lights)
         self.ies_profiles = {}
@@ -119,6 +120,7 @@ class ExportContext:
             self.bump_templates.clear()
             self.cycles_lights.clear()
             self.shadowless_lights.clear()
+            self.bounce_limited_lights.clear()
             self.ies_profiles.clear()
             self.__dict__.pop('exported_images', None)
             self.material_override = None
@@ -205,6 +207,16 @@ class ExportContext:
             emitter['nee_only'] = True
         self.shadowless_lights.append((emitter, name))
 
+    def apply_light_bounce_limit(self, emitter, name, max_bounces):
+        import mitsuba as mi
+        if not hasattr(mi.EmitterFlags, 'NeeBounceLimit'):
+            self.scene_loss('light_bounce_limit',
+                            f'Light "{name}" has a Cycles bounce limit, which this '
+                            'Mitsuba build cannot preserve.')
+            return
+        emitter['max_nee_bounces'] = max_bounces
+        self.bounce_limited_lights.append((emitter, name))
+
     def finalize_lights(self):
         '''Add the queued lights to the scene dict as one cycles_lights
         shape per visibility class, numbering their properties. Lights of
@@ -217,7 +229,12 @@ class ExportContext:
                                 f'the final integrator {integrator!r} cannot preserve the setting.')
                 emitter.pop('cast_shadow')
                 emitter.pop('nee_only', None)
+            for emitter, name in self.bounce_limited_lights:
+                self.scene_loss('light_bounce_limit', f'Light "{name}" has a Cycles bounce limit, '
+                                f'which the final integrator {integrator!r} cannot preserve.')
+                emitter.pop('max_nee_bounces')
         self.shadowless_lights.clear()
+        self.bounce_limited_lights.clear()
         if not self.cycles_lights:
             return
         scene = getattr(self.deg, 'scene_eval', None)
@@ -232,7 +249,7 @@ class ExportContext:
             profiles = OrderedDict()
             for i, light in enumerate(lights):
                 for key in ('p', 'r', 'power', 'dir', 'angle', 'blend',
-                            'frame', 'distance_exponent', 'distance_smooth'):
+                            'frame', 'distance_exponent', 'distance_smooth', 'max_nee_bounces'):
                     if key in light:
                         shape[f'{key}{i}'] = light[key]
                 if 'ies' in light:
