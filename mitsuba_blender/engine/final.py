@@ -5,6 +5,7 @@ import bpy
 import numpy as np
 import mitsuba as mi
 from ..io.exporter import SceneConverter
+from . import frozen
 
 
 def _make_progress_appender():
@@ -43,10 +44,16 @@ def run_render(integrator, scene, sensor, test_break, update_progress,
     logger.add_appender(appender)
 
     errors = []
+    stopped = threading.Event()
 
     def work():
         try:
-            integrator.render(scene, sensor)
+            plan = frozen.plan(integrator, sensor)
+            if plan is None:
+                integrator.render(scene, sensor)
+            else:
+                frozen.render(integrator, scene, sensor, *plan, stopped,
+                              lambda fraction: setattr(appender, 'fraction', fraction))
         except Exception as e:
             errors.append(e)
 
@@ -57,11 +64,13 @@ def run_render(integrator, scene, sensor, test_break, update_progress,
         while worker.is_alive():
             worker.join(poll_interval)
             if not canceled and test_break():
+                stopped.set()
                 integrator.cancel()
                 canceled = True
             update_progress(appender.fraction)
     finally:
         if worker.is_alive():
+            stopped.set()
             integrator.cancel()
         worker.join()
         logger.remove_appender(appender)
