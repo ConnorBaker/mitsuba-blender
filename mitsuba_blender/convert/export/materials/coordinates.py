@@ -172,7 +172,7 @@ def attach_coordinates(ctx, mesh, data, parts, *, displaced=False):
     return result
 
 
-def emitter_coordinates(emitter, to_world):
+def emitter_coordinates(emitter, to_world, data=None):
     """Replace local attribute reads in an emitter with an affine position map."""
     if '_texspace' not in emitter:
         return emitter
@@ -182,6 +182,19 @@ def emitter_coordinates(emitter, to_world):
     def replace(value):
         if not isinstance(value, dict):
             return value
+        # A linear gradient only reads X. Avoid inverting a world transform
+        # before a high-frequency repeat when all render corners prove that
+        # Generated X is exactly U or its complement.
+        if (data is not None and data.uvs is not None and value.get('type') == 'gradient'
+                and value.get('gradient_type') == 'LINEAR'
+                and value.get('vector') == local_coordinate(generated=True)):
+            from .textures import _math
+            x = data.positions[data.loop_vert, 0] * scale[0] + offset[0]
+            u = data.uvs[:, 0]
+            if np.array_equal(x, u):
+                return {**value, 'vector': {'type': 'blender_uv'}}
+            if np.array_equal(x, 1. - u):
+                return {**value, 'vector': _math('1.0 - in[0]', {'type': 'blender_uv'})}
         if value.get('type') == 'texture_coordinate' and value['channel'] == 'Generated':
             if value['generated_attribute'] == _OBJECT:
                 return {'type': 'texture_coordinate', 'channel': 'Object', 'to_object': to_local}

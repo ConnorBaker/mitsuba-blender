@@ -352,6 +352,19 @@ def _primary_export(exporter, material, table, xml):
     return converter
 
 
+def test_primary_image_requires_linear_rec709(hsr_cuda_scene, tmp_path, mi_addon, monkeypatch):
+    class OtherBasis(tuple):
+        def from_rec709_linear_to_scene_linear(self):
+            return self[1], self[0], self[2]
+
+    exporter, scene = hsr_cuda_scene
+    material, _, _, _, table = _primary_image(scene, mi_addon, tmp_path)
+    measured = import_module(mi_addon + '.convert.export.measured_mesh_emissions')
+    monkeypatch.setattr(measured, 'Color', OtherBasis)
+    with pytest.raises(measured.ConversionError, match='linear Rec.709'):
+        _primary_export(exporter, material, table, tmp_path / 'mesh.xml')
+
+
 def test_measured_primary_image(hsr_cuda_scene, tmp_path, mi_addon):
     import drjit as dr
     import mitsuba as mi
@@ -571,3 +584,132 @@ def test_measured_forward_rays(hsr_cuda_scene, tmp_path, mi_addon, source, width
                     np.testing.assert_allclose(radiance, expected, rtol=5.e-4)
     finally:
         mi.set_variant('cuda_ad_rgb')
+
+
+def _display_mesh(scene, addon, folder, arm):
+    import mitsuba as mi
+
+    owner, source, mesh = _mesh(scene, addon)
+    uv = mesh.uv_layers.new(name='Display')
+    for corner in uv.uv:
+        corner.vector = (.5, .5)
+    path = folder / 'drive.png'
+    mi.Bitmap(np.array([[[255, 0, 0], [0, 255, 128]]], np.uint8)).write(str(path))
+    tree = owner.node_tree
+    image = tree.nodes.new('ShaderNodeTexImage')
+    image.image = bpy.data.images.load(str(path))
+    gradient = tree.nodes.new('ShaderNodeTexGradient')
+    ramp = tree.nodes.new('ShaderNodeValToRGB')
+    ramp.color_ramp.interpolation = 'CONSTANT'
+    for e in ramp.color_ramp.elements:
+        e.color = (1., .5, .25, 1.)
+    tree.links.new(gradient.outputs['Color'], ramp.inputs[0])
+    multiply = tree.nodes.new('ShaderNodeMix')
+    multiply.data_type = 'RGBA'
+    multiply.blend_type = 'MULTIPLY'
+    factor, a, b = [s for s in multiply.inputs if s.enabled]
+    factor.default_value = 1.
+    tree.links.new(ramp.outputs['Color'], a)
+    tree.links.new(image.outputs['Color'], b)
+    tree.links.new(next(s for s in multiply.outputs if s.enabled), source.inputs['Color'])
+    mix = tree.nodes.new('ShaderNodeMixShader')
+    mix.inputs[0].default_value = .25
+    tree.links.new(source.outputs[0], mix.inputs[arm])
+    other = tree.nodes.new('ShaderNodeBsdfDiffuse')
+    tree.links.new(other.outputs[0], mix.inputs[3 - arm])
+    tree.links.new(mix.outputs[0], tree.get_output_node('CYCLES').inputs['Surface'])
+    table = {'quantity': 'radiance', 'reference_strength': .1, 'wavelengths_nm': _WAVELENGTHS,
+             'mix_input': arm,
+             'primaries': {'r': [1., 0., 0., .1], 'g': [0., 1., 0., .4], 'b': [0., 0., 1., .9]}}
+    return owner, table, ramp, image, mix, multiply
+
+
+@pytest.mark.parametrize('arm', [1, 2])
+def test_additive_display(hsr_cuda_scene, tmp_path, mi_addon, arm):
+    import drjit as dr
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    owner, table, ramp, *_ = _display_mesh(scene, mi_addon, tmp_path, arm)
+    xml = tmp_path / 'display.xml'
+    converter = _primary_export(exporter, owner, table, xml)
+    converter.dict_to_xml(str(xml))
+    # Encoded bytes interpolate before decoding. Linear filtering of
+    # decoded RGB would instead give .5, .5, .108 in this fixture.
+    # Use the actual normalized CUDA fetch as the input to the analytic
+    # transfer curve. A nominal .5 can round to 32768/65535.
+    raw = mi.load_dict({'type': 'bitmap', 'filename': str(tmp_path / 'drive.png'), 'raw': True})
+    si = dr.zeros(mi.SurfaceInteraction3f)
+    si.uv = mi.Point2f(.5, .5)
+    encoded = np.asarray(raw.eval_3(si)).reshape(-1)
+    np.testing.assert_allclose(encoded, [.5, .5, 64. / 255.], atol=1. / 65535.)
+    rgb = ((encoded.astype(float) + .055) / 1.055) ** 2.4
+    expected = (rgb * [1., .5, .25]) @ np.array(list(table['primaries'].values()))
+    expected *= 2. * (.75 if arm == 1 else .25)
+    mi.set_variant('cuda_ad_spectral')
+    try:
+        loaded = mi.load_file(str(xml))
+        objects = loaded.emitters()
+        assert len(objects) == 4
+        for emitter in objects:
+            it = dr.zeros(mi.Interaction3f)
+            it.p = mi.Point3f(0., 0., 2.)
+            it.wavelengths = mi.Spectrum(*_WAVELENGTHS)
+            ds, weight = emitter.sample_direction(it, [.32, .47])
+            for value in (weight * ds.pdf, emitter.eval_direction(it, ds)):
+                np.testing.assert_allclose(np.asarray(value).reshape(-1), expected, atol=1.e-5)
+    finally:
+        mi.set_variant('cuda_ad_rgb')
+    ramp.color_ramp.elements[0].position = .25
+    with pytest.raises(ValueError, match='Repeat scene_to_dict'):
+        converter.scene_dict()
+
+
+@pytest.mark.parametrize('case', ['factor', 'arm', 'range', 'mix', 'image', 'mapped', 'muted'])
+def test_display_guards(hsr_cuda_scene, tmp_path, mi_addon, case):
+    exporter, scene = hsr_cuda_scene
+    owner, table, ramp, image, mix, multiply = _display_mesh(scene, mi_addon, tmp_path, 1)
+    if case == 'factor':
+        mix.inputs[0].default_value = 1.
+    elif case == 'arm':
+        table['mix_input'] = 2
+    elif case == 'range':
+        ramp.color_ramp.elements[0].color = (1.1, 0., 0., 1.)
+    elif case == 'mix':
+        multiply.blend_type = 'ADD'
+    elif case == 'image':
+        image.image.colorspace_settings.is_data = True
+    elif case == 'mapped':
+        coord = owner.node_tree.nodes.new('ShaderNodeTexCoord')
+        owner.node_tree.links.new(coord.outputs['UV'], image.inputs['Vector'])
+    else:
+        ramp.mute = True
+    with pytest.raises(import_module(mi_addon + '.convert').ConversionError):
+        _primary_export(exporter, owner, table, tmp_path / 'display.xml')
+
+
+@pytest.mark.parametrize('case', ['same', 'opposite', 'near', 'nonlinear'])
+def test_generated_linear_screen_axis(hsr_cuda_scene, mi_addon, case):
+    from types import SimpleNamespace
+    import mitsuba as mi
+
+    coords = import_module(mi_addon + '.convert.export.materials.coordinates')
+    x = np.array([0., 1., 1., 0.], np.float32)
+    u = x.copy() if case == 'same' else 1. - x
+    if case == 'near':
+        u[0] = np.nextafter(u[0], np.float32(0.))
+    data = SimpleNamespace(
+        positions=np.column_stack([2. * x - 1., x, x]),
+        uvs=np.column_stack([u, x]),
+        loop_vert=np.arange(len(x)),
+    )
+    source = {'type': 'gradient', 'gradient_type': 'QUADRATIC' if case == 'nonlinear' else 'LINEAR',
+              'vector': coords.local_coordinate(generated=True)}
+    emitter = {'_texspace': (np.full(3, .5), np.full(3, .5)), 'radiance': source}
+    field = coords.emitter_coordinates(emitter, mi.ScalarTransform4f(), data)['radiance']['vector']
+    if case == 'same':
+        assert field == {'type': 'blender_uv'}
+    elif case == 'opposite':
+        assert field == {'type': 'math', 'in0': {'type': 'blender_uv'}, 'expr': '1.0 - in[0]'}
+    else:
+        assert field['type'] == 'math' and field['in0']['channel'] == 'Object'

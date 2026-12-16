@@ -131,10 +131,15 @@ class SceneConverter:
         This field checks the preview only. It never supplies a spectrum.
 
         For additive RGB emitters, replace values with primaries mapping r,
-        g and b to per-side spectra at unit linear drive and reference_strength.
+        g and b to per-side spectra at unit drive and reference_strength.
+        The additive channels use the scene's linear Rec.709 RGB basis.
         Link the same unmodified straight sRGB RGBA8 PNG to Emission Color
         and Alpha on an unlayered Principled BSDF using the mesh render UVs.
         The RGB graph supplies channel drive, Strength and alpha coverage.
+        For a display behind a constant Mix Shader, also select its Emission
+        socket using mix_input. Use one opaque sRGB image on render UVs,
+        optionally multiplied by bounded static ColorRamp masks. These
+        primaries describe additive RGB drive before the shader mix.
         For a Mix Shader with static Layer Weight Facing, set mix_input to
         the Emission socket (1 or 2) and supply the unmasked emitter's
         values at reference_strength. The other socket must be nonemissive.

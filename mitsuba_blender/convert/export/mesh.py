@@ -728,6 +728,9 @@ class GeometryExporter:
         # Assign the measured slot token only after those copies.
         for i, material in calibrated.items():
             name, bsdf_id, emitter, part_visibility, prim_mask = parts[i]
+            if emitter and '_texspace' in emitter:
+                from .materials.coordinates import emitter_coordinates
+                emitter = emitter_coordinates(emitter, export_ctx.transform_matrix(matrix), mesh_data)
             emitter = emissions.placement(
                 material, emitter, b_object, matrix, export_ctx.bindings.obj['Moving'],
                 images=getattr(export_ctx, 'exported_images', None), uvs=mesh_data.uvs)
