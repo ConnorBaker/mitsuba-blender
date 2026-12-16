@@ -1526,6 +1526,8 @@ def convert_environment_texture(export_ctx, ref):
         raise ConversionError(f'projection {node.projection} of environment '
                               f'texture node "{node.name}" is not supported')
     params = {'type': 'envmap'}
+    if node.interpolation == 'Linear':
+        params['latitude_texel_centers'] = True
     params['filename'], _ = export_image(export_ctx, image)
 
     colorspace = image_colorspace(image)

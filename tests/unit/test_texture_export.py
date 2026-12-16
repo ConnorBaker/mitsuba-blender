@@ -605,11 +605,16 @@ def make_environment_node(tmp_path=None):
     return node
 
 
+@pytest.mark.parametrize('interpolation', ['Linear', 'Closest'])
 def test_environment_texture_file(fresh_scene, export_ctx, textures,
-                                  tmp_path, ref):
+                                  tmp_path, ref, interpolation):
     node = make_environment_node(tmp_path)
+    node.interpolation = interpolation
     params = textures.convert_environment_texture(export_ctx, ref(node))
-    assert params == {'type': 'envmap', 'filename': 'textures/env.png'}
+    expected = {'type': 'envmap', 'filename': 'textures/env.png'}
+    if interpolation == 'Linear':
+        expected['latitude_texel_centers'] = True
+    assert params == expected
     assert (tmp_path / 'textures' / 'env.png').exists()
 
 
