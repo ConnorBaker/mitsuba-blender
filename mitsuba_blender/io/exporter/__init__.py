@@ -403,6 +403,10 @@ class SceneConverter:
             elif object_type == 'VOLUME':
                 # Camera endpoints are known in the second pass.
                 pass
+            elif object_type == 'CURVE':
+                # Leave the spline path alone. The render graph yields
+                # its realized surfaces as separate MESH components.
+                continue
             else:
                 self.export_ctx.log("Object: %s of type '%s' is not supported!" % (evaluated_obj.name_full, object_type), 'WARN')
 
