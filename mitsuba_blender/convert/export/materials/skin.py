@@ -28,7 +28,7 @@ def parameters(ctx, ref, material, visibility):
                      'Skin surface in the CUDA RGB export.')
     constants = {
         'Subsurface Weight': 1., 'Subsurface Anisotropy': 0., 'Thin Wall': 0.,
-        'Metallic': 0., 'Specular IOR Level': 0., 'Transmission Weight': 0.,
+        'Metallic': 0., 'Transmission Weight': 0.,
         'Coat Weight': 0., 'Sheen Weight': 0., 'Alpha': 1., 'Thin Film Thickness': 0.,
     }
     for name, value in constants.items():
@@ -36,6 +36,11 @@ def parameters(ctx, ref, material, visibility):
         if socket.is_linked or socket.default_value != value:
             unsupported(f'Material "{material.name}" requires constant {name}={value} '
                          'for full-weight, unlayered owner-local Skin.')
+    specular = inputs['Specular IOR Level']
+    if specular.is_linked or specular.default_value not in (0., .5):
+        unsupported(f'Material "{material.name}" needs constant zero or default '
+                     'Specular IOR Level for owner-local Skin.')
+    mixed_specular = specular.default_value == .5
     output = material.node_tree.get_output_node('CYCLES')
     if any(output.inputs[name].is_linked for name in ('Volume', 'Displacement', 'Thickness')):
         unsupported(f'Material "{material.name}" combines Skin with volume, '
@@ -55,7 +60,19 @@ def parameters(ctx, ref, material, visibility):
             not mi.load_dict({'type': 'path'}).supports_owner_local_skin()):
         unsupported(f'Material "{material.name}" requires the paired CUDA RGB '
                      'renderer with owner-local Skin support.')
-    return {'radius': mi.ScalarVector3f(*radius), 'scale': scale, 'ior': ior}
+    if mixed_specular:
+        if not hasattr(mi.BSDF, 'skin_mixture'):
+            unsupported(f'Material "{material.name}" requires the paired renderer '
+                         'with the Skin specular layer.')
+        import bpy
+        cycles = getattr(bpy.context.scene, 'cycles', None)
+        if cycles is not None and not cycles.caustics_reflective:
+            unsupported(f'Material "{material.name}" needs reflective caustics for '
+                         'the paired Skin specular layer.')
+    fields = {'radius': mi.ScalarVector3f(*radius), 'scale': scale, 'ior': ior}
+    if mixed_specular:
+        fields['skin_specular_layer'] = True
+    return fields
 
 
 def opaque_boundary(ctx, bsdf):
@@ -113,18 +130,32 @@ def check_geometry(ctx, mesh_data, matrix, name):
 
 def bind(ctx, name, fields, bsdf_id):
     path = ctx.medium_integrator
-    if (path['type'] != 'path' or ctx.volumes_enabled or
-            ctx.material_override is not None or ctx.skin_owner is not None):
-        unsupported(f'Skin owner "{name}" requires one static owner in a vacuum surface path.')
+    if path['type'] != 'path' or ctx.volumes_enabled or ctx.material_override is not None:
+        unsupported(f'Skin owner "{name}" requires a static mesh in a vacuum surface path.')
     bsdf = ctx.data_get(bsdf_id)
     if bsdf is None or bsdf['type'] != 'blender_principled':
         unsupported(f'Skin owner "{name}" requires an unwrapped Principled surface.')
-    path.update(fields, skin_owner=ctx.create_ref(f'mesh-{name}'),
-                entry_color=deepcopy(bsdf['base_color']),
-                bump_map_correction=bsdf['bump_map_correction'])
+    entry = dict(fields, skin_owner=ctx.create_ref(f'mesh-{name}'),
+                 entry_color=deepcopy(bsdf['base_color']),
+                 bump_map_correction=bsdf['bump_map_correction'])
     if 'normalmap' in bsdf:
-        path['normal'] = deepcopy(bsdf['normalmap'])
-    ctx.skin_owner = name
+        entry['normal'] = deepcopy(bsdf['normalmap'])
+
+    if ctx.skin_owner is not None:
+        import mitsuba as mi
+
+        if (not hasattr(mi.Integrator, 'supports_multiple_skin_owners') or
+                not mi.load_dict({'type': 'path'}).supports_multiple_skin_owners()):
+            unsupported(f'Skin owner "{name}" needs a renderer supporting multiple static owners.')
+        index = path.get('skin_owner_count', 1)
+        path.update((f'{key}_{index}', value) for key, value in entry.items())
+        path['skin_owner_count'] = index + 1
+    else:
+        path.update(entry)
+        ctx.skin_owner = name
+
+    if fields.get('skin_specular_layer'):
+        bsdf['owner_local_skin_layer'] = True
 
 
 def finish(ctx):
