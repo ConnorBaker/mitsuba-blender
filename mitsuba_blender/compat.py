@@ -6,17 +6,23 @@ here, with a fallback for the oldest supported release (4.2 LTS).
 '''
 
 
+def _has_node_switch(data):
+    # Materials and worlds always use nodes from 5.0. Lights followed
+    # in 5.1. Even reading the obsolete switch now emits a warning.
+    import bpy
+    return bpy.app.version < (5, 0, 0) or (
+        bpy.app.version < (5, 1, 0) and isinstance(data, bpy.types.Light))
+
+
 def uses_nodes(data):
-    '''Whether a material, world or light shades with its node tree. use_nodes is
-    deprecated in Blender 5.0 (reads are always True, writes do nothing)
-    and slated for removal in 6.0, where node trees are always present.'''
-    return getattr(data, 'use_nodes', True) and data.node_tree is not None
+    """Whether a material, world or light shades with its node tree."""
+    return data.node_tree is not None and (
+        not _has_node_switch(data) or getattr(data, 'use_nodes', True))
 
 
 def ensure_node_tree(data):
-    '''Enable node-based shading on a material or world and return its
-    node tree.'''
-    if hasattr(data, 'use_nodes'):
+    """Enable node-based shading where optional and return its tree."""
+    if _has_node_switch(data):
         data.use_nodes = True
     return data.node_tree
 

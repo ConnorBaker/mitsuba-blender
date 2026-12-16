@@ -76,6 +76,17 @@ def test_the_nodeless_stub_really_selects_that_branch(compat):
     assert compat.uses_nodes(bpy.data.materials['Material'])
 
 
+def test_node_access_avoids_deprecated_switches(compat, fresh_scene):
+    import warnings
+
+    # Older lights can still start with their node tree switched off.
+    for owner in (bpy.data.materials['Material'], fresh_scene.world, bpy.data.lights['Light']):
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', DeprecationWarning)
+            assert compat.ensure_node_tree(owner) is not None
+            assert compat.uses_nodes(owner)
+
+
 def test_non_node_material_is_twosided(materials, fresh_scene, export_ctx):
     """Blender shades such a material on BOTH faces; Mitsuba's `diffuse` is
     one-sided and returns black on a backface."""
