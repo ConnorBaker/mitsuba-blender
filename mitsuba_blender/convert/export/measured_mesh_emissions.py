@@ -21,7 +21,7 @@ def _table(data):
             or not keys <= data.keys()):
         raise ConversionError('Mesh emission requires spectral radiance and its reference_strength.')
     mix = data.get('mix_input')
-    if 'mix_input' in data and (type(mix) is not int or mix not in (1, 2) or 'primaries' in data):
+    if 'mix_input' in data and (type(mix) is not int or mix not in (1, 2)):
         raise ConversionError('Measured mix_input requires Emission on socket 1 or 2.')
     reference = data['reference_strength']
     if (type(reference) not in (float, int)
@@ -61,6 +61,13 @@ def _signature(material, data):
     return material.name, table, _strength(material, table[3], len(table[1]) == 3, table[4])
 
 
+def _static_image(image, name):
+    if (image.is_dirty or image.library or image.override_library or getattr(image, 'animation_data', None)
+            or not (image.has_data if image.packed_file
+                    else Path(bpy.path.abspath(image.filepath_raw)).is_file())):
+        raise ConversionError(f'{name}: expected a static local image with its own file or packed data.')
+
+
 def _image_drive(inputs, binding, name):
     from .materials.textures import uses_straight_srgb
     links = [inputs[k].links for k in ('Emission Color', 'Alpha')]
@@ -74,10 +81,7 @@ def _image_drive(inputs, binding, name):
             or tex.interpolation not in {'Closest', 'Linear'} or not uses_straight_srgb(tex)):
         raise ConversionError(f'{name}: expected a direct straight-alpha sRGB RGBA8 PNG on the render UVs.')
     image = tex.image.original
-    if (image.is_dirty or image.library or image.override_library or getattr(image, 'animation_data', None)
-            or not (image.has_data if image.packed_file
-                    else Path(bpy.path.abspath(image.filepath_raw)).is_file())):
-        raise ConversionError(f'{name}: expected a static local image with its own file or packed data.')
+    _static_image(image, name)
     strength = inputs['Emission Strength']
     if (strength.is_linked or not 1.17549435e-38 <= strength.default_value <= FLOAT_MAX
             or any(inputs[k].is_linked or inputs[k].default_value for k in
@@ -88,24 +92,153 @@ def _image_drive(inputs, binding, name):
     return strength.default_value, source, binding + (image.filepath_raw,)
 
 
-def _mixed(node, mix, name):
+def _display_drive(inputs, binding, name, weight):
+    """Opaque sRGB display image, optionally gated by static RGB masks."""
+    from .materials.textures import image_colorspace
+    images = []
+
+    def require(valid):
+        if not valid:
+            raise ConversionError(f'{name}: expected a static display image with bounded RGB masks.')
+
+    def visit(socket, allowed):
+        if not socket.is_linked:
+            value = socket.default_value
+            values = (value,) if socket.type == 'VALUE' else tuple(value)
+            require(all(0. <= v <= 1. for v in values))
+            return values
+        edge = socket.links[0]
+        node = edge.from_node
+        kind = node.type
+        output = edge.from_socket.name
+        require(len(socket.links) == 1 and edge.is_valid and not edge.is_muted
+                and not node.mute and kind in allowed)
+        key = (edge.as_pointer(), node.as_pointer(), output)
+        if kind == 'TEX_IMAGE':
+            image = node.image.original if node.image else None
+            require(output == 'Color' and not node.inputs['Vector'].is_linked
+                    and node.projection == 'FLAT' and node.extension == 'REPEAT'
+                    and node.interpolation == 'Linear' and image and image.source == 'FILE'
+                    and image.file_format in {'JPEG', 'PNG'} and not image.is_float
+                    and image.depth == 24 and image.alpha_mode == 'STRAIGHT'
+                    and image_colorspace(image) == 'sRGB')
+            _static_image(image, name)
+            images.append(image.name_full)
+            return key + (image.as_pointer(), image.filepath_raw)
+        if kind == 'MIX':
+            require(node.data_type == 'RGBA' and node.blend_type in {'MIX', 'MULTIPLY'}
+                    and node.clamp_factor and not node.clamp_result)
+            return key + (node.blend_type, *(visit(s, colors) for s in node.inputs if s.enabled))
+        if kind == 'VALTORGB':
+            ramp = node.color_ramp
+            stops = tuple((e.position, tuple(e.color)) for e in ramp.elements)
+            require(ramp.interpolation in {'LINEAR', 'CONSTANT'} and ramp.color_mode == 'RGB'
+                    and all(0. <= v <= 1. for _, c in stops for v in c))
+            return key + (ramp.interpolation, stops, visit(node.inputs[0], {'MATH', 'TEX_GRADIENT'}))
+        if kind == 'MATH':
+            scale = node.inputs[1]
+            require(node.operation in {'MULTIPLY', 'MODULO'} and not scale.is_linked
+                    and 0. < scale.default_value <= FLOAT_MAX)
+            kinds = {'TEX_GRADIENT'} if node.operation == 'MULTIPLY' else {'MATH'}
+            return key + (node.operation, node.use_clamp, scale.default_value, visit(node.inputs[0], kinds))
+        if kind == 'TEX_GRADIENT':
+            require(node.gradient_type == 'LINEAR')
+            vector = node.inputs['Vector']
+            return key + ((visit(vector, {'MAPPING', 'TEX_COORD'}) if vector.is_linked else 'Generated'),)
+        if kind == 'MAPPING':
+            require(not any(s.is_linked for s in node.inputs[1:])
+                    and list(node.inputs['Location'].default_value) == [0.] * 3
+                    and list(node.inputs['Rotation'].default_value) == [0.] * 3
+                    and list(node.inputs['Scale'].default_value) == [1.] * 3)
+            return key + (node.vector_type, visit(node.inputs['Vector'], {'TEX_COORD'}))
+        require(kind == 'TEX_COORD' and output == 'UV' and not node.from_instancer)
+        return key
+
+    colors = {'MIX', 'TEX_IMAGE', 'VALTORGB'}
+    graph = visit(inputs['Color'], colors)
+    strength = inputs['Strength']
+    require(len(images) == 1 and not strength.is_linked
+            and 1.17549435e-38 <= strength.default_value <= FLOAT_MAX)
+    return strength.default_value, images[0], binding + (graph,), weight
+
+
+def _display_field(preview, key, images, uvs, strength, mix, weight):
+    """Preserve the exact RGB mask and apply the sRGB transfer after filtering."""
+    import numpy as np
+    from .materials.textures import _FLIP, _math, _to_uv_param
+    if uvs is None or not np.isfinite(uvs).all() or key not in images:
+        raise ConversionError(f'{key}: display emission requires an image and finite mesh UVs.')
+    path, raw, dirty = images[key]
+    if raw or dirty or not isinstance(preview, dict) or 'in0' not in preview:
+        raise ConversionError(f'{key}: expected unmodified display emission.')
+    graph = preview['in0']
+    if strength != 1.:
+        if not isinstance(graph, dict) or 'in0' not in graph:
+            raise ConversionError(f'{key}: display image or strength missing.')
+        graph = _math('in[0] * in[1]', graph['in0'], strength)
+    branches = [graph, [0.] * 3]
+    if mix == 2:
+        branches.reverse()
+    if preview != _math('lerp(in[0], in[1], clip(in[2], 0, 1))', *branches, weight):
+        raise ConversionError(f'{key}: display strength or Mix Shader factor changed.')
+    expected = dict(type='bitmap', filename=path, to_uv=_to_uv_param(_FLIP))
+    count = 0
+    gray = None
+
+    def decode(node):
+        nonlocal count, gray
+        if not isinstance(node, dict):
+            return node
+        if (node.get('type') == 'math' and node.get('expr') == 'luminance(in[0])'
+                and node.get('in0', {}).get('type') == 'gradient'):
+            # A Color output feeding a Math socket traverses Cycles' color
+            # conversion even though Gradient replicates one scalar.
+            if gray is None:
+                from .cycles_luminance import cycles_luminance
+                try:
+                    gray = cycles_luminance()
+                except (ImportError, RuntimeError, ValueError) as error:
+                    raise ConversionError(f'{key}: unknown display luminance transform.') from error
+            return _math('fma(in[0], in[3], fma(in[0], in[1], in[0] * in[2]))', node['in0'], *gray)
+        if node == expected:
+            count += 1
+            return _math('in[0] <= 0.04045 ? in[0] / 12.92 : pow((in[0] + 0.055) / 1.055, 2.4)',
+                         dict(node, raw=True))
+        return {k: decode(v) for k, v in node.items()}
+
+    drive = decode(preview)
+    if count != 1:
+        raise ConversionError(f'{key}: expected one matching display image.')
+    return drive
+
+
+def _mixed(node, mix, name, primary):
     if node.bl_idname != 'ShaderNodeMixShader' or not all(
             len(s.links) == 1 and s.links[0].is_valid and not s.links[0].is_muted
-            and not s.links[0].from_node.mute for s in node.inputs[:3]):
-        raise ConversionError(f'{name}: expected a linked Facing Mix Shader.')
+            and not s.links[0].from_node.mute for s in node.inputs[1:3]):
+        raise ConversionError(f'{name}: expected two linked Mix Shader inputs.')
     emission = node.inputs[mix].links[0].from_node
     other = node.inputs[3 - mix].links[0].from_node
-    control = node.inputs[0].links[0]
-    layer = control.from_node
     if (emission.bl_idname != 'ShaderNodeEmission'
-            or other.type not in {'BSDF_DIFFUSE', 'BSDF_TRANSLUCENT', 'BSDF_GLOSSY'}
-            or layer.bl_idname != 'ShaderNodeLayerWeight' or control.from_socket != layer.outputs['Facing']
+            or other.type not in {'BSDF_DIFFUSE', 'BSDF_TRANSLUCENT', 'BSDF_GLOSSY'}):
+        raise ConversionError(f'{name}: expected one Emission and one nonemissive BSDF.')
+    links = tuple(s.links[0].as_pointer() for s in node.inputs[1:3])
+    links += (emission.as_pointer(), other.as_pointer())
+    factor = node.inputs[0]
+    if primary:
+        if factor.is_linked or not 0. < factor.default_value < 1.:
+            raise ConversionError(f'{name}: display Mix Shader requires a constant factor between zero and one.')
+        return emission, factor.default_value, links
+    if len(factor.links) != 1 or not factor.links[0].is_valid or factor.links[0].is_muted:
+        raise ConversionError(f'{name}: expected a linked Facing Mix Shader.')
+    control = factor.links[0]
+    layer = control.from_node
+    if (layer.mute or layer.bl_idname != 'ShaderNodeLayerWeight' or control.from_socket != layer.outputs['Facing']
             or any(s.is_linked for s in layer.inputs)
             or not 0. <= layer.inputs['Blend'].default_value <= 1.):
         raise ConversionError(f'{name}: expected one Emission and an unmapped Layer Weight Facing mask.')
     weight = dict(type='layer_weight', weight_type='FACING', blend=layer.inputs['Blend'].default_value)
-    links = tuple(s.links[0].as_pointer() for s in node.inputs[:3])
-    return emission, weight, links + tuple(x.as_pointer() for x in (emission, other, layer))
+    return emission, weight, links + (control.as_pointer(), layer.as_pointer())
 
 
 def _strength(material, temperature=None, primaries=False, mix=None):
@@ -124,13 +257,15 @@ def _strength(material, temperature=None, primaries=False, mix=None):
     binding = tuple(x.as_pointer() for x in (output, link, node))
     weight = None
     if mix is not None:
-        node, weight, links = _mixed(node, mix, material.name)
+        node, weight, links = _mixed(node, mix, material.name, primaries)
         binding += links
     inputs = node.inputs
     principled = node.bl_idname == 'ShaderNodeBsdfPrincipled'
     if not principled and node.bl_idname != 'ShaderNodeEmission':
         raise ConversionError(f'{material.name}: expected direct constant Emission or Principled BSDF.')
     if primaries:
+        if mix is not None:
+            return _display_drive(inputs, binding, material.name, weight)
         if not principled:
             raise ConversionError(f'{material.name}: primaries require a direct Principled BSDF.')
         return (*_image_drive(inputs, binding, material.name), None)
@@ -245,7 +380,11 @@ class MeasuredMeshEmissions:
         if primary:
             # The converted RGB graph already includes Strength and coverage.
             # Each supplied curve is per unit drive at reference_strength.
-            preview = _drive_graph(source, strength, images or {}, uvs)
+            if mix is not None:
+                preview = _copy_field((emitter or {}).get('radiance'))
+                drive = _display_field(preview, source, images or {}, uvs, strength, mix, weight)
+            else:
+                drive = preview = _drive_graph(source, strength, images or {}, uvs)
             spectra = {'primary_' + key: _spectrum(knots, values, 1. / reference, name)
                        for key, values in zip('rgb', curves)}
             import mitsuba as mi
@@ -254,7 +393,7 @@ class MeasuredMeshEmissions:
                 raise ConversionError(f'{name}: primary radiance underflows at unit drive.')
             if sum(map(max, curves)) * strength / reference * width > FLOAT_MAX:
                 raise ConversionError(f'{name}: primary emission exceeds float32 spectral sample range.')
-            spectrum = dict(type='blender_rgb_radiance', color=preview, **spectra)
+            spectrum = dict(type='blender_rgb_radiance', color=drive, **spectra)
         else:
             preview = {'type': 'rgb', 'value': source}
             spectrum = _spectrum(knots, curves[0], strength / reference, name)
