@@ -265,7 +265,17 @@ def convert_material(export_ctx, b_mat, *, opaque_film_geometry=False):
             export_ctx.uses_displacement_bump = True
         from .visibility import record_fallback, visibility_fallback
         ref, visibility = visibility_fallback(export_ctx, ref)
-        if _uses_backfacing(b_mat.node_tree):
+        from . import skin
+        fields = skin.parameters(export_ctx, ref, b_mat, visibility)
+        if fields is not None:
+            if _uses_backfacing(b_mat.node_tree):
+                skin.unsupported(f'Material "{b_mat.name}" combines Skin with Backfacing.')
+            from .openpbr import convert_cycles_principled
+            result = convert_cycles_principled(export_ctx, ref, owner_local_skin=True)
+            if result['emitter'] is not None:
+                skin.unsupported(f'Material "{b_mat.name}" combines Skin with emission.')
+            result['skin'] = fields
+        elif _uses_backfacing(b_mat.node_tree):
             result = _convert_sides(export_ctx, b_mat, ref)
         else:
             result = convert_shader_node(export_ctx, ref)
@@ -328,6 +338,8 @@ def export_material(export_ctx, b_mat, *, opaque_film_geometry=False):
     result = convert_material(export_ctx, b_mat, opaque_film_geometry=opaque_film_geometry)
     if reflectances is not None:
         reflectances.bind(b_mat, export_ctx.sanitize(mat_id), result)
+    if 'skin' in result:
+        export_ctx.skin_materials[mat_id] = result['skin']
     if 'ray_visibility' in result:
         export_ctx.material_ray_visibility[mat_id] = result['ray_visibility']
     add_material_to_dict(export_ctx, mat_id, result['bsdf'],

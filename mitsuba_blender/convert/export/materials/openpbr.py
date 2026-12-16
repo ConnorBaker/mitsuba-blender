@@ -136,7 +136,7 @@ def principled_emission(ctx, ref, alpha, layered, *, surface=None):
     return {'type': 'area', 'radiance': radiance, 'twosided': True}
 
 
-def convert_cycles_principled(ctx, ref):
+def convert_cycles_principled(ctx, ref, *, owner_local_skin=False):
     profile = cycles_parameters()
     node = ref.node
 
@@ -188,7 +188,7 @@ def convert_cycles_principled(ctx, ref):
         ctx, ref, transmission, params['metallic'],
         allow_thin_wall=not layered and not node.inputs['Normal'].is_linked
         and 'bump_reference' not in params)
-    if params['metallic'] != 1.0 and transmission != 1.0:
+    if not owner_local_skin and params['metallic'] != 1.0 and transmission != 1.0:
         subsurface = scalar('Subsurface Weight')
         if _enabled(subsurface):
             # Thin Wall also affects opaque surfaces with no glass lobe.

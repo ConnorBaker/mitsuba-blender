@@ -487,9 +487,15 @@ class GeometryExporter:
         b_object = deg_instance.object
         visible_shadow = self._placement_shadow_visibility(deg_instance)
         exclude_shadow = not visible_shadow and self._uses_shape_shadow_visibility(b_object)
-        converted = self.convert_parts(b_object, name_clean, deg_instance.matrix_world,
-                                       visible_shadow=visible_shadow,
-                                       opaque_film_geometry=opaque_film_geometry)
+        converted, skin_part = self.convert_parts(b_object, name_clean, deg_instance.matrix_world,
+                                                  visible_shadow=visible_shadow,
+                                                  opaque_film_geometry=opaque_film_geometry)
+        if skin_part is not None:
+            from .materials import skin
+            if (deg_instance.is_instance or export_ctx.motion is not None or
+                    b_object.type != 'MESH' or not b_object.is_evaluated):
+                skin.unsupported(f'Skin owner "{name_clean}" requires one direct static mesh placement.')
+            skin.bind(export_ctx, *skin_part)
         if any(emitter is not None and visibility in {'all', 'primary'}
                for _, _, emitter, visibility, _, _ in converted):
             check_emitter_camera_visibility(export_ctx, deg_instance)
@@ -518,7 +524,13 @@ class GeometryExporter:
                                     mi_mesh, disp, to_world,
                                     final_placement=to_world if final else None,
                                     exclude_shadow=exclude_shadow)
-            if export_ctx.export_ids:
+            if skin_part is not None:
+                entry['local_ray_queries'] = True
+                if name == skin_part[0]:
+                    entry['id'] = export_ctx.sanitize(f'mesh-{name}')
+                if len(converted) > 1:
+                    entry['local_ray_group'] = export_ctx.sanitize(f'mesh-{name_clean}')
+            if export_ctx.export_ids or skin_part is not None:
                 export_ctx.data_add(entry, name=f'mesh-{name}')
             else:
                 export_ctx.data_add(entry)
@@ -554,7 +566,10 @@ class GeometryExporter:
             else:
                 visible_shadow = self._placement_shadow_visibility(deg_instance)
                 exclude_shadow = not visible_shadow and self._uses_shape_shadow_visibility(b_object)
-                converted = self.convert_parts(b_object, name_clean, visible_shadow=visible_shadow)
+                converted, skin_part = self.convert_parts(b_object, name_clean, visible_shadow=visible_shadow)
+                if skin_part is not None:
+                    from .materials import skin
+                    skin.unsupported(f'Skin owner "{name_clean}" cannot be placed by a shapegroup.')
                 group = {'type': 'shapegroup'}
                 for name, bsdf_id, emitter, visibility, mi_mesh, disp \
                         in converted:
@@ -617,7 +632,7 @@ class GeometryExporter:
                  if self.final_meshes is not None else None)
         mesh_data = MeshData(export_ctx, b_mesh, name_clean, final, slots=slots)
         if mesh_data.prim_count == 0:
-            return []
+            return [], None
 
         if opaque_film_geometry:
             from ...io.exporter.export_context import ExportLoss
@@ -655,7 +670,7 @@ class GeometryExporter:
         displacements = {}
         if len(slots) == 0:
             if visibility[False] is None:
-                return []
+                return [], None
 
             parts.append((name_clean,
                           default_bsdf_id(export_ctx),
@@ -740,6 +755,19 @@ class GeometryExporter:
             check_displacements(export_ctx, b_object, b_mesh, name_clean,
                                 mesh_data.uvs is not None, displacements)
 
+        skin_parts = [(name, export_ctx.skin_materials[bsdf_id])
+                      for name, bsdf_id, _, _, _ in parts
+                      if bsdf_id in export_ctx.skin_materials]
+        if skin_parts:
+            from .materials import skin
+            if (len(skin_parts) != 1 or matrix is None or final is not None or
+                    not visible_shadow or any(d is not None for d in displacements.values()) or
+                    any(emitter is not None or visibility != 'all'
+                        for _, _, emitter, visibility, _ in parts)):
+                skin.unsupported(f'Skin owner "{name_clean}" requires a complete opaque '
+                                  'closed mesh with one Skin material slot.')
+            skin.check_geometry(export_ctx, mesh_data, matrix, name_clean)
+
         from .materials.layered_emission import bind_emission_normals
         parts = bind_emission_normals(export_ctx, mesh_data, parts, matrix, displacements)
         if getattr(export_ctx, 'volume_materials', None):
@@ -771,7 +799,12 @@ class GeometryExporter:
                      for name, bsdf_id, emitter, part_visibility, prim_mask
                      in parts]
 
-        return converted
+        skin_part = None
+        if skin_parts:
+            name, fields = skin_parts[0]
+            bsdf_id, = [bsdf for part_name, bsdf, *_ in converted if part_name == name]
+            skin_part = name, fields, bsdf_id
+        return converted, skin_part
 
     def make_entry(self, name, bsdf_id, emitter, visibility, mi_mesh,
                    displacement, to_world=None, *, final_placement=None,

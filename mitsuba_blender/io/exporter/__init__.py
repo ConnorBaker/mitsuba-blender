@@ -243,6 +243,8 @@ class SceneConverter:
             with sample_motion(ctx, depsgraph, render_engine, motion_instances):
                 self._convert_scene(depsgraph, window_manager, use_selection,
                                     ignore_background, camera_name)
+                from ...convert.export.materials import skin
+                skin.finish(ctx)
                 ctx.finalize_lights()
                 if ctx.measured_sources is not None:
                     ctx.measured_sources.apply(ctx.scene_data)
