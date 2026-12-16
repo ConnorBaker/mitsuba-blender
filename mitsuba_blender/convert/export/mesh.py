@@ -163,14 +163,10 @@ class MeshData:
                 break
 
         # Color attributes, converted to one RGB value per loop
-        self.colors = []
-        for attr in b_mesh.color_attributes:
-            values = np.empty(len(attr.data) * 4, dtype=np.float32)
-            attr.data.foreach_get('color', values)
-            values = np.ascontiguousarray(values.reshape(-1, 4)[:, :3])
-            if attr.domain == 'POINT':
-                values = values[self.loop_vert]
-            self.colors.append((sanitize_attribute_name(attr.name), values))
+        from .materials.coordinates import corner_rgb
+
+        self.colors = [(sanitize_attribute_name(attr.name), corner_rgb(attr, self.loop_vert))
+                       for attr in b_mesh.color_attributes]
 
     def topology(self, prim_mask):
         '''The (corner_index, face_offsets) pair describing the selected
@@ -723,7 +719,8 @@ class GeometryExporter:
             media.check_boundary(export_ctx, b_mesh, parts, matrix, displacements)
         from .materials.coordinates import attach_coordinates
         parts = attach_coordinates(export_ctx, b_mesh, mesh_data, parts,
-                                   displaced=any(d is not None for d in displacements.values()))
+                                   displaced=any(d is not None for d in displacements.values()),
+                                   vertex_groups=b_object.vertex_groups)
         # Mesh-specific fields can copy the cached emitter dictionary.
         # Assign the measured slot token only after those copies.
         for i, material in calibrated.items():

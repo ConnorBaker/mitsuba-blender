@@ -42,6 +42,7 @@ class ExportContext:
         # {mat_id: {'bsdf': bsdf_id, 'emitter': emitter_dict}}; shapes
         # using them need two references
         self.exported_mats = {}
+        self.named_color_attributes = {}
         # Material id -> id of its variant for shapes that only camera rays see
         self.primary_materials = {}
         # BSDF id -> id of its wrapper for shapes that shadow rays ignore
@@ -106,6 +107,7 @@ class ExportContext:
             self.accepted_losses = {}
             self.counter = self.packed_count = self.curves_count = 0
             self.exported_mats.clear()
+            self.named_color_attributes.clear()
             self.primary_materials.clear()
             self.shadowless_materials.clear()
             self.material_ray_visibility.clear()

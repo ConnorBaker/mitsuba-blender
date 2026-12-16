@@ -11,6 +11,40 @@ from test_hsr_surfaces import _surface
 from test_hsr_placement import _field
 
 
+def test_named_geometry_color_packed(hsr_cuda_scene, tmp_path):
+    import mitsuba as mi
+
+    exporter, scene = hsr_cuda_scene
+    material, shader = _surface(scene)
+    node = material.node_tree.nodes.new('ShaderNodeAttribute')
+    node.attribute_name = 'wall.paint'
+    material.node_tree.links.new(node.outputs['Color'], shader.inputs['Base Color'])
+    mesh = bpy.data.meshes.new('Painted triangle')
+    mesh.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
+    mesh.materials.append(material)
+    bpy.data.objects['Cube'].data = mesh
+    plain = bpy.data.objects.new('Unpainted triangle', mesh.copy())
+    scene.collection.objects.link(plain)
+    plain.location.x = 2.
+
+    rgba = np.array([[.1, .3, .6, .8], [.8, .2, .4, .7], [.25, .7, .2, .1]], dtype=np.float32)
+    attribute = mesh.color_attributes.new(name='wall.paint', type='FLOAT_COLOR', domain='CORNER')
+    attribute.data.foreach_set('color', rgba.ravel())
+
+    converter = _export(exporter, tmp_path)
+    key, = converter.export_ctx.named_color_attributes
+    texture = mi.load_dict({'type': 'mesh_attribute', 'name': key})
+    assert not converter.export_ctx.accepted_losses
+    with converter.bound_scene() as loaded:
+        for x, y in ((.2, .3), (.7, .1)):
+            paint = loaded.ray_intersect(mi.Ray3f([x, y, 1.], [0., 0., -1.]))
+            missing = loaded.ray_intersect(mi.Ray3f([2.+x, y, 1.], [0., 0., -1.]))
+            assert bool(paint.is_valid()[0]) and bool(missing.is_valid()[0])
+            expected = (1.-x-y)*rgba[0, :3] + x*rgba[1, :3] + y*rgba[2, :3]
+            np.testing.assert_allclose(np.asarray(texture.eval_3(paint)).ravel(), expected, atol=1.e-7)
+            np.testing.assert_array_equal(np.asarray(texture.eval_3(missing)).ravel(), [0., 0., 0.])
+
+
 def _coordinate(scene, name):
     material, shader = _surface(scene)
     tree = material.node_tree

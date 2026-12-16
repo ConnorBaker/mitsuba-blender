@@ -742,6 +742,18 @@ def convert_checker_texture(export_ctx, ref, out_socket):
     return params
 
 
+@texture_converter('ATTRIBUTE')
+def convert_named_geometry_color(export_ctx, ref, out_socket):
+    from .coordinates import named_color_attribute
+
+    node = ref.node
+    if node.attribute_type != 'GEOMETRY' or out_socket.name != 'Color':
+        raise ConversionError(
+            f'Attribute node "{node.name}" requires a Geometry color output.')
+    return {'type': 'mesh_attribute',
+            'name': named_color_attribute(export_ctx, node.attribute_name)}
+
+
 @texture_converter('VERTEX_COLOR')
 def convert_vertex_color(export_ctx, ref, out_socket):
     node = ref.node

@@ -10,6 +10,48 @@ _GENERATED = 'vertex_hsr_generated'
 _OBJECT = 'vertex_hsr_object'
 _NORMAL = 'vertex_hsr_local_normal'
 _UV = 'vertex_hsr_uv_'
+_NAMED_RGB = 'vertex_hsr_named_rgb_'
+
+
+def named_color_attribute(ctx, name):
+    # Export RGB values as data. The spectral graph lifts them at the
+    # final reflectance socket after any intervening Blender RGB nodes.
+    key = _NAMED_RGB + blake2s(name.encode('utf-8'), digest_size=12).hexdigest()
+    previous = ctx.named_color_attributes.setdefault(key, name)
+    if previous != name:
+        raise ConversionError(f'Geometry color attribute name collision for "{name}".')
+    return key
+
+
+def corner_rgb(attribute, loop_vertices):
+    values = np.empty(len(attribute.data) * 4, dtype=np.float32)
+    attribute.data.foreach_get('color', values)
+    rgb = values.reshape(-1, 4)[:, :3]
+    if attribute.domain == 'POINT':
+        rgb = rgb[loop_vertices]
+    return np.ascontiguousarray(rgb)
+
+
+def _attach_named_colors(ctx, mesh, data, requested, available, vertex_groups):
+    for key, name in sorted(getattr(ctx, 'named_color_attributes', {}).items()):
+        if key not in requested:
+            continue
+        if key in available:
+            raise ConversionError(f'Mesh "{mesh.name}" uses reserved attribute "{key}".')
+        source = mesh.color_attributes.get(name)
+        if source is not None:
+            if hasattr(data, 'final_uv'):
+                raise ConversionError(f'Final mesh "{mesh.name}" lacks named color data for "{name}".')
+            rgb = corner_rgb(source, data.loop_vert)
+        elif name in mesh.attributes or name in vertex_groups:
+            raise ConversionError(f'Geometry attribute "{name}" on "{mesh.name}" is not a color layer.')
+        elif name in ('generated', 'uv', 'pointiness', 'random_per_island') or name.startswith('geom:'):
+            raise ConversionError(f'Standard geometry attribute "{name}" requires its own conversion.')
+        else:
+            # Cycles Attribute Color uses zero when no named value exists.
+            rgb = np.zeros((len(data.loop_vert), 3), dtype=np.float32)
+        data.colors.append((key.removeprefix('vertex_'), rgb))
+        available.add(key)
 
 
 def uv_attribute(name):
@@ -91,7 +133,7 @@ def _texture_space(mesh):
     return scale, np.float32(.5) - location * scale
 
 
-def attach_coordinates(ctx, mesh, data, parts, *, displaced=False):
+def attach_coordinates(ctx, mesh, data, parts, *, displaced=False, vertex_groups=()):
     """Supply only the attributes used by active materials on this mesh."""
     from .tangents import TANGENT, attach_tangents
     requested = set()
@@ -124,6 +166,7 @@ def attach_coordinates(ctx, mesh, data, parts, *, displaced=False):
     requested.difference_update(frames)
     available = {'vertex_' + name for name, _ in data.colors}
     _attach_uvs(ctx, mesh, data, requested, available)
+    _attach_named_colors(ctx, mesh, data, requested, available, vertex_groups)
     if _NORMAL in requested:
         if _NORMAL in available:
             raise ConversionError(f'Mesh "{mesh.name}" uses the reserved attribute "{_NORMAL}".')
