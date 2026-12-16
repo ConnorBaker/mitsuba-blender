@@ -280,3 +280,21 @@ def geometry(ctx, output):
     return {'type': 'blender_geometry', 'channel': channel,
             **(reference(ctx) if channel == 'Normal' else {}),
             'to_blender': ScalarTransform4f([list(row) for row in ctx.axis_mat.inverted()])}
+
+
+
+@texture_converter('TEX_SKY')
+def convert_hosek_sky(ctx, ref, output):
+    from .hosek_sky import encode, parameters, working_matrix
+
+    node = ref.node
+    if node.sky_type != 'HOSEK_WILKIE' or output.identifier != 'Color':
+        raise ConversionError('Only the Hosek–Wilkie Sky Texture Color output is supported.')
+    scene = getattr(getattr(ctx, 'deg', None), 'scene', None)
+    if getattr(getattr(scene, 'cycles', None), 'shading_system', None) is not False:
+        raise ConversionError('Hosek–Wilkie Sky Texture requires Cycles SVM material shading.')
+    _require('blender_hosek_sky')
+    theta, phi, xyz = parameters(node.sun_direction, node.turbidity, node.ground_albedo)
+    return {'type': 'blender_hosek_sky', 'vector': _procedural_coordinate(ctx, ref),
+            'sun_angles': encode([theta, phi]), 'xyz_model': encode(xyz),
+            'xyz_to_rgb': encode(working_matrix())}
