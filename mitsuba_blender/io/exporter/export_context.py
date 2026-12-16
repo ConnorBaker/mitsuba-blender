@@ -229,6 +229,7 @@ class ExportContext:
                                 f'the final integrator {integrator!r} cannot preserve the setting.')
                 emitter.pop('cast_shadow')
                 emitter.pop('nee_only', None)
+        if integrator not in ('path', 'direct', 'volpath', 'volpathmis'):
             for emitter, name in self.bounce_limited_lights:
                 self.scene_loss('light_bounce_limit', f'Light "{name}" has a Cycles bounce limit, '
                                 f'which the final integrator {integrator!r} cannot preserve.')
