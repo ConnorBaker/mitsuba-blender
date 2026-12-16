@@ -95,7 +95,7 @@ def bind(ctx, name, fields, bsdf_id):
     bsdf = ctx.data_get(bsdf_id)
     if bsdf is None or bsdf['type'] != 'blender_principled':
         unsupported(f'Skin owner "{name}" requires an unwrapped Principled surface.')
-    path.update(fields, skin_owner=ctx.sanitize(f'mesh-{name}'),
+    path.update(fields, skin_owner=ctx.create_ref(f'mesh-{name}'),
                 entry_color=deepcopy(bsdf['base_color']),
                 bump_map_correction=bsdf['bump_map_correction'])
     if 'normalmap' in bsdf:
