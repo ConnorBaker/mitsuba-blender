@@ -73,7 +73,8 @@ class SceneConverter:
                  use_pointcloud_spheres=False, use_cycles_rgb_phase_mean=False,
                  reconstruct_rgb_spectra=False, measured_media=None,
                  scene_units_per_meter=None, measured_sources=None, measured_reflectances=None,
-                 measured_mesh_emissions=None, use_native_poly_curves=None):
+                 measured_mesh_emissions=None, use_native_poly_curves=None,
+                 skin_shadow_geometry_owners=()):
         """Report known scene differences, optionally refusing them before conversion.
 
         Source-only callers can select the paired surface shader without
@@ -169,6 +170,7 @@ class SceneConverter:
         self.use_cycles_surface = use_cycles_surface
         self.final_meshes = final_meshes
         self.export_ctx = export_context.ExportContext()
+        self.export_ctx.skin_shadow_geometry_owners = frozenset(skin_shadow_geometry_owners)
         self.use_cycles_ribbons = use_cycles_ribbons
         self.fail_on_scene_loss = fail_on_scene_loss
         self.export_ctx.render = render

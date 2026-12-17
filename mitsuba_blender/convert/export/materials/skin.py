@@ -128,6 +128,26 @@ def check_geometry(ctx, mesh_data, matrix, name):
         unsupported(f'Skin owner "{name}" needs a closed, consistently oriented triangle surface.')
 
 
+def shadow_geometry_offset(obj, mesh, matrix):
+    """Read Cycles' live Object RNA on the supported smooth rigid placement."""
+    from ..triangle_normals import sharp_faces
+
+    value = getattr(obj, 'shadow_terminator_geometry_offset', None)
+    if value is None or not np.isfinite(value) or value < 0.:
+        unsupported(f'Skin owner "{obj.name}" needs a valid native shadow geometry cutoff.')
+    if value == 0.:
+        return value
+    if sharp_faces(mesh) is not None:
+        unsupported(f'Skin owner "{obj.name}" needs smooth triangles for the shadow geometry offset.')
+    linear = np.asarray(matrix.to_3x3(), dtype=np.float64)
+    gram = linear.T @ linear
+    squared_scale = np.trace(gram) / 3.
+    if (np.linalg.det(linear) <= 0. or
+            not np.allclose(gram, np.eye(3) * squared_scale, rtol=0., atol=2.e-6 * squared_scale)):
+        unsupported(f'Skin owner "{obj.name}" needs a positive uniform scale for the shadow geometry offset.')
+    return value
+
+
 def bind(ctx, name, fields, bsdf_id):
     path = ctx.medium_integrator
     if path['type'] != 'path' or ctx.volumes_enabled or ctx.material_override is not None:
