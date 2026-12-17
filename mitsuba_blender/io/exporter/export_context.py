@@ -84,6 +84,7 @@ class ExportContext:
         self.cycles_lights = OrderedDict()
         self.shadowless_lights = []  # (area emitter, light name) to recheck after media export
         self.bounce_limited_lights = []
+        self.flat_emissive_meshes = []
         self.finite_suns = []
         # Parsed IES profiles by source file or text block, None for
         # profiles that failed to load (see convert.export.lights)
@@ -126,6 +127,7 @@ class ExportContext:
             self.cycles_lights.clear()
             self.shadowless_lights.clear()
             self.bounce_limited_lights.clear()
+            self.flat_emissive_meshes.clear()
             self.finite_suns.clear()
             self.ies_profiles.clear()
             self.__dict__.pop('exported_images', None)
@@ -223,6 +225,11 @@ class ExportContext:
         emitter['max_nee_bounces'] = max_bounces
         self.bounce_limited_lights.append((emitter, name))
 
+    def authored_flat_lights(self):
+        scene = getattr(self.deg, 'scene_eval', None)
+        return (getattr(self, 'use_cycles_path', False)
+                and not getattr(getattr(scene, 'cycles', None), 'use_light_tree', True))
+
     def finalize_lights(self):
         '''Add the queued lights to the scene dict as one cycles_lights
         shape per visibility class, numbering their properties. Lights of
@@ -252,8 +259,6 @@ class ExportContext:
                 if visibility != 'all':
                     sun['visibility'] = visibility
         self.finite_suns.clear()
-        if not self.cycles_lights:
-            return
         scene = getattr(self.deg, 'scene_eval', None)
         cycles = getattr(scene, 'cycles', None)
         use_light_tree = getattr(cycles, 'use_light_tree', True)
@@ -281,6 +286,10 @@ class ExportContext:
             name = f'emit-cycles_lights-{visibility}' if self.export_ids else ''
             self.data_add(shape, name=name)
         self.cycles_lights.clear()
+        if self.flat_emissive_meshes:
+            from ...convert.export.flat_light_distribution import apply_flat_emitter_weights
+            apply_flat_emitter_weights(self.scene_data, self.flat_emissive_meshes)
+            self.flat_emissive_meshes.clear()
 
     def sanitize(self, name):
         '''

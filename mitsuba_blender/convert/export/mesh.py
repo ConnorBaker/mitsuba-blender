@@ -280,7 +280,12 @@ def material_refs(export_ctx, b_mat, *, opaque_film_geometry=False, has_uvs=None
         export_material(export_ctx, b_mat, opaque_film_geometry=opaque_film_geometry)
     mixed = export_ctx.exported_mats.get(mat_id)
     if mixed is not None:
-        return mixed['bsdf'], mixed['emitter']
+        emitter = mixed['emitter']
+        if (emitter is not None and export_ctx.authored_flat_lights()
+                and getattr(getattr(b_mat, 'cycles', None), 'emission_sampling', 'AUTO') == 'NONE'):
+            # Keep visible emission and omit this surface from light sampling.
+            emitter = dict(emitter, sampling_weight=0.)
+        return mixed['bsdf'], emitter
     if export_ctx.data_get(mat_id) is None:
         return default_bsdf_id(export_ctx), None
     return mat_id, None
@@ -848,4 +853,9 @@ class GeometryExporter:
                          exclude_shadow=exclude_shadow and visibility != 'primary')
         if visibility != 'all':
             entry['visibility'] = visibility
+        if (emitter is not None and emitter.get('sampling_weight', 1.) != 0.
+                and visibility in ('all', 'secondary') and export_ctx.authored_flat_lights()):
+            from .flat_light_distribution import triangle_area
+            area = triangle_area(mi_mesh, to_world) if entry['type'] == 'packed' else None
+            export_ctx.flat_emissive_meshes.append((entry, area))
         return entry
