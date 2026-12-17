@@ -810,9 +810,7 @@ class GeometryExporter:
         if skin_parts:
             name, fields = skin_parts[0]
             if b_object.original.name_full in getattr(export_ctx, 'skin_shadow_geometry_owners', ()):
-                offset = skin.shadow_geometry_offset(b_object, b_mesh, matrix)
-                if offset > 0.:
-                    fields = dict(fields, skin_shadow_geometry_offset=offset)
+                fields = dict(fields, **skin.shadow_geometry(export_ctx, b_object, b_mesh, matrix))
             bsdf_id, = [bsdf for part_name, bsdf, *_ in converted if part_name == name]
             skin_part = name, fields, bsdf_id
         return converted, skin_part
