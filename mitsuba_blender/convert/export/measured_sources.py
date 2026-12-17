@@ -83,11 +83,10 @@ class MeasuredSources:
             raise ConversionError(f'{name}: measured light requires a non-instanced placement.')
         if params is None:
             raise ConversionError(f'{name}: measured source needs a visible, exported nonzero RGB preview.')
-        plugin, field, quantity = _ROLES[role]
+        plugin, _, _ = _ROLES[role]
         target = params.get('emitter', {}) if role == 'AREA' else params
         if target.get('type') != plugin:
             raise ConversionError(f'{name}: measured {role} requires a stock {plugin} emitter.')
-        scale = self.units_per_meter ** 2 if quantity == 'radiant_intensity' else 1.
         if instance is not None:
             transform = instance.matrix_world.to_3x3()
             determinant = transform.determinant()
@@ -100,12 +99,7 @@ class MeasuredSources:
                 widths = [axis.length for axis in transform.col]
                 if role == 'SPOT' and max(widths) > min(widths) * (1. + 1e-6):
                     raise ConversionError(f'{name}: measured Spot requires uniform object scale.')
-        if role == 'SUN':
-            # Directional samples uniformly over its cone. Convert its
-            # cosine-independent weight to known normal-plane irradiance.
-            scale /= (1. + math.cos(math.radians(params.get('angle', 0.)) / 2.)) / 2.
-        spectrum = irregular_spectrum(wavelengths, (v * scale for v in values), f'{name}: scaled')
-        self.bound[key] = name, params, field, spectrum
+        self.bound[key] = name, params, role, wavelengths, values
         del self.pending[key]
 
     def apply(self, data):
@@ -114,10 +108,17 @@ class MeasuredSources:
             raise ConversionError(f'Measured sources were not exported: {", ".join(names)}.')
         keys = {id(value): key for key, value in data.items()}
         output = data.copy()
-        for name, params, field, spectrum in self.bound.values():
+        for name, params, role, wavelengths, values in self.bound.values():
             key = keys.get(id(params))
             if key is None:
                 raise ConversionError(f'{name}: measured source lost its exact exported placement.')
+            _, field, quantity = _ROLES[role]
+            scale = self.units_per_meter ** 2 if quantity == 'radiant_intensity' else 1.
+            if role == 'SUN' and not params.get('finite_disk_mis', False):
+                # The legacy cone provides an angle-independent weight. The
+                # finite-disk endpoint normalizes projected irradiance itself.
+                scale /= (1. + math.cos(math.radians(params.get('angle', 0.)) / 2.)) / 2.
+            spectrum = irregular_spectrum(wavelengths, (v * scale for v in values), f'{name}: scaled')
             if 'emitter' in params:
                 output[key] = {**params, 'emitter': {**params['emitter'], field: spectrum}}
             else:
