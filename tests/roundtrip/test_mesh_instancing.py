@@ -174,24 +174,30 @@ def test_shared_emissive_mesh_avoids_shapegroup(fresh_scene, exporter,
     assert len(centers) == 2
 
 
-@pytest.mark.parametrize('keep', ['both', 'FONT', 'MESH'])
-def test_text_component_once(fresh_scene, exporter, mi_addon, monkeypatch,
-                             tmp_path, keep):
-    # Some graphs contain only the text object. Simulate either record
+@pytest.mark.parametrize('object_type', ['FONT', 'META'])
+@pytest.mark.parametrize('keep', ['both', 'original', 'MESH'])
+def test_converted_mesh_component_once(fresh_scene, exporter, mi_addon,
+                                       monkeypatch, tmp_path, object_type, keep):
+    # Some graphs contain only the original object. Simulate either record
     # being filtered out before the geometry counting pass.
     remove_default_light()
     bpy.data.objects.remove(bpy.data.objects['Cube'], do_unlink=True)
-    curve = bpy.data.curves.new('Caption', type='FONT')
-    curve.body = 'AB'
-    text = bpy.data.objects.new('Caption', curve)
-    bpy.context.collection.objects.link(text)
+    if object_type == 'FONT':
+        data = bpy.data.curves.new('Caption', type='FONT')
+        data.body = 'AB'
+    else:
+        data = bpy.data.metaballs.new('Blob')
+        data.elements.new()
+    original = bpy.data.objects.new(data.name, data)
+    bpy.context.collection.objects.link(original)
     if keep != 'both':
+        wanted_type = object_type if keep == 'original' else keep
         converter = sys.modules[mi_addon].io.exporter.SceneConverter
         skip = converter._skip_instance
 
         def filtered(self, instance, *args, **kwargs):
             obj = instance.object
-            if obj.original == text and obj.type != keep:
+            if obj.original == original and obj.type != wanted_type:
                 return True
             return skip(self, instance, *args, **kwargs)
 
