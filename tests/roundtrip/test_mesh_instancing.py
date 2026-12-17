@@ -174,7 +174,7 @@ def test_shared_emissive_mesh_avoids_shapegroup(fresh_scene, exporter,
     assert len(centers) == 2
 
 
-@pytest.mark.parametrize('object_type', ['FONT', 'META'])
+@pytest.mark.parametrize('object_type', ['FONT', 'META', 'SURFACE'])
 @pytest.mark.parametrize('keep', ['both', 'original', 'MESH'])
 def test_converted_mesh_component_once(fresh_scene, exporter, mi_addon,
                                        monkeypatch, tmp_path, object_type, keep):
@@ -182,14 +182,18 @@ def test_converted_mesh_component_once(fresh_scene, exporter, mi_addon,
     # being filtered out before the geometry counting pass.
     remove_default_light()
     bpy.data.objects.remove(bpy.data.objects['Cube'], do_unlink=True)
-    if object_type == 'FONT':
-        data = bpy.data.curves.new('Caption', type='FONT')
-        data.body = 'AB'
+    if object_type == 'SURFACE':
+        bpy.ops.surface.primitive_nurbs_surface_surface_add()
+        original = bpy.context.object
     else:
-        data = bpy.data.metaballs.new('Blob')
-        data.elements.new()
-    original = bpy.data.objects.new(data.name, data)
-    bpy.context.collection.objects.link(original)
+        if object_type == 'FONT':
+            data = bpy.data.curves.new('Caption', type='FONT')
+            data.body = 'AB'
+        else:
+            data = bpy.data.metaballs.new('Blob')
+            data.elements.new()
+        original = bpy.data.objects.new(data.name, data)
+        bpy.context.collection.objects.link(original)
     if keep != 'both':
         wanted_type = object_type if keep == 'original' else keep
         converter = sys.modules[mi_addon].io.exporter.SceneConverter

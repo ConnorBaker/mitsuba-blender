@@ -308,7 +308,7 @@ class GeometryExporter:
     # carries an emitter, which Mitsuba does not allow on group members
     EMITTER_FALLBACK = object()
     BUMP_FALLBACK = object()
-    MESH_COMPONENT_SOURCES = {'FONT', 'META'}
+    MESH_COMPONENT_SOURCES = frozenset({'FONT', 'META', 'SURFACE'})
 
     def __init__(self, export_ctx, final_meshes=None):
         from .materials.visibility import native_object_shadow_visibility
@@ -393,9 +393,9 @@ class GeometryExporter:
         if self.is_prototype(deg_instance):
             return
 
-        # Text and metaball conversions can appear twice in the dependency
-        # graph. Prefer the nonempty mesh component of the same placement
-        # when both records pass the export filters.
+        # Text, metaball and surface conversions can appear twice in the
+        # dependency graph. Prefer the nonempty mesh component of the same
+        # placement when both records pass the export filters.
         obj = deg_instance.object
         if obj.type in self.MESH_COMPONENT_SOURCES:
             placement = self._converted_mesh_placement(deg_instance)
