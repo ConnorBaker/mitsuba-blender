@@ -596,6 +596,11 @@ def convert_light(export_ctx, b_light, matrix_world=None):
         export_ctx.apply_light_shadow_setting(area_emitter, data.name, nee_only)
 
     if emitter['type'] in _delta_emitters:
+        if (data.type == 'SUN' and 0.0 < data.angle < math.pi
+                and getattr(cycles, 'use_multiple_importance_sampling', False)
+                and max_nee_bounces == 1024 and getattr(data, 'use_shadow', True)
+                and visibility in ('all', 'secondary')):
+            export_ctx.finite_suns.append((emitter, visibility))
         if visibility == 'primary':
             export_ctx.log(f'Light "{b_light.name_full}" is only visible '
                            'to camera rays. Skipping it.', 'INFO')

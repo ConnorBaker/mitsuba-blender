@@ -84,6 +84,7 @@ class ExportContext:
         self.cycles_lights = OrderedDict()
         self.shadowless_lights = []  # (area emitter, light name) to recheck after media export
         self.bounce_limited_lights = []
+        self.finite_suns = []
         # Parsed IES profiles by source file or text block, None for
         # profiles that failed to load (see convert.export.lights)
         self.ies_profiles = {}
@@ -125,6 +126,7 @@ class ExportContext:
             self.cycles_lights.clear()
             self.shadowless_lights.clear()
             self.bounce_limited_lights.clear()
+            self.finite_suns.clear()
             self.ies_profiles.clear()
             self.__dict__.pop('exported_images', None)
             self.material_override = None
@@ -240,6 +242,16 @@ class ExportContext:
                 emitter.pop('max_nee_bounces')
         self.shadowless_lights.clear()
         self.bounce_limited_lights.clear()
+        if (len(self.finite_suns) == 1 and integrator == 'path'
+                and self.use_cycles_path and not self.transparent_film):
+            import mitsuba as mi
+
+            if mi.variant() == 'cuda_ad_rgb' and hasattr(mi.EmitterFlags, 'FiniteDisk'):
+                sun, visibility = self.finite_suns[0]
+                sun['finite_disk_mis'] = True
+                if visibility != 'all':
+                    sun['visibility'] = visibility
+        self.finite_suns.clear()
         if not self.cycles_lights:
             return
         scene = getattr(self.deg, 'scene_eval', None)
