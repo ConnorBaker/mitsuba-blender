@@ -213,14 +213,22 @@ def test_converted_mesh_component_once(fresh_scene, exporter, mi_addon,
     assert result.export_ctx.packed_count == 1
 
 
-def test_text_collection_preserves_coincident_placements(fresh_scene, exporter,
-                                                         tmp_path):
+@pytest.mark.parametrize('object_type', ['FONT', 'SURFACE'])
+def test_converted_collection_preserves_coincident_placements(fresh_scene, exporter,
+                                                              tmp_path, object_type):
     remove_default_light()
     bpy.data.objects.remove(bpy.data.objects['Cube'], do_unlink=True)
-    proto = bpy.data.collections.new('Text prototype')
-    curve = bpy.data.curves.new('Caption', type='FONT')
-    curve.body = 'AB'
-    proto.objects.link(bpy.data.objects.new('Caption', curve))
+    proto = bpy.data.collections.new('Converted prototype')
+    if object_type == 'SURFACE':
+        bpy.ops.surface.primitive_nurbs_surface_surface_add()
+        original = bpy.context.object
+        for collection in tuple(original.users_collection):
+            collection.objects.unlink(original)
+    else:
+        curve = bpy.data.curves.new('Caption', type='FONT')
+        curve.body = 'AB'
+        original = bpy.data.objects.new('Caption', curve)
+    proto.objects.link(original)
     for i in range(3):
         empty = bpy.data.objects.new('Placement', None)
         empty.instance_type = 'COLLECTION'
