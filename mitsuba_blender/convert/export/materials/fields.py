@@ -263,10 +263,17 @@ def convert_occlusion(ctx, ref, output):
     node = ref.node
     if node.only_local or node.inputs['Normal'].is_linked:
         raise ConversionError('Ambient Occlusion requires global tracing around the shading normal.')
+    distance = eval_float(ctx, node.inputs['Distance'], stack=ref.stack)
+    # Cycles' SVM compiler sets NODE_AO_GLOBAL_RADIUS for a constant
+    # zero, including inputs disconnected by constant folding. A field
+    # evaluating to zero at a shading point still means full visibility.
+    if distance == 0.0:
+        world = ctx.deg.scene_eval.world
+        distance = world.light_settings.distance if world is not None else 10.0
     result = {'type': 'ambient_occlusion', 'channel': output.name,
               **reference(ctx),
               'samples': int(node.samples), 'inside': bool(node.inside),
-              'distance': eval_float(ctx, node.inputs['Distance'], stack=ref.stack)}
+              'distance': distance}
     if output.name == 'Color':
         result['color'] = eval_color(ctx, node.inputs['Color'], stack=ref.stack)
     ctx.uses_ambient_occlusion = True

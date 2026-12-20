@@ -134,6 +134,46 @@ def test_blackbody_constant(hsr_cuda_scene, tmp_path):
     assert red > 1 and red > green > blue >= 0.
 
 
+@pytest.mark.parametrize("radius,via_value,world,expected", [
+    (0., False, 3.5, 3.5), (0., True, 3.5, 3.5), (0., False, None, 10.),
+    (0., False, 0., 0.), (1.25, False, 3.5, 1.25),
+    (0., "Position", 3.5, None),
+])
+def test_ambient_occlusion_distance(hsr_cuda_scene, tmp_path, radius, via_value, world, expected):
+    exporter, scene = hsr_cuda_scene
+    scene.world = None if world is None else bpy.data.worlds.new("Occlusion")
+    if scene.world is not None:
+        scene.world.light_settings.distance = world
+    mat, shader = _surface(scene)
+    tree = mat.node_tree
+    node = tree.nodes.new("ShaderNodeAmbientOcclusion")
+    if via_value == "Position":
+        geometry = tree.nodes.new("ShaderNodeNewGeometry")
+        separate = tree.nodes.new("ShaderNodeSeparateXYZ")
+        tree.links.new(geometry.outputs["Position"], separate.inputs["Vector"])
+        tree.links.new(separate.outputs["Z"], node.inputs["Distance"])
+    elif via_value:
+        value = tree.nodes.new("ShaderNodeValue")
+        value.outputs[0].default_value = radius
+        tree.links.new(value.outputs[0], node.inputs["Distance"])
+    else:
+        node.inputs["Distance"].default_value = radius
+    tree.links.new(node.outputs["Color"], shader.inputs["Base Color"])
+    converter = _export(exporter, tmp_path)
+    params = converter.export_ctx.data_get("mat-Surface")["base_color"]
+    assert params["type"] == "ambient_occlusion"
+    if expected is not None:
+        assert params["distance"] == expected
+    else:
+        # A runtime field evaluating to zero still means no AO sampling.
+        import drjit as dr
+        import mitsuba as mi
+        ao = mi.load_dict(params)
+        si = dr.zeros(mi.SurfaceInteraction3f, 2)
+        si.p = mi.Point3f(0, 0, mi.Float([0., 1.25]))
+        dr.assert_allclose(ao.distance.eval_1(si), [0., 1.25])
+
+
 def test_ambient_occlusion_binding(hsr_cuda_scene, tmp_path):
     import mitsuba as mi
     from mitsuba.python.plugins.textures import ambient_occlusion as ao

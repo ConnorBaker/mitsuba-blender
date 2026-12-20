@@ -104,6 +104,8 @@ def test_point_light_with_radius(fresh_scene, export_ctx, lights, mi_addon):
     assert 'p2' not in shapes[0]
 
     import mitsuba as mi
+    if hasattr(getattr(mi, 'RayMask', None), 'Shadow') and hasattr(mi.Shape, 'visibility_mask'):
+        assert shapes[0]['visible_shadow'] is False
     sys.modules[mi_addon].plugins.register_plugins()
     assert mi.load_dict(shapes[0]).primitive_count() == 2
 
@@ -225,9 +227,11 @@ def test_area_light(fresh_scene, export_ctx, lights, shape, size, size_y,
     # The one-sided emitter radiates along the shape normal, which must
     # match the emission direction of the Blender light
     import mitsuba as mi
+    if hasattr(getattr(mi, 'RayMask', None), 'Shadow') and hasattr(mi.Shape, 'visibility_mask'):
+        assert params['visible_shadow'] is False
     shape = mi.load_dict(params)
     ps = shape.sample_position(0.0, mi.Point2f(0.5, 0.5))
-    np.testing.assert_allclose(np.array(ps.n), emitted_direction(export_ctx, obj),
+    np.testing.assert_allclose(np.asarray(ps.n).reshape(3), emitted_direction(export_ctx, obj),
                                atol=1e-6)
 
 
