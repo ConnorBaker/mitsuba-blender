@@ -255,7 +255,7 @@ def make_mesh(mesh_data, name, prim_mask, props=None):
 
 
 DEFAULT_BSDF_ID = 'default-bsdf'
-# Cycles shades objects without a material with a 0.8 grey diffuse BSDF
+# Portable fallback for renderers without the paired Cycles surface model.
 DEFAULT_BSDF = {
     'type': 'twosided',
     'bsdf': {
@@ -294,7 +294,21 @@ def material_refs(export_ctx, b_mat, *, opaque_film_geometry=False, has_uvs=None
 def default_bsdf_id(export_ctx):
     '''Return the id of the fallback material, adding it to the dict once.'''
     if export_ctx.data_get(DEFAULT_BSDF_ID) is None:
-        export_ctx.data_add(dict(DEFAULT_BSDF), name=DEFAULT_BSDF_ID)
+        if export_ctx.use_cycles_surface:
+            # Cycles' ShaderManager::add_default connects a default
+            # PrincipledBsdfNode, including its dielectric reflection.
+            from .materials.openpbr import cycles_parameters
+            material = {
+                'type': 'blender_principled', **cycles_parameters(),
+                'two_sided': True, 'multiscatter': True,
+                'base_color': {'type': 'rgb', 'value': [0.8, 0.8, 0.8]},
+                'eta': 1.5, 'roughness': 0.5, 'spec_ior_level': 0.5,
+                'spec_tint': {'type': 'rgb', 'value': [1., 1., 1.]},
+                'bump_map_correction': True,
+            }
+        else:
+            material = dict(DEFAULT_BSDF)
+        export_ctx.data_add(material, name=DEFAULT_BSDF_ID)
     return DEFAULT_BSDF_ID
 
 
