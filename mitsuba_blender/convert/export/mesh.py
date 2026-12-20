@@ -384,11 +384,15 @@ class GeometryExporter:
 
     @staticmethod
     def is_prototype(deg_instance):
-        '''Blender does not render the prototype object of an instancer
-        (e.g. the child of a vertex instancer) at its own location.'''
-        b_object = deg_instance.object
-        return not deg_instance.is_instance and b_object.parent is not None \
-            and b_object.parent.original.is_instancer
+        """Only vertex and face instancers duplicate their children.
+
+        A collection instance may parent ordinary visible geometry. Match
+        Blender's deg_object_hide_original and use the evaluated parent so
+        animated instancing follows the current frame.
+        """
+        parent = deg_instance.object.parent
+        return (not deg_instance.is_instance and parent is not None
+                and parent.instance_type in {'VERTS', 'FACES'})
 
     @staticmethod
     def _converted_mesh_placement(instance):
