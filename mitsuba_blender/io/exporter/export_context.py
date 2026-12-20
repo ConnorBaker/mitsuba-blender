@@ -262,12 +262,15 @@ class ExportContext:
         scene = getattr(self.deg, 'scene_eval', None)
         cycles = getattr(scene, 'cycles', None)
         use_light_tree = getattr(cycles, 'use_light_tree', True)
+        from ...convert.export.lights import exclude_lamp_shadow
+
         for visibility, lights in self.cycles_lights.items():
             shape = {'type': 'cycles_lights'}
             if not use_light_tree:
                 shape['light_selection'] = 'uniform'
             if visibility != 'all':
                 shape['visibility'] = visibility
+            exclude_lamp_shadow(shape)
             profiles = OrderedDict()
             for i, light in enumerate(lights):
                 for key in ('p', 'r', 'power', 'dir', 'angle', 'blend',

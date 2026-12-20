@@ -460,9 +460,8 @@ def _convert_area(export_ctx, b_light, matrix_world, color):
                 'tan_half_spread': tangent,
                 'normalize_spread': 1.0 / (tangent - a) if a > 0.05 else 3.0 / a**3,
             })
-    # Cycles area lights emit from their front side only and never occlude:
-    # shadow rays ignore them, and other rays collect their emission and
-    # continue. A one-sided emitter on a null BSDF behaves the same way.
+    # The null BSDF lets camera and BSDF rays collect lamp emission
+    # and continue. Boolean shadow queries need a separate exclusion.
     return {
         'type': shape,
         # Blender area lights emit along -Z, Mitsuba shapes along +Z
@@ -525,6 +524,19 @@ _converters = {
 # Emitters that no ray can intersect. Mitsuba rejects a visibility property
 # on them, and cameras never see them anyway.
 _delta_emitters = ('point', 'spot', 'directional')
+
+
+def exclude_lamp_shadow(shape):
+    """A Cycles light is absent from shadow and ambient occlusion tests.
+
+    This is independent of the lamp's Use Shadow setting, which controls
+    occlusion of the light that it emits. Keep the shape for BSDF hits.
+    """
+    import mitsuba as mi
+    if (shape.get('visibility') != 'primary'
+            and hasattr(getattr(mi, 'RayMask', None), 'Shadow')
+            and hasattr(mi.Shape, 'visibility_mask')):
+        shape['visible_shadow'] = False
 
 
 def convert_light(export_ctx, b_light, matrix_world=None):
@@ -609,6 +621,8 @@ def convert_light(export_ctx, b_light, matrix_world=None):
         # The light is a shape carrying an area emitter, and the shape owns
         # the visibility
         emitter['visibility'] = visibility
+    if 'emitter' in emitter:
+        exclude_lamp_shadow(emitter)
     return emitter
 
 
