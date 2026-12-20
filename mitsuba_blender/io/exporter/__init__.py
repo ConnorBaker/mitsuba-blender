@@ -620,8 +620,9 @@ class SceneConverter:
             data = reflectances.apply(data)
         if self.reconstruct_rgb_spectra:
             from .spectral import reconstruct_rgb_graphs
-            return reconstruct_rgb_graphs(data)
-        return data
+            data = reconstruct_rgb_graphs(data)
+        from .image_resources import share_image_lookups
+        return share_image_lookups(data)
 
     def dict_to_xml(self, filename):
         import os
