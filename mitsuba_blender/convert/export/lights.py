@@ -345,6 +345,7 @@ def _sphere_light(export_ctx, data, matrix_world, color):
             # Keep the hard edge finite, including when written to XML.
             'spot_smooth': 1.0 / max(width, 1.e-30),
         })
+        export_ctx.finite_spots.append(lamp)
     return {
         'type': 'sphere',
         'center': list(transform.translation()),

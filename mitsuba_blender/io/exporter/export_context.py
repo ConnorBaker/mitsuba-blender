@@ -86,6 +86,7 @@ class ExportContext:
         self.bounce_limited_lights = []
         self.flat_emissive_meshes = []
         self.finite_suns = []
+        self.finite_spots = []
         # Parsed IES profiles by source file or text block, None for
         # profiles that failed to load (see convert.export.lights)
         self.ies_profiles = {}
@@ -129,6 +130,7 @@ class ExportContext:
             self.bounce_limited_lights.clear()
             self.flat_emissive_meshes.clear()
             self.finite_suns.clear()
+            self.finite_spots.clear()
             self.ies_profiles.clear()
             self.__dict__.pop('exported_images', None)
             self.material_override = None
@@ -249,6 +251,16 @@ class ExportContext:
                 emitter.pop('max_nee_bounces')
         self.shadowless_lights.clear()
         self.bounce_limited_lights.clear()
+        if (self.finite_spots and integrator == 'path' and getattr(self, 'use_cycles_path', False)
+                and not getattr(self, 'reconstruct_rgb_spectra', False)):
+            import mitsuba as mi
+
+            # A spectral export may still be assembled in RGB. Enable
+            # interior emission only for a Cycles surface path in RGB.
+            if mi.variant() == 'cuda_ad_rgb' and hasattr(mi.EmitterFlags, 'CyclesSpotInterior'):
+                for spot in self.finite_spots:
+                    spot['cycles_spot_interior'] = True
+        self.finite_spots.clear()
         if (len(self.finite_suns) == 1 and integrator == 'path'
                 and self.use_cycles_path and not self.transparent_film):
             import mitsuba as mi
