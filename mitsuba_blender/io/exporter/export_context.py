@@ -50,6 +50,7 @@ class ExportContext:
         # BSDF id -> id of its wrapper for shapes that shadow rays ignore
         self.shadowless_materials = {}
         self.material_ray_visibility = {}
+        self.camera_hidden_emitters = []
         # (owner name, output name) of the Light Path outputs reported as
         # replaced by a constant
         self.light_path_warnings = set()
@@ -120,6 +121,7 @@ class ExportContext:
             self.primary_materials.clear()
             self.shadowless_materials.clear()
             self.material_ray_visibility.clear()
+            self.camera_hidden_emitters.clear()
             self.light_path_warnings.clear()
             self.displacements.clear()
             self.automatic_bump = None
@@ -192,6 +194,26 @@ class ExportContext:
     def curves_filename(self):
         '''Relative path that the curve shape entries reference.'''
         return self.CURVES_PACKED_NAME
+
+    def mark_camera_hidden_emitter(self, shape, instance):
+        """Keep real delta bounces distinct from the camera and null crossings."""
+        if (shape.get('visibility') != 'secondary'
+                or not getattr(self, 'use_cycles_path', False)
+                or not getattr(self, 'use_cycles_surface', False)):
+            return
+        obj = instance.object
+        placement = instance.parent if instance.is_instance else obj
+        flags = ('visible_glossy', 'visible_transmission', 'visible_diffuse',
+                 'visible_volume_scatter')
+        if (obj.visible_camera or placement is None or
+                not all(getattr(obj, flag, False) and getattr(placement, flag, False)
+                        for flag in flags)):
+            return
+        if shape['type'] == 'cycles_lights':
+            # Per-light marker. Do not split a group or alter its selection PDF.
+            shape['visible_camera'] = False
+        else:
+            self.camera_hidden_emitters.append(shape)
 
     def add_cycles_light(self, params):
         '''Queue one light of the cycles_lights shape (a dict with the
@@ -282,6 +304,9 @@ class ExportContext:
                 shape['light_selection'] = 'uniform'
             if visibility != 'all':
                 shape['visibility'] = visibility
+            if visibility == 'secondary' and all(
+                    light.get('visible_camera') is False for light in lights):
+                self.camera_hidden_emitters.append(shape)
             exclude_lamp_shadow(shape)
             profiles = OrderedDict()
             for i, light in enumerate(lights):
@@ -305,6 +330,18 @@ class ExportContext:
             from ...convert.export.flat_light_distribution import apply_flat_emitter_weights
             apply_flat_emitter_weights(self.scene_data, self.flat_emissive_meshes)
             self.flat_emissive_meshes.clear()
+        # Media export can replace the path integrator. Only make this
+        # substitution once the final integrator and NEE policy are known.
+        if self.camera_hidden_emitters and integrator == 'path':
+            import mitsuba as mi
+
+            if (hasattr(getattr(mi, 'RayMask', None), 'Camera')
+                    and hasattr(mi.Shape, 'visibility_mask')):
+                for shape in self.camera_hidden_emitters:
+                    if not shape.get('emitter', {}).get('nee_only', False):
+                        del shape['visibility']
+                        shape['visible_camera'] = False
+        self.camera_hidden_emitters.clear()
 
     def sanitize(self, name):
         '''

@@ -646,6 +646,11 @@ def export_light(export_ctx, light_instance):
     if (b_light.data.type == 'AREA' and params.get('emitter') is not None
             and params.get('visibility', 'all') in {'all', 'primary'}):
         check_emitter_camera_visibility(export_ctx, light_instance)
+    if ((params['type'] == 'cycles_lights' or
+         (b_light.data.type == 'AREA' and params.get('emitter') is not None))
+            and getattr(getattr(b_light.data, 'cycles', None),
+                        'use_multiple_importance_sampling', False)):
+        export_ctx.mark_camera_hidden_emitter(params, light_instance)
     if params['type'] == 'cycles_lights':
         export_ctx.add_cycles_light(params)
         return params

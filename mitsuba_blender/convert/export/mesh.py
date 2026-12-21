@@ -549,6 +549,9 @@ class GeometryExporter:
                                     mi_mesh, disp, to_world,
                                     final_placement=to_world if final else None,
                                     exclude_shadow=exclude_shadow)
+            if (emitter is not None and entry['type'] == 'packed' and skin_part is None
+                    and emitter.get('sampling_weight', 1.) > 0.):
+                export_ctx.mark_camera_hidden_emitter(entry, deg_instance)
             if skin_part is not None:
                 entry['local_ray_queries'] = True
                 if name == skin_part[0]:
