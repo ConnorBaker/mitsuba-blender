@@ -342,3 +342,81 @@ def test_world_visibility(fresh_scene, export_ctx, world, log_capture, flags,
     import mitsuba as mi
     scene = mi.load_dict({'type': 'scene', 'world': params})
     assert len(scene.emitters()) == 1
+
+
+@pytest.mark.parametrize('kind', ['AREA', 'POINT', 'SPOT', 'packed'])
+@pytest.mark.parametrize('case,expected', [
+    ('camera', True), ('parent', True), ('missing_parent', False),
+    ('glossy', False), ('diffuse', False), ('transmission', False),
+    ('volume_scatter', False), ('inherited', False), ('unpaired', False),
+    ('custom', False), ('volume', False), ('direct', False), ('nonmis', False),
+])
+def test_emitter_camera_event(fresh_scene, export_ctx, lights, kind, case, expected):
+    from types import SimpleNamespace
+    import mitsuba as mi
+
+    if not hasattr(getattr(mi, 'RayMask', None), 'Camera') or not hasattr(mi.Shape, 'visibility_mask'):
+        pytest.skip('Requires shape visibility events')
+    export_ctx.use_cycles_surface = case != 'unpaired'
+    export_ctx.use_cycles_path = case != 'custom'
+    export_ctx.shader_integrator = {'type': 'path'}
+    export_ctx.deg = bpy.context.evaluated_depsgraph_get()
+    if kind == 'packed':
+        obj = bpy.context.active_object
+    else:
+        args = {} if kind == 'AREA' else {'shadow_soft_size': 0.25}
+        obj = make_light(kind, energy=10.0, **args)
+        obj.data.cycles.use_multiple_importance_sampling = case != 'nonmis'
+    set_flags(obj, camera=False)
+    obj.visible_volume_scatter = True
+    if case in ('glossy', 'diffuse', 'transmission', 'volume_scatter'):
+        setattr(obj, f'visible_{case}', False)
+
+    parent = None
+    instanced = case in ('parent', 'inherited', 'missing_parent')
+    if instanced and case != 'missing_parent':
+        parent = bpy.data.objects.new('Placement', None)
+        set_flags(parent, glossy=case != 'inherited')
+        parent.visible_volume_scatter = True
+    instance = SimpleNamespace(object=obj, is_instance=instanced,
+                               parent=parent, matrix_world=obj.matrix_world)
+    if kind == 'packed':
+        params = {'type': 'packed', 'visibility': 'secondary', 'visible_shadow': False,
+                  'emitter': {'type': 'area', 'nee_only': case == 'nonmis'}}
+        export_ctx.mark_camera_hidden_emitter(params, instance)
+        export_ctx.data_add(params)
+    else:
+        lights.export_light(export_ctx, instance)
+
+    if case in ('volume', 'direct'):
+        export_ctx.shader_integrator['type'] = 'volpath' if case == 'volume' else 'direct'
+    export_ctx.finalize_lights()
+    export_ctx.finalize_lights()
+    shape, = [v for v in export_ctx.scene_data.values() if isinstance(v, dict)]
+    assert shape.get('visibility', 'all') == ('all' if expected else 'secondary')
+    assert shape.get('visible_camera', True) is not expected
+    assert shape['visible_shadow'] is False
+    assert not export_ctx.camera_hidden_emitters
+
+
+@pytest.mark.parametrize('compatible', [False, True])
+def test_emitter_camera_event_group(fresh_scene, export_ctx, lights, compatible):
+    from types import SimpleNamespace
+    import mitsuba as mi
+
+    if not hasattr(getattr(mi, 'RayMask', None), 'Camera') or not hasattr(mi.Shape, 'visibility_mask'):
+        pytest.skip('Requires shape visibility events')
+    export_ctx.use_cycles_surface = export_ctx.use_cycles_path = True
+    export_ctx.shader_integrator = {'type': 'path'}
+    for i in range(2):
+        obj = make_light('POINT', energy=10.0, shadow_soft_size=0.25)
+        obj.data.cycles.use_multiple_importance_sampling = True
+        set_flags(obj, camera=False, transmission=(compatible or i == 0))
+        obj.visible_volume_scatter = True
+        instance = SimpleNamespace(object=obj, is_instance=False, matrix_world=obj.matrix_world)
+        lights.export_light(export_ctx, instance)
+    export_ctx.finalize_lights()
+    group, = entries_of(export_ctx, 'cycles_lights')
+    assert 'p0' in group and 'p1' in group and 'p2' not in group
+    assert group.get('visibility', 'all') == ('all' if compatible else 'secondary')
+    assert group.get('visible_camera', True) is not compatible
