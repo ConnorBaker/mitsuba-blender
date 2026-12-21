@@ -147,6 +147,7 @@ def test_glass_dynamic_ior(hsr_cuda_scene, tmp_path, model):
     converter = _export(exporter, tmp_path)
     params = converter.export_ctx.data_get('mat-Surface')
     assert params['type'] == 'blender_glass'
+    assert 'bump_map_correction' not in params  # anisotropic
     assert params['distribution'] == model.lower()
     assert isinstance(params['ior'], dict)
     loaded = converter.dict_to_scene()
@@ -238,6 +239,20 @@ def test_principled_thin_subsurface(hsr_cuda_scene, tmp_path, glass, g):
         dr.assert_allclose(value, (1. - glass) * color * weight * dr.inv_pi, atol=2.e-6)
 
 
+def _grazing_mesh():
+    import bpy
+    mesh = bpy.data.meshes.new('Grazing reflection')
+    points = [(cx + dx, y, -.75 * dx) for cx in (-.5, .5)
+              for dx, y in ((-.4, -.5), (.4, -.5), (.4, .5), (-.4, .5))]
+    mesh.from_pydata(points, [], [(0, 1, 2, 3), (4, 7, 6, 5)])
+    mesh.update()
+    for face in mesh.polygons:
+        face.use_smooth = True
+    mesh.normals_split_custom_set_from_vertices(
+        [(sign * .96 ** .5, 0., -sign * .2) for sign in (1., -1.) for _ in range(4)])
+    bpy.data.objects['Cube'].data = mesh
+
+
 @pytest.mark.parametrize('kind', ['ShaderNodeBsdfMetallic', 'ShaderNodeBsdfAnisotropic'])
 @pytest.mark.parametrize('enabled', [True, False])
 def test_smooth_reflection_setting(hsr_cuda_scene, tmp_path, kind, enabled):
@@ -258,23 +273,13 @@ def test_smooth_reflection_setting(hsr_cuda_scene, tmp_path, kind, enabled):
 @pytest.mark.parametrize('enabled,roughness', [(False, 0.), (False, .23), (True, 0.)])
 def test_grazing_paired_mesh(hsr_cuda_scene, tmp_path, kind, enabled, roughness):
     """The two panels have opposite winding and the same oriented normals."""
-    import bpy
     import drjit as dr
     import mitsuba as mi
     from mitsuba.python.ad.bsdfs.blender_reflection import BlenderReflection
     if not getattr(BlenderReflection, 'supports_isotropic_bump_correction', False):
         pytest.skip('Requires paired reflection correction')
     exporter, scene = hsr_cuda_scene
-    mesh = bpy.data.meshes.new('Grazing reflection')
-    points = [(cx + dx, y, -.75 * dx) for cx in (-.5, .5)
-              for dx, y in ((-.4, -.5), (.4, -.5), (.4, .5), (-.4, .5))]
-    mesh.from_pydata(points, [], [(0, 1, 2, 3), (4, 7, 6, 5)])
-    mesh.update()
-    for face in mesh.polygons:
-        face.use_smooth = True
-    mesh.normals_split_custom_set_from_vertices(
-        [(sign * .96 ** .5, 0., -sign * .2) for sign in (1., -1.) for _ in range(4)])
-    bpy.data.objects['Cube'].data = mesh
+    _grazing_mesh()
     mat, node = _surface(scene, kind)
     node.distribution = 'GGX'
     node.inputs['Anisotropy'].default_value = 0.
@@ -302,3 +307,58 @@ def test_grazing_paired_mesh(hsr_cuda_scene, tmp_path, kind, enabled, roughness)
             value, pdf = si.bsdf().eval_pdf(ctx, si, mi.reflect(si.wi))
             dr.assert_allclose(value, 0.)
             dr.assert_allclose(pdf, 0.)
+
+
+@pytest.mark.parametrize('model', ['GGX', 'BECKMANN', 'MULTI_GGX'])
+@pytest.mark.parametrize('enabled', [True, False])
+def test_glass_correction(hsr_cuda_scene, tmp_path, model, enabled):
+    import drjit as dr
+    import mitsuba as mi
+    from mitsuba.python.ad.bsdfs.blender_glass import BlenderGlass
+    exporter, scene = hsr_cuda_scene
+    _grazing_mesh()
+    mat, node = _surface(scene, 'ShaderNodeBsdfGlass')
+    node.distribution = model
+    node.inputs['Anisotropy'].default_value = 0.
+    node.inputs['Roughness'].default_value = 0.
+    node.inputs['IOR'].default_value = 1.05
+    mat.cycles.use_bump_map_correction = enabled
+    converter = _export(exporter, tmp_path)
+    params = converter.export_ctx.data_get('mat-Surface')
+    supported = getattr(BlenderGlass, 'supports_isotropic_glass_correction', False)
+    if supported:
+        assert params['bump_map_correction'] is enabled
+    else:
+        assert 'bump_map_correction' not in params
+    xml = tmp_path / 'scene.xml'
+    converter.dict_to_xml(str(xml))
+    for target in (converter.dict_to_scene(), mi.load_file(str(xml))):
+        ray = mi.Ray3f(mi.Point3f([-.5, .5], .1, 3.), mi.Vector3f(0., 0., -1.))
+        si = target.ray_intersect(ray)
+        assert dr.all(si.is_valid())
+        dr.assert_allclose(si.n.z, mi.Float([.8, -.8]), atol=1.e-5)
+        dr.assert_allclose(si.wi.z, mi.Float([-.2, .2]), atol=3.e-4)
+        bs, weight = si.bsdf().sample(mi.BSDFContext(), si, .99, [.5, .5])
+        if supported and enabled:
+            assert dr.all(bs.pdf > 0.)
+            assert dr.all(weight > 0., axis=None)
+            dr.assert_allclose(bs.eta, mi.Float([1.05, 1. / 1.05]))
+            direction = dr.dot(si.n, si.to_world(bs.wo))
+            assert dr.all(direction * mi.Float([1., -1.]) < 0.)
+        elif supported:
+            # Disabled correction still faces the geometric normal. Both
+            # smooth normals point away from the incident direction.
+            dr.assert_allclose(bs.pdf, 0.)
+            dr.assert_allclose(weight, 0.)
+        else:
+            # Legacy Glass decides incident side from shading space. The
+            # first ray is on the wrong side of the critical angle and
+            # totally reflects. The geometric check rejects the second.
+            cosine = dr.abs(si.wi.z)
+            tir = (si.wi.z < 0.) & (1.05**2 * (1. - cosine**2) > 1.)
+            dr.assert_allclose(mi.Float(tir), mi.Float([1., 0.]))
+            dr.assert_allclose(bs.pdf, mi.Float(tir))
+            dr.assert_allclose(dr.select(tir, bs.eta, 1.), 1.)
+            mirror = mi.reflect(si.wi, mi.Vector3f(0., 0., 1.))
+            dr.assert_allclose(dr.select(tir, bs.wo, mirror), mirror)
+            assert dr.all(dr.select(tir, weight > 0., weight == 0.), axis=None)

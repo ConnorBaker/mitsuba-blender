@@ -73,9 +73,14 @@ def microfacet_closure(ctx, ref, kind):
     result = convert_normal_input(ctx, node.inputs['Normal'], params, stack=ref.stack)
     # Generic normal/bump wrappers have their own hemisphere policy. Keep this
     # correction restricted to the standalone isotropic lobe on a smooth mesh.
-    if kind != 'glass' and result is params and not isinstance(a, dict) and a == 0.:
-        from mitsuba.python.ad.bsdfs.blender_reflection import BlenderReflection
-        if getattr(BlenderReflection, 'supports_isotropic_bump_correction', False):
+    if result is params and not isinstance(a, dict) and a == 0.:
+        if kind == 'glass':
+            from mitsuba.python.ad.bsdfs.blender_glass import BlenderGlass
+            supported = getattr(BlenderGlass, 'supports_isotropic_glass_correction', False)
+        else:
+            from mitsuba.python.ad.bsdfs.blender_reflection import BlenderReflection
+            supported = getattr(BlenderReflection, 'supports_isotropic_bump_correction', False)
+        if supported:
             params['bump_map_correction'] = ctx.bump_map_correction
     return result
 
